@@ -658,9 +658,6 @@ Feature: expand the cluster by adding more segments
     @gpexpand_mirrors
     @gpexpand_segment
     @gpexpand_verify_catalogs
-    # Cloudberry: needs Greenplum commit 988c9400ef1 (exclude db_analyze
-    # from the gpexpand template), not ported yet.
-    @not_implemented
     Scenario: expand a cluster that has mirrors and check that gpexpand does not copy extra data directories from master
         Given the database is not running
         # need to remove this log because otherwise SCAN_LOG may pick up a previous error/warning in the log
