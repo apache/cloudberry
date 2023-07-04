@@ -680,9 +680,6 @@ Feature: expand the cluster by adding more segments
 
     @gpexpand_no_mirrors
     @gpexpand_segment
-    # Cloudberry: needs the gpexpand part of Greenplum commit 6b7e4c3dbb5
-    # (skip expanded/broken tables when redistributing), not ported yet.
-    @not_implemented
     Scenario: gpexpand should skip already expanded/broken tables when redistributing
         Given the database is not running
         And a working directory of the test as '/data/gpdata/gpexpand'
