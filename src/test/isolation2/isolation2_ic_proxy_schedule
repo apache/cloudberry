@@ -1,0 +1,6 @@
+# Schedule with targeted tests for proxy interconnect.
+# Assumes that gp_interconnect_type=proxy
+# Assumes that gp_interconnect_proxy_addresses has been set up
+
+# test ic-proxy listen failed
+test: ic_proxy_listen_failed
