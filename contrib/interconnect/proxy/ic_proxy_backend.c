@@ -520,25 +520,6 @@ ic_proxy_backend_init_context(ChunkTransportState *state)
 }
 
 /*
- * Check if current Segment's IC_PROXY listener failed
- */
-bool
-ic_proxy_backend_check_listener_failed(void)
-{
-	bool found;
-	ic_proxy_peer_listener_failed = ShmemInitStruct("IC_PROXY Listener Failure Flag",
-											sizeof(*ic_proxy_peer_listener_failed),
-											&found);
-
-	Assert(ic_proxy_peer_listener_failed != NULL);
-	/* init it to 0 when the backend accesses it firstly */
-	if (!found)
-		pg_atomic_init_u32(ic_proxy_peer_listener_failed, 0);
-
-	return pg_atomic_read_u32(ic_proxy_peer_listener_failed) > 0;
-}
-
-/*
  * Close the icproxy backend context
  */
 void
