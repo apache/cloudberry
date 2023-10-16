@@ -151,7 +151,11 @@ InterconnectShmemRequest(void)
 	if (prev_shmem_request_hook)
 		prev_shmem_request_hook();
 
-	RequestAddinShmemSpace(MAXALIGN(sizeof(ICStatisticsShmem)));
+	if (Gp_interconnect_type == INTERCONNECT_TYPE_UDPIFC)
+		RequestAddinShmemSpace(MAXALIGN(sizeof(ICStatisticsShmem)));
+#ifdef ENABLE_IC_PROXY
+	RequestAddinShmemSpace(MAXALIGN(ICProxyShmemSize()));
+#endif
 }
 
 static void
@@ -160,7 +164,11 @@ InterconnectShmemInit(void)
     if (prev_shmem_startup_hook)
         prev_shmem_startup_hook();
 
-    InterconnectShmemInitUDPIFC();
+    if (Gp_interconnect_type == INTERCONNECT_TYPE_UDPIFC)
+        InterconnectShmemInitUDPIFC();
+#ifdef ENABLE_IC_PROXY
+    ICProxyShmemInit();
+#endif
 }
 
 void
@@ -176,7 +184,14 @@ _PG_init(void)
 	RegisterIPCLayerImpl(&udpifc_ipc_layer);
 	RegisterIPCLayerImpl(&proxy_ipc_layer);
 
+    /*
+     * Cloudberry: the ic-proxy process runs whatever gp_interconnect_type is,
+     * and a session can switch to the proxy type, so the ic-proxy flag needs
+     * shared memory in every build with ic-proxy.
+     */
+#ifndef ENABLE_IC_PROXY
     if (Gp_interconnect_type == INTERCONNECT_TYPE_UDPIFC)
+#endif
     {
 	    prev_shmem_request_hook = shmem_request_hook;
         shmem_request_hook = InterconnectShmemRequest;
