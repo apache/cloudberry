@@ -256,11 +256,7 @@ Feature: expand the cluster by adding more segments
         Then gpexpand should return a return code of 3
         And gpexpand should print "Checking ICProxy addresses failed" to stdout
 
-    # Cloudberry: gpexpand prints this error only when the backend reports
-    # an ic_proxy listener that failed to bind.  Greenplum added that in
-    # 8915cd09333, 13a4c031202 and 92529951346, which are not ported yet.
     @gpexpand_icproxy
-    @not_implemented
     Scenario: Cluster expansion failed (bind an wrong proxy address) with IC proxy mode enabled
         Given the database is not running
         And a working directory of the test as '/data/gpdata/gpexpand'
@@ -275,8 +271,15 @@ Feature: expand the cluster by adding more segments
         And the user runs gpexpand interview to add 1 new segment and 0 new host "ignore.host"
         And the number of segments have been saved
         When the user runs gpexpand with the latest gpexpand_inputfile without ret code check
-        Then gpexpand should return a return code of 3
-        And gpexpand should print "The ic_proxy process failed to bind or listen" to stdout
+        # Cloudberry: gpexpand computes source_bytes with pg_relation_size()
+        # on the coordinator, without Greenplum's MPP query (58cb8cf4320), so
+        # it sets up no interconnect and adds the segment.  The first query
+        # with a motion on the new segment fails instead.
+        Then gpexpand should return a return code of 0
+        And the user runs psql with "-c 'create table icproxy_bind (i int) distributed by (i)'" against database "gptest"
+        When the user runs "psql -d gptest -c 'select count(*) from icproxy_bind'"
+        Then psql should return a return code of 1
+        And psql should print "The ic_proxy process failed to bind or listen" error message
 
     @gpexpand_icproxy
     Scenario: Cluster expansion successful with IC proxy mode enabled
@@ -294,6 +297,11 @@ Feature: expand the cluster by adding more segments
         And the number of segments have been saved
         When the user runs gpexpand with the latest gpexpand_inputfile without ret code check
         Then gpexpand should return a return code of 0
+        # Cloudberry: also run queries with motions on all the segments over
+        # the ic-proxy, the new one included.
+        And the user runs psql with "-c 'create table icproxy_ok (i int) distributed by (i)'" against database "gptest"
+        And the user runs psql with "-c 'insert into icproxy_ok select generate_series(1, 1000)'" against database "gptest"
+        And the user runs psql with "-v ON_ERROR_STOP=1 -c 'set statement_timeout = 60000' -c 'select count(*) from icproxy_ok a join icproxy_ok b on a.i = b.i + 1'" against database "gptest"
 
     @gpexpand_verify_redistribution
     Scenario: Verify data is correctly redistributed after expansion
