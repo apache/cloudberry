@@ -238,10 +238,7 @@ Feature: expand the cluster by adding more segments
         When the user runs gpexpand to redistribute
         Then the tablespace is valid after gpexpand
 
-    # Cloudberry: needs the gpexpand part of Greenplum commit ceb66bab5a1
-    # (Handle ICProxy addresses during gpexpand), not ported yet.
     @gpexpand_icproxy
-    @not_implemented
     Scenario: Cluster expansion failed (no new proxy address) with IC proxy mode enabled
         Given the database is not running
         And a working directory of the test as '/data/gpdata/gpexpand'
@@ -259,8 +256,9 @@ Feature: expand the cluster by adding more segments
         Then gpexpand should return a return code of 3
         And gpexpand should print "Checking ICProxy addresses failed" to stdout
 
-    # Cloudberry: needs the gpexpand part of Greenplum commit ceb66bab5a1
-    # (Handle ICProxy addresses during gpexpand), not ported yet.
+    # Cloudberry: gpexpand prints this error only when the backend reports
+    # an ic_proxy listener that failed to bind.  Greenplum added that in
+    # 8915cd09333, 13a4c031202 and 92529951346, which are not ported yet.
     @gpexpand_icproxy
     @not_implemented
     Scenario: Cluster expansion failed (bind an wrong proxy address) with IC proxy mode enabled
@@ -280,10 +278,7 @@ Feature: expand the cluster by adding more segments
         Then gpexpand should return a return code of 3
         And gpexpand should print "The ic_proxy process failed to bind or listen" to stdout
 
-    # Cloudberry: needs the gpexpand part of Greenplum commit ceb66bab5a1
-    # (Handle ICProxy addresses during gpexpand), not ported yet.
     @gpexpand_icproxy
-    @not_implemented
     Scenario: Cluster expansion successful with IC proxy mode enabled
         Given the database is not running
         And a working directory of the test as '/data/gpdata/gpexpand'
