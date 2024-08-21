@@ -1710,7 +1710,7 @@ add_single_dqa_hash_agg_path(PlannerInfo *root,
 			foreach(lc, output_rel->pathlist)
 			{
 				Path *oldpath = (Path *) lfirst(lc);
-				oldpath->total_cost += disable_cost;
+				oldpath->disabled_nodes++;
 			}
 		}
 		add_path(output_rel, path, root);
