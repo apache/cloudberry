@@ -167,6 +167,8 @@ cdbpath_cost_motion(PlannerInfo *root, CdbMotionPath *motionpath)
 	if(CdbPathLocus_IsReplicated(motionlocus) && mot_parallel > 0)
 		motioncost *= mot_parallel;
 
+	motionpath->path.disabled_nodes = subpath->disabled_nodes;
+
 	motionpath->path.total_cost = motioncost + subpath->total_cost;
 	motionpath->path.startup_cost = subpath->startup_cost;
 	motionpath->path.memory = subpath->memory;
@@ -316,6 +318,7 @@ cdbpath_create_motion_path(PlannerInfo *root,
 
 			/* Costs, etc, are same as subpath. */
 			pathnode->path.startup_cost = subpath->total_cost;
+			pathnode->path.disabled_nodes = subpath->disabled_nodes;
 			pathnode->path.total_cost = subpath->total_cost;
 			pathnode->path.memory = subpath->memory;
 			pathnode->path.motionHazard = subpath->motionHazard;
@@ -367,6 +370,7 @@ cdbpath_create_motion_path(PlannerInfo *root,
 
 			/* Costs, etc, are same as subpath. */
 			pathnode->path.startup_cost = subpath->total_cost;
+			pathnode->path.disabled_nodes = subpath->disabled_nodes;
 			pathnode->path.total_cost = subpath->total_cost;
 			pathnode->path.memory = subpath->memory;
 			pathnode->path.motionHazard = subpath->motionHazard;
@@ -2968,6 +2972,7 @@ make_split_merge_path(PlannerInfo *root, Path *subpath, List *resultRelations, L
 	splitmergepath->path.parallel_workers = subpath->parallel_workers;
 	splitmergepath->path.rows = 2 * subpath->rows;
 	splitmergepath->path.startup_cost = subpath->startup_cost;
+	splitmergepath->path.disabled_nodes = subpath->disabled_nodes;
 	splitmergepath->path.total_cost = subpath->total_cost;
 	splitmergepath->path.pathkeys = subpath->pathkeys;
 	splitmergepath->path.locus = subpath->locus;
@@ -3029,6 +3034,7 @@ make_splitupdate_path(PlannerInfo *root, Path *subpath, Index rti)
 	splitupdatepath->path.parallel_workers = subpath->parallel_workers;
 	splitupdatepath->path.rows = 2 * subpath->rows;
 	splitupdatepath->path.startup_cost = subpath->startup_cost;
+	splitupdatepath->path.disabled_nodes = subpath->disabled_nodes;
 	splitupdatepath->path.total_cost = subpath->total_cost;
 	splitupdatepath->path.pathkeys = subpath->pathkeys;
 	splitupdatepath->path.locus = subpath->locus;
