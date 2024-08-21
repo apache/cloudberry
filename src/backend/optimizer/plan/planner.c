@@ -7832,6 +7832,7 @@ plan_cluster_use_sort(Oid tableOid, Oid indexOid)
 	/* Estimate the cost of seq scan + sort */
 	seqScanPath = create_seqscan_path(root, rel, NULL, 0);
 	cost_sort(&seqScanAndSortPath, root, NIL,
+			  seqScanPath->disabled_nodes,
 			  seqScanPath->total_cost, rel->tuples / numsegments, rel->reltarget->width,
 			  comparisonCost, maintenance_work_mem, -1.0);
 
@@ -8602,7 +8603,7 @@ add_paths_to_grouping_rel(PlannerInfo *root, RelOptInfo *input_rel,
 			foreach(lc, grouped_rel->pathlist)
 			{
 				Path *path = (Path *) lfirst(lc);
-				path->total_cost += disable_cost;
+				path->disabled_nodes++;
 			}
 		}
 
