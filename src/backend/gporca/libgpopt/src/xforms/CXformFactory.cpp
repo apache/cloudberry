@@ -309,6 +309,8 @@ CXformFactory::Instantiate()
 	Add(GPOS_NEW(m_mp) CXformDynamicGet2ParallelAppendTableScan(m_mp));
 	Add(GPOS_NEW(m_mp) CXformPushPartialAggBelowJoin(m_mp));
 	Add(GPOS_NEW(m_mp) CXformImplementHashSequenceProject(m_mp));
+	Add(GPOS_NEW(m_mp) CXformInnerJoin2ParallelHashJoin(m_mp));
+	Add(GPOS_NEW(m_mp) CXformLeftOuterJoin2ParallelHashJoin(m_mp));
 
 	GPOS_ASSERT(nullptr != m_rgpxf[CXform::ExfSentinel - 1] &&
 				"Not all xforms have been instantiated");
