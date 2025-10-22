@@ -246,6 +246,8 @@ public:
 		ExfDynamicGet2ParallelAppendTableScan,
 		ExfPushPartialAggBelowJoin,
 		ExfImplementHashSequenceProject,
+		ExfInnerJoin2ParallelHashJoin,
+		ExfLeftOuterJoin2ParallelHashJoin,
 		ExfInvalid,
 		ExfSentinel = ExfInvalid
 	};
