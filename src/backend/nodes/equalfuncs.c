@@ -515,6 +515,7 @@ _equalSubPlan(const SubPlan *a, const SubPlan *b)
 	COMPARE_NODE_FIELD(parParam);
 	COMPARE_NODE_FIELD(args);
 	COMPARE_NODE_FIELD(extParam);
+	COMPARE_SCALAR_FIELD(disabled_nodes);
 	COMPARE_SCALAR_FIELD(startup_cost);
 	COMPARE_SCALAR_FIELD(per_call_cost);
 
