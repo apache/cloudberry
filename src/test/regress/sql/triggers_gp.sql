@@ -165,3 +165,27 @@ create trigger trig_ao after insert on trigtest_ao for each row execute function
 create trigger trig_co after insert on trigtest_co for each row execute function insert_notice_trig();
 insert into trigtest_ao values(1);
 insert into trigtest_co values(1);
+
+--
+-- refint's check_foreign_key() cascading an UPDATE that sets the key to
+-- NULL (CVE-2026-6637).  The trigger runs on the segment that holds the
+-- row; it used to crash that segment and must now fail with an error.
+--
+\getenv libdir PG_LIBDIR
+\getenv dlsuffix PG_DLSUFFIX
+\set refintlib :libdir '/refint' :dlsuffix
+create function trigtest_check_foreign_key() returns trigger
+  as :'refintlib', 'check_foreign_key' language c;
+create table trigtest_refint_pk (id int, pkey1 int) distributed by (id);
+create table trigtest_refint_fk (id int, fkey1 int) distributed by (id);
+insert into trigtest_refint_pk values (1, 10);
+insert into trigtest_refint_fk values (1, 10);
+create trigger trigtest_refint_cascade before delete or update on trigtest_refint_pk
+  for each row execute procedure
+  trigtest_check_foreign_key(1, 'cascade', 'pkey1', 'trigtest_refint_fk', 'fkey1');
+update trigtest_refint_pk set pkey1 = null where id = 1;
+-- the segment is still up and the rows are unchanged
+select * from trigtest_refint_pk;
+select * from trigtest_refint_fk;
+drop table trigtest_refint_pk, trigtest_refint_fk;
+drop function trigtest_check_foreign_key();
