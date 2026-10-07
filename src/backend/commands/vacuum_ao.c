@@ -555,6 +555,7 @@ ao_vacuum_rel(Relation rel, VacuumParams *params, BufferAccessStrategy bstrategy
 		stats.tuples_moved = vacrelstats->tuples_moved;
 		stats.pages_removed = vacrelstats->nbytes_truncated / BLCKSZ +
 			(vacrelstats->nbytes_truncated % BLCKSZ != 0);
+		pgstat_report_vacuum_stats(rel, &stats);
 
 		/* Count completion once; phase timings have already been published. */
 		pgstat_report_vacuum_elapsed(RelationGetRelid(rel),
@@ -814,7 +815,7 @@ vacuum_appendonly_indexes(Relation aoRelation, int options, Bitmapset *dead_segs
 						   elevel,
 						   bstrategy,
 						   &result);
-				vacuum_measure_index_stats(Irel[i], &result, 0, 0, final_cleanup);
+				vacuum_report_index_stats(Irel[i], &result, 0, 0, final_cleanup);
 				if (extcounters != NULL)
 					ao_measure_index_resources(Irel[i], extcounters,
 											 vacrelstats,
@@ -840,7 +841,7 @@ vacuum_appendonly_indexes(Relation aoRelation, int options, Bitmapset *dead_segs
 										bstrategy,
 										vacrelstats,
 										&result);
-				vacuum_measure_index_stats(Irel[i], &result, 0, 0, final_cleanup);
+				vacuum_report_index_stats(Irel[i], &result, 0, 0, final_cleanup);
 				if (extcounters != NULL)
 					ao_measure_index_resources(Irel[i], extcounters,
 											 vacrelstats,
