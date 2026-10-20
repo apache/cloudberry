@@ -2019,6 +2019,12 @@ CREATE
 INSERT INTO count_proj SELECT i,i,i%32768 FROM generate_series(1,1000000) i;
 INSERT 1000000
 
+-- A parallel scan positions each process at its chunk by reading the headers
+-- of the blocks before it, so the count would depend on which process gets
+-- which chunk.  Count the blocks of a serial scan.
+SET enable_parallel = off;
+SET
+
 SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid, current_setting('gp_session_id')::int) FROM gp_segment_configuration WHERE content = 1 AND role = 'p';
  gp_inject_fault 
 -----------------
@@ -2109,6 +2115,8 @@ SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'reset', d
 (1 row)
 DROP TABLE count_proj;
 DROP
+RESET enable_parallel;
+RESET
 
 -- Scenario 6: predicate pushdown must not reorder the anchor column away.
 --
