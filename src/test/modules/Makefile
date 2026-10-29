@@ -35,7 +35,8 @@ SUBDIRS = \
 		  test_shm_mq \
 		  test_slru \
 		  unsafe_tests \
-		  worker_spi
+		  worker_spi \
+		  test_mcxt_mem_tracker
 
 #ignore cases:
 # test_extensions
