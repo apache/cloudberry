@@ -154,6 +154,35 @@ extern void MemoryContextError(int errorcode, MemoryContext context,
 extern void HandleLogMemoryContextInterrupt(void);
 extern void ProcessLogMemoryContextInterrupt(void);
 
+static inline void
+IncMemAllocForTracker(MemoryContext cxt, Size mem_diff)
+{
+	MemCxtSubtreeAllocTracker *t;
+
+	t = cxt->memTracker;
+	while (t)
+	{
+		t->currentUsage += mem_diff;
+		t->peakUsage = Max(t->peakUsage, t->currentUsage);
+		t = t->parent;
+	}
+}
+
+static inline void
+DecMemAllocForTracker(MemoryContext cxt, Size mem_diff)
+{
+	MemCxtSubtreeAllocTracker *t;
+
+	t = cxt->memTracker;
+	while (t)
+	{
+		Assert(t->currentUsage >= mem_diff);
+
+		t->currentUsage -= mem_diff;
+		t = t->parent;
+	}
+}
+
 /*
  * Memory-context-type-specific functions
  */
@@ -194,10 +223,6 @@ extern MemoryContext GenerationContextCreate(MemoryContext parent,
 											 Size minContextSize,
 											 Size initBlockSize,
 											 Size maxBlockSize);
-
-/* this function should be only called by MemoryContextSetParent() */
-extern void AllocSetTransferAccounting(MemoryContext context,
-									   MemoryContext new_parent);
 
 /*
  * Recommended default alloc parameters, suitable for "ordinary" contexts

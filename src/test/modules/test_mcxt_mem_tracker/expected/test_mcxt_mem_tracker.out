@@ -1,0 +1,37 @@
+create extension test_mcxt_mem_tracker;
+select * from check_peak_usage_propagation();
+ check_peak_usage_propagation 
+------------------------------
+ t
+(1 row)
+
+select * from check_alloc_and_free_for_context_types();
+ check_alloc_and_free_for_context_types 
+----------------------------------------
+ t
+(1 row)
+
+select * from check_rebind();
+ check_rebind 
+--------------
+ t
+(1 row)
+
+select * from check_mcxt_set_peak_space();
+ check_mcxt_set_peak_space 
+---------------------------
+ t
+(1 row)
+
+select * from check_no_double_substraction();
+ check_no_double_substraction 
+------------------------------
+ t
+(1 row)
+
+select * from check_accuracy_peak_usage_aggregation();
+ check_accuracy_peak_usage_aggregation 
+---------------------------------------
+ t
+(1 row)
+
