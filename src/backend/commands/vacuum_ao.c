@@ -176,7 +176,7 @@ static void ao_report_index_extstats(Relation indrel,
 static void ao_report_index_vacuum_time(Relation indrel, instr_time starttime,
 										double startdelaytime);
 static void ao_report_table_extstats(Relation rel,
-									 AOVacuumRelStats *vacrelstats);
+									 AOVacuumRelStats *vacrelstats, PgStat_AOVacuumPhase phase);
 
 static void
 ao_vacuum_rel_pre_cleanup(Relation onerel, VacuumParams *params, BufferAccessStrategy bstrategy, AOVacuumRelStats *vacrelstats)
@@ -519,6 +519,11 @@ ao_vacuum_rel(Relation rel, VacuumParams *params, BufferAccessStrategy bstrategy
 	if (vacrelstats->extstats != NULL && extcounters != NULL &&
 		ao_vacuum_phase != 0)
 	{
+		PgStat_AOVacuumPhase phase =
+			ao_vacuum_phase == VACOPT_AO_PRE_CLEANUP_PHASE ? PGSTAT_AO_PRE_CLEANUP :
+			ao_vacuum_phase == VACOPT_AO_COMPACT_PHASE ? PGSTAT_AO_COMPACTION :
+			PGSTAT_AO_POST_CLEANUP;
+
 		extvac_stats_end(rel, extcounters, &extcounters->report.common);
 		if (verbose && Gp_role != GP_ROLE_DISPATCH)
 		{
@@ -537,9 +542,12 @@ ao_vacuum_rel(Relation rel, VacuumParams *params, BufferAccessStrategy bstrategy
 			ao_accum_resources(&phase_usage, &vacrelstats->extstats->indexes, true);
 			extvac_stats_log(rel, phase_name, &phase_usage);
 		}
-		vacrelstats->extstats->phase = extcounters->report.common;
+		/* Exclude index work before publishing this phase. */
+		ao_accum_resources(&extcounters->report.common,
+						   &vacrelstats->extstats->indexes, true);
+		vacrelstats->extstats->phases[phase] = extcounters->report.common;
 		/* The next phase may run in a different QE. */
-		ao_report_table_extstats(rel, vacrelstats);
+		ao_report_table_extstats(rel, vacrelstats, phase);
 	}
 
 	if (ao_vacuum_phase != 0)
@@ -738,18 +746,24 @@ ao_report_index_extstats(Relation indrel, LVExtStatCounters *counters,
  * set_report_vacuum_hook before its QE can be replaced.
  *
  * Work counters are reported separately to native pgstat.  The hook carries
- * resource usage and the extension-only awaiting-drop segment snapshot.
+ * phase resources and the extension-only awaiting-drop segment snapshot.
  */
 static void
-ao_report_table_extstats(Relation rel, AOVacuumRelStats *vacrelstats)
+ao_report_table_extstats(Relation rel, AOVacuumRelStats *vacrelstats,
+						 PgStat_AOVacuumPhase current_phase)
 {
 	PgStat_VacuumRelationCounts report;
 
 	memset(&report, 0, sizeof(report));
 	report.type = PGSTAT_EXTVAC_TABLE;
-	report.common = vacrelstats->extstats->phase;
-	ao_accum_resources(&report.common, &vacrelstats->extstats->indexes, true);
-	report.table.awaiting_drop_segments = vacrelstats->awaiting_drop_segments;
+	for (int phase = 0; phase < PGSTAT_NUM_AO_PHASES; phase++)
+	{
+		report.table.ao_phases[phase] = vacrelstats->extstats->phases[phase];
+		ao_accum_resources(&report.common, &report.table.ao_phases[phase], false);
+	}
+	/* Earlier phases must preserve the last post-cleanup observation. */
+	report.table.awaiting_drop_segments =
+		current_phase == PGSTAT_AO_POST_CLEANUP ? vacrelstats->awaiting_drop_segments : -1;
 
 	pgstat_report_vacuum_ext(rel, &report);
 
