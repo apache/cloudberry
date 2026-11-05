@@ -82,7 +82,7 @@ SELECT pg_stat_reset_vacuum_stats('reset_work'::regclass);
 });
 is($node->safe_psql('postgres', $zero_sql), 't', 'relation reset clears every work field');
 is($node->safe_psql('postgres', $other_sql), $other_before,
-   'relation reset preserves timestamps, invocation counts and other statistics');
+   'relation reset preserves timing, invocation counts and other statistics');
 is($node->safe_psql('postgres', $db_work_sql), $db_before,
    'relation reset preserves database work aggregate');
 is($node->safe_psql('postgres', $reset_sql), $reset_before,
