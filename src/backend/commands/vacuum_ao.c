@@ -174,6 +174,8 @@ static void ao_measure_index_resources(Relation indrel,
 									 AOVacuumRelStats *vacrelstats, bool verbose);
 static void ao_report_index_vacuum_time(Relation indrel, instr_time starttime,
 										double startdelaytime);
+static void ao_measure_table_resources(Relation rel,
+									 AOVacuumRelStats *vacrelstats);
 
 static void
 ao_vacuum_rel_pre_cleanup(Relation onerel, VacuumParams *params, BufferAccessStrategy bstrategy, AOVacuumRelStats *vacrelstats)
@@ -313,10 +315,11 @@ ao_vacuum_rel_post_cleanup(Relation onerel, VacuumParams *params, BufferAccessSt
 						false,
 						true /* isvacuum */);
 
+	vacrelstats->total_file_segs = total_file_segs;
+
 	/* Report once all phase timers have been stopped. */
 	vacrelstats->live_tuples = reltuples;
 	vacrelstats->dead_tuples = deadtuples;
-	vacrelstats->total_file_segs = total_file_segs;
 
 	SIMPLE_FAULT_INJECTOR("vacuum_ao_post_cleanup_end");
 }
@@ -440,12 +443,13 @@ void
 ao_vacuum_rel(Relation rel, VacuumParams *params, BufferAccessStrategy bstrategy)
 {
 	static AOVacuumRelStats *vacrelstats = NULL;
-	LVExtStatCounters *extcounters;
-	bool		verbose = (params->options & VACOPT_VERBOSE) != 0;
-	PgStat_CommonCounts index_start = {0};
 	instr_time	phase_start;
 	instr_time	phase_end;
 	double		phase_start_delay;
+	LVExtStatCounters *extcounters;
+	bool		verbose = (params->options & VACOPT_VERBOSE) != 0;
+	bool		extstats = verbose || (set_report_vacuum_hook != NULL);
+	PgStat_CommonCounts index_start = {0};
 	AOVacuumRelStats phase_start_stats;
 	Assert(RelationStorageIsAO(rel));
 	Assert(params != NULL);
@@ -483,7 +487,7 @@ ao_vacuum_rel(Relation rel, VacuumParams *params, BufferAccessStrategy bstrategy
 		}
 
 		pgstat_progress_start_command(PROGRESS_COMMAND_VACUUM, RelationGetRelid(rel));
-		vacrelstats = init_vacrelstats(verbose);
+		vacrelstats = init_vacrelstats(extstats);
 		vacrelstats->relid = RelationGetRelid(rel);
 	}
 
@@ -515,7 +519,7 @@ ao_vacuum_rel(Relation rel, VacuumParams *params, BufferAccessStrategy bstrategy
 		ao_vacuum_phase != 0)
 	{
 		extvac_stats_end(rel, extcounters, &extcounters->report.common);
-		if (Gp_role != GP_ROLE_DISPATCH)
+		if (verbose && Gp_role != GP_ROLE_DISPATCH)
 		{
 			PgStat_CommonCounts phase_usage = extcounters->report.common;
 			PgStat_CommonCounts index_usage = vacrelstats->extstats->indexes;
@@ -534,6 +538,8 @@ ao_vacuum_rel(Relation rel, VacuumParams *params, BufferAccessStrategy bstrategy
 			ao_accum_resources(&phase_usage, &index_usage, true);
 			extvac_stats_log(rel, phase_name, &phase_usage);
 		}
+		ao_accum_resources(&vacrelstats->extstats->phases,
+						   &extcounters->report.common, false);
 	}
 
 	if (ao_vacuum_phase != 0)
@@ -584,12 +590,34 @@ ao_vacuum_rel(Relation rel, VacuumParams *params, BufferAccessStrategy bstrategy
 
 	if (ao_vacuum_phase == VACOPT_AO_POST_CLEANUP_PHASE)
 	{
+		if (extstats)
+			ao_measure_table_resources(rel, vacrelstats);
 		pgstat_progress_end_command();
 		cleanup_vacrelstats(&vacrelstats);
 	}
 
 	if (extcounters != NULL)
 		pfree(extcounters);
+}
+
+/*
+ * Accumulate one vacuum pass over an index of an append-optimized table
+ * into the index's cumulative vacuum and delay times, as the heap does in
+ * lazy_vacuum_one_index() and lazy_cleanup_one_index().
+ */
+static void
+ao_report_index_vacuum_time(Relation indrel, instr_time starttime,
+							double startdelaytime)
+{
+	instr_time	elapsed;
+
+	INSTR_TIME_SET_CURRENT(elapsed);
+	INSTR_TIME_SUBTRACT(elapsed, starttime);
+	pgstat_report_index_vacuum_time(indrel,
+									(PgStat_Counter) rint(INSTR_TIME_GET_MILLISEC(elapsed)),
+									(PgStat_Counter) rint(VacuumDelayTime -
+														  startdelaytime),
+									IsAutoVacuumWorkerProcess());
 }
 
 /*
@@ -684,8 +712,10 @@ ao_vacuum_insert_index_tuples(ResultRelInfo *resultRelInfo, TupleTableSlot *slot
 }
 
 /*
- * Log one index pass and remember its resource usage so the enclosing AO
- * phase's VERBOSE report does not count the same work again.
+ * Report one pass over an index of an append-optimized table to
+ * set_report_vacuum_hook, as lazy_vacuum_one_index() does for the heap, and
+ * remember its resource usage, which the table's report must not count
+ * again.
  */
 static void
 ao_measure_index_resources(Relation indrel, LVExtStatCounters *counters,
@@ -696,29 +726,35 @@ ao_measure_index_resources(Relation indrel, LVExtStatCounters *counters,
 	extvac_stats_end(indrel, counters, &report->common);
 	if (verbose)
 		extvac_stats_log(indrel, _("AO index vacuum"), &report->common);
+	report->type = PGSTAT_EXTVAC_INDEX;
+	pgstat_report_vacuum_ext(indrel, report);
 
 	ao_accum_resources(&vacrelstats->extstats->indexes, &report->common, false);
 	pfree(counters);
 }
 
 /*
- * Accumulate one vacuum pass over an index of an append-optimized table
- * into the index's cumulative vacuum and delay times, as the heap does in
- * lazy_vacuum_one_index() and lazy_cleanup_one_index().
+ * Report the vacuum of an append-optimized table, all of its phases, to
+ * set_report_vacuum_hook.
+ *
+ * Work counters are reported separately to native pgstat.  The hook carries
+ * resource usage only.
  */
 static void
-ao_report_index_vacuum_time(Relation indrel, instr_time starttime,
-							double startdelaytime)
+ao_measure_table_resources(Relation rel, AOVacuumRelStats *vacrelstats)
 {
-	instr_time	elapsed;
+	PgStat_VacuumRelationCounts report;
 
-	INSTR_TIME_SET_CURRENT(elapsed);
-	INSTR_TIME_SUBTRACT(elapsed, starttime);
-	pgstat_report_index_vacuum_time(indrel,
-									(PgStat_Counter) rint(INSTR_TIME_GET_MILLISEC(elapsed)),
-									(PgStat_Counter) rint(VacuumDelayTime -
-														  startdelaytime),
-									IsAutoVacuumWorkerProcess());
+	memset(&report, 0, sizeof(report));
+	report.type = PGSTAT_EXTVAC_TABLE;
+	report.common = vacrelstats->extstats->phases;
+	ao_accum_resources(&report.common, &vacrelstats->extstats->indexes, true);
+	pgstat_report_vacuum_ext(rel, &report);
+
+	/* Insertions are an aggregate across indexes, not a per-index sample. */
+	report.type = PGSTAT_EXTVAC_DB;
+	report.common = vacrelstats->extstats->index_inserts;
+	pgstat_report_vacuum_ext(rel, &report);
 }
 
 /*
