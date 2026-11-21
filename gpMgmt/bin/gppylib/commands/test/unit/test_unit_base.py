@@ -3,6 +3,8 @@
 # Copyright (c) Greenplum Inc 2012. All Rights Reserved.
 #
 
+import os
+import tempfile
 import unittest
 from mock import call, Mock, patch, ANY
 from gppylib.commands.base import Command, WorkerPool, RemoteExecutionContext, GPHOME, LocalExecutionContext
@@ -62,3 +64,24 @@ class WorkerPoolTestCase(unittest.TestCase):
         cmd = Command('test', cmdStr='ls /tmp')
         self.subject.execute(cmd)
         self.assertEqual(Command.get_stderr.call_count, 11)
+        # Each retry must wait for its command to finish.
+        self.assertIsNotNone(self.subject.proc.returncode)
+
+    @patch('gppylib.commands.base.SSH_RETRY_DELAY', 0)
+    def test_RemoteExecutionContext_retry_collects_results(self):
+        # An ssh that refuses the first connection and accepts the second.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ssh = os.path.join(tmpdir, 'ssh')
+            with open(ssh, 'w') as f:
+                f.write('#!/bin/bash\n'
+                        'if mkdir "%s/refused" 2>/dev/null; then\n'
+                        '  echo "ssh_exchange_identification: Connection closed by remote host" >&2\n'
+                        '  exit 255\n'
+                        'fi\n'
+                        'echo connected\n' % tmpdir)
+            os.chmod(ssh, 0o755)
+            with patch.dict(os.environ, {'PATH': tmpdir + os.pathsep + os.environ['PATH']}):
+                cmd = Command('test', cmdStr='ls /tmp')
+                RemoteExecutionContext('myhost', None, 'gphome').execute(cmd)
+        self.assertEqual(0, cmd.get_return_code())
+        self.assertEqual('connected', cmd.get_stdout())
