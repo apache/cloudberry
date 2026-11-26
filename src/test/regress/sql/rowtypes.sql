@@ -530,6 +530,7 @@ drop view composite_v;
 --
 -- Check cases where the composite comes from a proven-dummy rel (bug #18576)
 --
+set optimizer = off;
 explain (verbose, costs off)
 select (ss.a).x, (ss.a).n from
   (select information_schema._pg_expandarray(array[1,2]) AS a) ss;
@@ -547,6 +548,7 @@ with cte(c) as materialized (select row(1, 2)),
      cte2(c) as (select * from cte)
 select (c).f1 from cte2 as t
 where false;
+reset optimizer;
 
 --
 -- Tests for component access / FieldSelect
