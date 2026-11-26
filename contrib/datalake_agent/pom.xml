@@ -61,7 +61,28 @@
     <log4j.version>2.24.3</log4j.version>
     <javax-annotation.version>1.3.2</javax-annotation.version>
     <junit.version>5.11.4</junit.version>
+
+    <!--
+      iceberg-java and the AWS SDK it was released against (the awssdk-bom
+      entry of Iceberg's gradle/libs.versions.toml for that tag).  Iceberg
+      declares the SDK compile-only, so the S3 modules S3FileIO needs are
+      named here rather than taken from the 70 MB iceberg-aws-bundle.
+    -->
+    <iceberg.version>1.12.0</iceberg.version>
+    <awssdk.version>2.54.17</awssdk.version>
   </properties>
+
+  <dependencyManagement>
+    <dependencies>
+      <dependency>
+        <groupId>software.amazon.awssdk</groupId>
+        <artifactId>bom</artifactId>
+        <version>${awssdk.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
 
   <dependencies>
     <dependency>
@@ -164,6 +185,69 @@
       <groupId>org.apache.logging.log4j</groupId>
       <artifactId>log4j-jul</artifactId>
       <version>${log4j.version}</version>
+    </dependency>
+
+    <!--
+      The Iceberg kernel.  Neither Hadoop nor a catalog implementation is
+      pulled in: every table is reached by its metadata location, through
+      S3FileIO or the local file system (iceberg/ResolvingFileIO).
+    -->
+    <dependency>
+      <groupId>org.apache.iceberg</groupId>
+      <artifactId>iceberg-api</artifactId>
+      <version>${iceberg.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>org.apache.iceberg</groupId>
+      <artifactId>iceberg-core</artifactId>
+      <version>${iceberg.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>org.apache.iceberg</groupId>
+      <artifactId>iceberg-aws</artifactId>
+      <version>${iceberg.version}</version>
+    </dependency>
+    <!--
+      What S3FileIO needs of the SDK: the S3 client, STS for assumed roles,
+      KMS (Iceberg's AwsProperties names a KMS type in its static
+      initializer, so S3FileIO cannot start without it), and the Apache HTTP
+      client, which is S3FileIO's default.  The Netty client the SDK modules
+      would bring is left out: gRPC pins its own Netty, and two would have to
+      agree on one version.
+    -->
+    <dependency>
+      <groupId>software.amazon.awssdk</groupId>
+      <artifactId>s3</artifactId>
+      <exclusions>
+        <exclusion>
+          <groupId>software.amazon.awssdk</groupId>
+          <artifactId>netty-nio-client</artifactId>
+        </exclusion>
+      </exclusions>
+    </dependency>
+    <dependency>
+      <groupId>software.amazon.awssdk</groupId>
+      <artifactId>sts</artifactId>
+      <exclusions>
+        <exclusion>
+          <groupId>software.amazon.awssdk</groupId>
+          <artifactId>netty-nio-client</artifactId>
+        </exclusion>
+      </exclusions>
+    </dependency>
+    <dependency>
+      <groupId>software.amazon.awssdk</groupId>
+      <artifactId>kms</artifactId>
+      <exclusions>
+        <exclusion>
+          <groupId>software.amazon.awssdk</groupId>
+          <artifactId>netty-nio-client</artifactId>
+        </exclusion>
+      </exclusions>
+    </dependency>
+    <dependency>
+      <groupId>software.amazon.awssdk</groupId>
+      <artifactId>apache-client</artifactId>
     </dependency>
 
     <dependency>

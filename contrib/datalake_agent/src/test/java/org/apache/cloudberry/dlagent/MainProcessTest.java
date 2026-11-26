@@ -259,6 +259,7 @@ class MainProcessTest {
                     .setStorage(StorageConfig.newBuilder()
                             .putOptions("endpoint", "http://minio:9000")
                             .putCredentials("secret_access_key", inStorage)
+                            .putCredentials("client_id", "agent")
                             .putCredentials("client_secret", inSecret))
                     .putTableProperties("s3.secret-access-key", inProperties)
                     .build();
@@ -269,8 +270,10 @@ class MainProcessTest {
                         IcebergCatalogServiceGrpc.newBlockingStub(client.channel)
                                 .withInterceptors(MetadataUtils.newAttachHeadersInterceptor(version))
                                 .createTable(request));
-                assertEquals(Status.Code.UNIMPLEMENTED, e.getStatus().getCode());
-                assertTrue(e.getStatus().getDescription().contains("CreateTable"));
+                // A key in a header is refused; the request is dumped first all the same.
+                assertEquals(Status.Code.INVALID_ARGUMENT, e.getStatus().getCode());
+                assertTrue(e.getStatus().getDescription().contains("StorageConfig.credentials"),
+                        e.getStatus().getDescription());
             }
         } finally {
             stop(agent);

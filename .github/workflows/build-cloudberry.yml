@@ -1964,6 +1964,9 @@ jobs:
             agent_cases+=" meta_conformance_agent agent_plumbing"
             if [[ -n "${DATALAKE_TEST_AGENT_ENDPOINT:-}" ]]; then
               agent_cases+=" agent_real_plumbing"
+              if [[ -n "${DATALAKE_TEST_S3_ENDPOINT:-}" ]]; then
+                agent_cases+=" agent_location"
+              fi
             fi
           else
             agent_cases+=" agent_without_grpc"

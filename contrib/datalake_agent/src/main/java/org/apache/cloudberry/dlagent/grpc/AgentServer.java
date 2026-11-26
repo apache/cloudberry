@@ -35,6 +35,7 @@ import org.apache.cloudberry.dlagent.config.AgentConfig;
 import org.apache.cloudberry.dlagent.config.InvalidConfigException;
 import org.apache.cloudberry.dlagent.grpc.service.CatalogManagementGrpcService;
 import org.apache.cloudberry.dlagent.grpc.service.IcebergCatalogGrpcService;
+import org.apache.cloudberry.dlagent.iceberg.FileIOCache;
 import org.apache.cloudberry.dlagent.metrics.PrometheusMetrics;
 import org.apache.cloudberry.dlagent.proto.CatalogManagementServiceGrpc;
 import org.apache.cloudberry.dlagent.proto.IcebergCatalogServiceGrpc;
@@ -95,6 +96,7 @@ public final class AgentServer {
     private final VersionInfo versionInfo;
     private final IcebergCatalogGrpcService iceberg;
     private final CatalogManagementGrpcService catalogManagement;
+    private final FileIOCache fileIoCache;
     private final HealthStatusManager health = new HealthStatusManager();
     private final ThreadPoolExecutor handlerExecutor;
     private final ScheduledExecutorService watchdogExecutor =
@@ -108,14 +110,18 @@ public final class AgentServer {
 
     /**
      * @param catalogManagement null when it is not served
+     * @param fileIoCache       the services' FileIO cache, closed once the
+     *                          server has stopped
      */
     public AgentServer(AgentConfig config, VersionInfo versionInfo,
                        IcebergCatalogGrpcService iceberg,
-                       CatalogManagementGrpcService catalogManagement) {
+                       CatalogManagementGrpcService catalogManagement,
+                       FileIOCache fileIoCache) {
         this.config = config;
         this.versionInfo = versionInfo;
         this.iceberg = iceberg;
         this.catalogManagement = catalogManagement;
+        this.fileIoCache = fileIoCache;
         this.handlerExecutor = handlerExecutor(config.handlerThreads());
         markNotServing();
     }
@@ -293,9 +299,9 @@ public final class AgentServer {
      * ServerInterceptors.intercept calls the last interceptor in a list
      * first, so each list below reads innermost to outermost.  Health skips
      * the client version check -- it is how a client of any version learns
-     * the versions -- and ExceptionInterceptor (health returns only standard
-     * gRPC status codes), but not the bearer token: over TCP nothing is
-     * answered to an unauthenticated caller.
+     * the versions -- but not the token: over TCP an unauthenticated caller is
+     * refused with UNAUTHENTICATED (carrying version metadata and an
+     * ErrorDetail from the outer interceptors).
      */
     static List<ServerInterceptor> healthChain(VersionInfo versionInfo, TokenFileProvider tokens) {
         List<ServerInterceptor> chain = new ArrayList<>();
@@ -374,5 +380,6 @@ public final class AgentServer {
         if (metrics != null) {
             metrics.close();
         }
+        fileIoCache.close();
     }
 }

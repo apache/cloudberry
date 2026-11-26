@@ -60,5 +60,14 @@
       <AppenderRef ref="scrub"/>
     </Root>
     <Logger name="org.apache.cloudberry.dlagent" level="${sys:dlagent.log.level:-info}"/>
+    <!--
+      Iceberg logs every scan it plans, with its filter, and a metrics
+      report for every scan and commit, at INFO.  The agent plans a scan per
+      query, so these would be most of its log; and a filter holds the
+      query's constants, which are data rather than anything an operator of
+      the agent needs.
+    -->
+    <Logger name="org.apache.iceberg.SnapshotScan" level="warn"/>
+    <Logger name="org.apache.iceberg.metrics.LoggingMetricsReporter" level="warn"/>
   </Loggers>
 </Configuration>

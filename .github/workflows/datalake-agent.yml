@@ -32,7 +32,8 @@
 #
 #  - verify: "mvn -B verify": the protos, the unit and gRPC tests
 #    (in-process, over a Unix socket, and over TCP with TLS), a cold
-#    start of the agent in its own JVM, and the module's RAT check.
+#    start of the agent in its own JVM, the Iceberg operations end to end
+#    against an S3 service, and the module's RAT check.
 # --------------------------------------------------------------------
 
 name: datalake agent
@@ -163,6 +164,64 @@ jobs:
           java-version: '17'
           cache: maven
 
+      # The end-to-end tests store tables in S3, and run where the job
+      # environment names a service.  The same SeaweedFS, version and
+      # identity as the datalake_fdw job in build-cloudberry.yml, so that
+      # both halves are tested against one store.
+      - name: Start an S3 service
+        run: |
+          set -eo pipefail
+          case "$(uname -m)" in
+            x86_64)  weed_arch=linux_amd64 ;;
+            aarch64) weed_arch=linux_arm64 ;;
+            *)       echo "::error::no SeaweedFS build for $(uname -m)"; exit 1 ;;
+          esac
+          curl -fsSL -o /tmp/seaweedfs.tar.gz \
+            "https://github.com/seaweedfs/seaweedfs/releases/download/4.47/${weed_arch}.tar.gz"
+          sudo tar -C /usr/local/bin -xzf /tmp/seaweedfs.tar.gz weed
+          rm -f /tmp/seaweedfs.tar.gz
+
+          # A key pair, so that a wrong one is refused: the tests assert it.
+          mkdir -p /tmp/seaweedfs
+          printf '%s\n' '{"identities":[{"name":"datalake","credentials":[{"accessKey":"datalake","secretKey":"datalake-secret"}],"actions":["Admin","Read","Write","List","Tagging"]}]}' \
+            > /tmp/seaweedfs/s3.json
+          nohup weed server -dir=/tmp/seaweedfs -ip=127.0.0.1 \
+            -master.port=9333 -volume.port=8080 -filer -filer.port=8888 \
+            -s3 -s3.port=8333 -s3.config=/tmp/seaweedfs/s3.json \
+            > /tmp/seaweedfs/weed.log 2>&1 &
+          disown
+
+          # Any HTTP status means the S3 gateway listens; "000" means nothing did.
+          for _ in $(seq 60); do
+            s3_status=$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8333/ 2>/dev/null || true)
+            [[ -n "${s3_status}" && "${s3_status}" != "000" ]] && break
+            sleep 1
+          done
+          if [[ -z "${s3_status:-}" || "${s3_status}" == "000" ]]; then
+            echo "::error::the SeaweedFS S3 gateway never started listening"
+            tail -50 /tmp/seaweedfs/weed.log
+            exit 1
+          fi
+
+          # "weed shell" exits 0 whatever happened; the listing is the check.
+          echo 's3.bucket.create -name datalake-test' |
+            weed shell -master=127.0.0.1:9333 > /tmp/seaweedfs/shell.log 2>&1
+          if ! echo 's3.bucket.list' | weed shell -master=127.0.0.1:9333 2>/dev/null |
+                 grep -q 'datalake-test'; then
+            echo "::error::SeaweedFS has no datalake-test bucket"
+            cat /tmp/seaweedfs/shell.log
+            exit 1
+          fi
+
+          {
+            echo "DATALAKE_TEST_S3_ENDPOINT=http://127.0.0.1:8333"
+            echo "DATALAKE_TEST_S3_BUCKET=datalake-test"
+            echo "DATALAKE_TEST_S3_ACCESS_KEY=datalake"
+            echo "DATALAKE_TEST_S3_SECRET_KEY=datalake-secret"
+            echo "DATALAKE_TEST_S3_REGION=us-east-1"
+            echo "DATALAKE_TEST_S3_PATH_STYLE=true"
+          } >> "${GITHUB_ENV}"
+
       - name: Build and test
         working-directory: contrib/datalake_agent
         run: mvn -B verify
@@ -175,4 +234,5 @@ jobs:
           path: |
             contrib/datalake_agent/target/surefire-reports/
             contrib/datalake_agent/target/rat.txt
+            contrib/datalake_agent/target/s3-e2e/
           if-no-files-found: ignore

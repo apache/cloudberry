@@ -39,14 +39,13 @@ final class Unimplemented {
                 .asRuntimeException();
     }
 
-    static <T> void answer(MethodDescriptor<?, ?> method, StreamObserver<T> observer) {
-        observer.onError(status(method));
-    }
-
-    /** For a client-streaming RPC: refuse at once, and ignore whatever the client still sends. */
-    static <ReqT, RespT> StreamObserver<ReqT> answerStream(MethodDescriptor<?, ?> method,
-                                                           StreamObserver<RespT> observer) {
-        observer.onError(status(method));
+    /**
+     * For a client-streaming RPC: refuse at once with {@code error}, and
+     * ignore whatever the client still sends.
+     */
+    static <ReqT, RespT> StreamObserver<ReqT> answerStream(StreamObserver<RespT> observer,
+                                                           StatusRuntimeException error) {
+        observer.onError(error);
         return new StreamObserver<>() {
             @Override
             public void onNext(ReqT value) {

@@ -25,6 +25,7 @@ import io.grpc.MethodDescriptor;
 import io.grpc.Server;
 import io.grpc.ServerInterceptors;
 import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import io.grpc.health.v1.HealthCheckRequest;
 import io.grpc.health.v1.HealthCheckResponse;
 import io.grpc.health.v1.HealthGrpc;
@@ -36,6 +37,10 @@ import org.apache.cloudberry.dlagent.error.AgentException;
 import org.apache.cloudberry.dlagent.error.RequestCancellation;
 import org.apache.cloudberry.dlagent.grpc.service.CatalogManagementGrpcService;
 import org.apache.cloudberry.dlagent.grpc.service.IcebergCatalogGrpcService;
+import org.apache.cloudberry.dlagent.iceberg.FileIOCache;
+import org.apache.cloudberry.dlagent.iceberg.IcebergTables;
+import org.apache.cloudberry.dlagent.iceberg.OperationClaims;
+import org.apache.cloudberry.dlagent.mapper.RequestOptionMapper;
 import org.apache.cloudberry.dlagent.proto.BusinessErrorCode;
 import org.apache.cloudberry.dlagent.proto.CatalogManagementServiceGrpc;
 import org.apache.cloudberry.dlagent.proto.ErrorDetail;
@@ -61,15 +66,20 @@ import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -84,7 +94,11 @@ class InProcessChainTest {
     /* Serves health, catalog management and a test service that throws. */
     private Server server;
     private ManagedChannel channel;
-    /* Serves the real IcebergCatalogService, every RPC of it unimplemented. */
+    /*
+     * Serves the real IcebergCatalogService.  The default request of every
+     * RPC names its table by name alone, which needs a catalog, so each
+     * answers UNIMPLEMENTED.
+     */
     private Server unimplementedServer;
     private ManagedChannel unimplementedChannel;
 
@@ -125,7 +139,9 @@ class InProcessChainTest {
         channel = InProcessChannelBuilder.forName(name).build();
         String unimplementedName = InProcessServerBuilder.generateName();
         unimplementedServer = InProcessServerBuilder.forName(unimplementedName)
-                .addService(ServerInterceptors.intercept(new IcebergCatalogGrpcService(),
+                .addService(ServerInterceptors.intercept(new IcebergCatalogGrpcService(
+                                new IcebergTables(new FileIOCache(), new OperationClaims()),
+                                new RequestOptionMapper()),
                         AgentServer.businessChain(VERSIONS, null, () -> true)))
                 .build().start();
         unimplementedChannel = InProcessChannelBuilder.forName(unimplementedName).build();
@@ -140,7 +156,7 @@ class InProcessChainTest {
     }
 
     @Test
-    void everyBusinessRpcIsUnimplementedNamingItself() {
+    void everyBusinessRpcWithoutALocationIsUnimplementedNamingItself() {
         Channel client = Calls.withClientVersion(unimplementedChannel, "1.3.0");
         List<MethodDescriptor<?, ?>> methods = new ArrayList<>();
         IcebergCatalogServiceGrpc.getServiceDescriptor().getMethods().forEach(methods::add);
@@ -272,6 +288,73 @@ class InProcessChainTest {
         assertFalse(formatted.contains(tricky), formatted);
         assertTrue(formatted.contains("[REDACTED]"), formatted);
         assertTrue(formatted.contains("http://minio:9000"), formatted);
+    }
+
+    /*
+     * A duplicate request waiting in OperationClaims for the first copy of
+     * the same change stops as soon as its client gives up: the interceptor
+     * binds the call's cancellation, and OperationClaims sees no gRPC.
+     */
+    @Test
+    void aWaitingDuplicateStopsWhenItsClientGivesUp() throws Exception {
+        OperationClaims claims = new OperationClaims();
+        CountDownLatch running = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CompletableFuture<Throwable> waiter = new CompletableFuture<>();
+        IcebergCatalogServiceGrpc.IcebergCatalogServiceImplBase duplicate =
+                new IcebergCatalogServiceGrpc.IcebergCatalogServiceImplBase() {
+                    @Override
+                    public void tableExists(TableExistsRequest request,
+                                            StreamObserver<TableExistsResponse> observer) {
+                        try {
+                            claims.run("t", "op", "f", "base", () -> "duplicate ran");
+                            waiter.complete(null);
+                        } catch (RuntimeException e) {
+                            waiter.complete(e);
+                            throw e;
+                        }
+                        observer.onNext(TableExistsResponse.getDefaultInstance());
+                        observer.onCompleted();
+                    }
+                };
+        String name = InProcessServerBuilder.generateName();
+        Server waiting = InProcessServerBuilder.forName(name)
+                .addService(ServerInterceptors.intercept(duplicate, AgentServer.businessChain(VERSIONS, null, () -> true)))
+                .build().start();
+        ManagedChannel client = InProcessChannelBuilder.forName(name).build();
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            Future<String> owner = pool.submit(() -> claims.run("t", "op", "f", "base", () -> {
+                running.countDown();
+                try {
+                    release.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return "owner";
+            }));
+            assertTrue(running.await(10, TimeUnit.SECONDS));
+
+            StatusRuntimeException gaveUp = assertThrows(StatusRuntimeException.class, () ->
+                    IcebergCatalogServiceGrpc.newBlockingStub(Calls.withClientVersion(client, "1.3.0"))
+                            .withDeadlineAfter(200, TimeUnit.MILLISECONDS)
+                            .tableExists(TableExistsRequest.getDefaultInstance()));
+            assertEquals(Status.Code.DEADLINE_EXCEEDED, gaveUp.getStatus().getCode());
+
+            // Released while the owner still runs.  Which code it sees depends on
+            // whether the client's cancel or the server's own deadline lands first.
+            AgentException stopped = assertInstanceOf(AgentException.class, waiter.get(10, TimeUnit.SECONDS));
+            assertTrue(stopped.code() == AgentException.Code.CANCELLED
+                    || stopped.code() == AgentException.Code.DEADLINE_EXCEEDED, stopped.code().name());
+            assertFalse(owner.isDone());
+            release.countDown();
+            assertEquals("owner", owner.get(10, TimeUnit.SECONDS));
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+            client.shutdownNow();
+            waiting.shutdownNow();
+        }
     }
 
     @Test

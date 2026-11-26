@@ -62,6 +62,12 @@ final class Calls {
         }
     }
 
+    /** The one ErrorDetail a failed blocking call carries. */
+    static ErrorDetail detailOf(io.grpc.StatusRuntimeException e) {
+        return new Outcome(e.getStatus(), null,
+                e.getTrailers() == null ? new Metadata() : e.getTrailers()).detail();
+    }
+
     static Channel withClientVersion(Channel channel, String version) {
         Metadata extra = new Metadata();
         extra.put(RequestContextInterceptor.CLIENT_VERSION_KEY, version);
