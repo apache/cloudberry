@@ -168,6 +168,12 @@ add the new token as the first line, move the clients to it, then remove the
 old line.  If the file later disappears or its mode changes, every call is
 refused with `UNAVAILABLE` until it is fixed.
 
+The extension's side of this is set in `datalake_fdw.agent_address`
+(`unix:///path` for a socket, by default
+`unix:///tmp/.s.cloudberry-datalake-agent`, or `host:port` for TCP),
+`datalake_fdw.agent_token_file` and `datalake_fdw.agent_tls_ca_file`; see
+"The metadata agent" in `contrib/datalake_fdw/README.md`.
+
 ## Readiness, health and shutdown
 
 Startup has two steps.  First every service is built and registered and the
