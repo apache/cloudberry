@@ -45,6 +45,7 @@ extern PGDLLIMPORT Oid binary_upgrade_next_pg_authid_oid;
 #endif
 
 extern PGDLLIMPORT BinaryUpgradeAttributeVersions *binary_upgrade_next_attribute_versions;
+extern PGDLLIMPORT LocalTransactionId binary_upgrade_unversioned_lxid;
 
 extern PGDLLIMPORT bool binary_upgrade_record_init_privs;
 

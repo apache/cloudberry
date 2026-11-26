@@ -88,6 +88,7 @@
 #include "parser/parsetree.h"
 #include "partitioning/partdesc.h"
 #include "storage/lmgr.h"
+#include "storage/proc.h"
 #include "storage/predicate.h"
 #include "storage/smgr.h"
 #include "utils/acl.h"
@@ -127,6 +128,7 @@ static void MetaTrackAddUpdInternal(Oid			classid,
 
 /* Potentially set by pg_upgrade_support functions */
 BinaryUpgradeAttributeVersions *binary_upgrade_next_attribute_versions = NULL;
+LocalTransactionId binary_upgrade_unversioned_lxid = InvalidLocalTransactionId;
 
 static void AddNewRelationTuple(Relation pg_class_desc,
 								Relation new_rel_desc,
@@ -1363,10 +1365,20 @@ SetBinaryUpgradeAttributeVersions(TupleDesc tupdesc, const char *relname)
 	BinaryUpgradeAttributeVersions *pending = binary_upgrade_next_attribute_versions;
 
 	if (pending == NULL)
+	{
+		/*
+		 * A legacy dump can create multiple relations in one command.
+		 * Its explicit unversioned marker covers only that transaction.
+		 */
+		if (binary_upgrade_unversioned_lxid != InvalidLocalTransactionId &&
+			binary_upgrade_unversioned_lxid == MyProc->lxid)
+			return;
+
 		ereport(ERROR,
 				errcode(ERRCODE_INVALID_PARAMETER_VALUE),
 				errmsg("attribute version values not set for \"%s\" when in binary upgrade mode",
 					   relname));
+	}
 	if (pending->natts != tupdesc->natts)
 		ereport(ERROR,
 				errcode(ERRCODE_INVALID_PARAMETER_VALUE),
