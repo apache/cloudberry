@@ -486,9 +486,11 @@ pgstat_report_analyze(Relation rel,
 
 /*
  * Persist the work measured by VACUUM independently of any extension hook.
- * Index calls report deltas, while a table reports once on completion.  The
- * database aggregate describes table work only.  Use the regular relation
- * kind so snapshots, resets, drop handling and persistence work as usual.
+ * Heap tables report once on completion, while indexes report per-call deltas.
+ * AO tables use pgstat_report_vacuum_stats_phase() to publish each phase's
+ * work separately before its QE can be replaced.  The database aggregate
+ * describes table work only.  Use the regular relation kind so snapshots,
+ * resets, drop handling and persistence work as usual.
  */
 void
 pgstat_report_vacuum_stats(Relation rel, const PgStat_VacuumStats *stats)
@@ -496,7 +498,11 @@ pgstat_report_vacuum_stats(Relation rel, const PgStat_VacuumStats *stats)
 	pgstat_report_vacuum_stats_phase(rel, stats, true);
 }
 
-/* Publish work without replacing final samples until the last cleanup. */
+/*
+ * Publish work without replacing final samples until the last cleanup.
+ * Like other maintenance statistics, these reports are nontransactional:
+ * a later abort (including an AO distributed abort) does not undo the work.
+ */
 void
 pgstat_report_vacuum_stats_phase(Relation rel, const PgStat_VacuumStats *stats,
 								 bool final_sample)
