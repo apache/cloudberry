@@ -37,6 +37,8 @@
 #include "am_iceberg/pg_iceberg_guc.h"
 #include "am_iceberg/pg_iceberg_options.h"
 #include "am_iceberg/pg_iceberg_reject.h"
+#include "am_iceberg/pg_iceberg_scan.h"
+#include "am_iceberg/pg_iceberg_modify.h"
 #include "catalog/namespace.h"
 #include "catalog/pg_class.h"
 #include "catalog/pg_depend.h"
@@ -66,7 +68,6 @@ PG_MODULE_MAGIC;
 static ProcessUtility_hook_type prev_ProcessUtility_hook;
 
 static bool iceberg_is_effective_am(const char *accessMethod);
-static Oid get_rel_relam(Oid relid);
 static bool relid_is_iceberg(Oid relid);
 static bool server_referenced_by_iceberg(Oid srvid);
 static bool rangevar_is_iceberg(RangeVar *relation);
@@ -116,26 +117,6 @@ iceberg_is_effective_am(const char *accessMethod)
 		strcmp(default_table_access_method, "iceberg") == 0;
 }
 
-/*
- * This tree has no lsyscache get_rel_relam() helper, so provide the same
- * missing-ok syscache lookup locally.
- */
-static Oid
-get_rel_relam(Oid relid)
-{
-	HeapTuple	tuple;
-	Oid			relam = InvalidOid;
-
-	tuple = SearchSysCache1(RELOID, ObjectIdGetDatum(relid));
-	if (HeapTupleIsValid(tuple))
-	{
-		relam = ((Form_pg_class) GETSTRUCT(tuple))->relam;
-		ReleaseSysCache(tuple);
-	}
-
-	return relam;
-}
-
 static bool
 relid_is_iceberg(Oid relid)
 {
@@ -151,7 +132,7 @@ relid_is_iceberg(Oid relid)
 	iceberg_am_oid = pg_iceberg_am_oid();
 
 	return OidIsValid(iceberg_am_oid) && OidIsValid(relid) &&
-		get_rel_relam(relid) == iceberg_am_oid;
+		pg_iceberg_rel_am(relid) == iceberg_am_oid;
 }
 
 static bool
@@ -343,7 +324,7 @@ database_has_iceberg_table(void)
 	Oid			iceberg_am_oid;
 	bool		found = false;
 
-	iceberg_am_oid = get_table_am_oid("iceberg", true);
+	iceberg_am_oid = pg_iceberg_am_oid();
 	if (!OidIsValid(iceberg_am_oid))
 		return false;
 
@@ -384,7 +365,7 @@ schema_has_iceberg_table(const char *schemaname)
 	if (schemaname == NULL)
 		return false;
 
-	iceberg_am_oid = get_table_am_oid("iceberg", true);
+	iceberg_am_oid = pg_iceberg_am_oid();
 	if (!OidIsValid(iceberg_am_oid))
 		return false;
 
@@ -598,7 +579,19 @@ validate_create_binding(const char *catalog_name, const char *volume_name)
 static void
 check_iceberg_columns(CreateStmt *stmt)
 {
+	char		encoding_refusal[256];
 	ListCell   *lc;
+
+	/*
+	 * The database's encoding is asked the same way, and first, because the
+	 * answer is about every column at once: a data file stores each name, and
+	 * every string, as UTF-8.
+	 */
+	if (dl_format_encoding_refusal(encoding_refusal,
+								   sizeof(encoding_refusal)) != NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("iceberg: %s", encoding_refusal)));
 
 	foreach(lc, stmt->tableElts)
 	{
@@ -931,6 +924,41 @@ pg_iceberg_ProcessUtility(PlannedStmt *pstmt,
 			}
 			break;
 
+		case T_CopyStmt:
+			{
+				CopyStmt   *stmt = (CopyStmt *) parsetree;
+
+				/*
+				 * COPY FROM reaches a table through a path whose results the
+				 * coordinator does not look into, so the files the segments
+				 * wrote could never be committed.  COPY TO of a table scans it
+				 * outside the planner, which is where a lake table's scan is
+				 * made; COPY (SELECT ...) TO goes through the planner.
+				 *
+				 * pg_dump dumps a table's rows with COPY and restores them with
+				 * COPY unless told to use INSERT, so both hints say how a lake
+				 * table is backed up.
+				 */
+				if (stmt->relation != NULL && rangevar_is_iceberg(stmt->relation))
+				{
+					if (stmt->is_from)
+					{
+						if (Gp_role == GP_ROLE_UTILITY)
+							reject_utility_mode_ddl("iceberg tables");
+						ereport(ERROR,
+								(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+								 errmsg("iceberg: COPY FROM into iceberg tables is not supported yet"),
+								 errhint("Use INSERT.  To back up lake tables, run pg_dump with --inserts or --column-inserts.")));
+					}
+					ereport(ERROR,
+							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+							 errmsg("iceberg: COPY TO from iceberg tables is not supported yet"),
+							 errhint("Use COPY (SELECT * FROM %s) TO.  To back up lake tables, run pg_dump with --inserts or --column-inserts.",
+									 stmt->relation->relname)));
+				}
+			}
+			break;
+
 		case T_VacuumStmt:
 			/*
 			 * Plain VACUUM and ANALYZE are no-ops for iceberg tables and stay
@@ -1017,6 +1045,8 @@ _PG_init(void)
 	pg_iceberg_register_reloptions();
 	DatalakeRegisterMetaEngines();
 	builtin_catalog_init();
+	pg_iceberg_modify_init();
+	pg_iceberg_scan_init();
 	datalake_register_storage_backends();
 
 	prev_ProcessUtility_hook = ProcessUtility_hook;

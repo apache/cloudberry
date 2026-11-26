@@ -30,6 +30,7 @@
 #define PG_ICEBERG_SCHEMA_H
 
 #include "access/tupdesc.h"
+#include "utils/date.h"
 
 /*
  * The Iceberg field id of each attribute of `tupdesc`, indexed by attribute
@@ -47,5 +48,13 @@ extern int32 *pg_iceberg_field_ids(TupleDesc tupdesc);
  * accepts, which CREATE TABLE has already checked.
  */
 extern char *pg_iceberg_schema_json(TupleDesc tupdesc);
+
+/*
+ * Raises an error for a time an Iceberg time cannot hold.  An Iceberg time is
+ * a time of day in microseconds, and the day ends a microsecond before
+ * 24:00:00, which PostgreSQL also admits.  `relname` is the table a data file
+ * holding the time was read from, or NULL for a time being written.
+ */
+extern void pg_iceberg_check_time(TimeADT time, const char *relname);
 
 #endif							/* PG_ICEBERG_SCHEMA_H */

@@ -150,9 +150,10 @@ DROP SERVER dlba_vol CASCADE;
 RESET client_min_messages;
 -- A database copied with CREATE DATABASE ... TEMPLATE gets the pointers of the
 -- one it copies, but not the files they point at: the table stays the
--- database's that created it.  In the copy its version cannot be moved, and
--- dropping it there removes the pointer and purges nothing; the database that
--- created it still has it, and its purge removes the files.
+-- database's that created it.  In the copy it cannot be read or written, nor
+-- its version moved, and dropping it there removes the pointer and purges
+-- nothing; the database that created it still has it, and its purge removes
+-- the files.
 SELECT current_database() AS regress_db \gset
 SET client_min_messages = warning;
 DROP DATABASE IF EXISTS dlba_copy;
@@ -182,6 +183,14 @@ FROM iceberg_builtin_heads();
 (1 row)
 
 SELECT datalake_builtin_swap('dlba_shared', :'shared_head', :'shared_head');
+ERROR:  iceberg table "dlba_shared" was created in another database
+DETAIL:  The table's files belong to the database it was created in.  A database holding lake tables cannot be copied with CREATE DATABASE ... TEMPLATE.
+HINT:  Drop the table in this database.
+SELECT count(*) FROM dlba_shared;
+ERROR:  iceberg table "dlba_shared" was created in another database
+DETAIL:  The table's files belong to the database it was created in.  A database holding lake tables cannot be copied with CREATE DATABASE ... TEMPLATE.
+HINT:  Drop the table in this database.
+INSERT INTO dlba_shared VALUES (1);
 ERROR:  iceberg table "dlba_shared" was created in another database
 DETAIL:  The table's files belong to the database it was created in.  A database holding lake tables cannot be copied with CREATE DATABASE ... TEMPLATE.
 HINT:  Drop the table in this database.

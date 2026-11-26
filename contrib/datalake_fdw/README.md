@@ -157,6 +157,75 @@ instead.  The cluster has to be started with
 `datalake_fdw.meta_engine_for_testing = 'stub'`, because the DDL tests run
 where there is no agent.
 
+## Writing and reading lake tables
+
+Tables of a Builtin catalog (`CREATE SERVER ... FOREIGN DATA WRAPPER
+iceberg_catalog_fdw OPTIONS (type 'builtin')`) can be written with `INSERT`
+and read with any query.
+
+* **Writing.**  Each segment writes the rows it is given as Parquet files
+  under `<base_path>/<schema>/<table>_<oid>/data/`, and starts a new file once
+  one reaches `iceberg.target_file_size` (128 MB by default).  When the
+  statement ends, the coordinator keeps the list of files for the
+  transaction.
+* **Transactions.**  Everything a transaction writes to a table is one
+  Iceberg snapshot: when it commits, the coordinator has the agent stage all
+  of its files on the table's current version, and moves the table's pointer
+  to what was staged.  Until then, a statement that reads a table the
+  transaction wrote reads a version staged the same way and kept to the
+  transaction, so every statement reads what the ones before it wrote.  A
+  transaction or savepoint that rolls back takes its files with it.
+  `PREPARE TRANSACTION` of a transaction that wrote a lake table is refused.
+* **Concurrent writers.**  An `INSERT` locks the table's pointer when it
+  commits, until its transaction ends, and its files go on whatever version
+  is current then, so concurrent `INSERT`s queue rather than fail.
+* **Reading.**  At each execution the coordinator asks the agent for the
+  files of the table's current version and puts the list in the plan; the
+  segments running the scan divide it between them.  A plan that is kept
+  reads the version current when it runs.  Only the columns a query uses are
+  read, matched to the files' columns by Iceberg field id.
+* **Whose credentials.**  A lake table's files are read and written with its
+  owner's user mapping for the volume, not the querying user's: whoever is
+  granted the table can use it without being given the volume, and the
+  volume's keys are never lent to anyone else.
+* **Numbers.**  `numeric(p,s)` is stored as an Iceberg `decimal(p,s)`, so it
+  needs a declared precision of at most 38 and a scale from 0 to the
+  precision; a `numeric` without one is refused when the table is created --
+  declare the precision, or use `float8`.  `NaN` has no decimal and is refused
+  when written.  A file whose decimal is wider than the column is read value
+  by value, and a value that does not fit the column is an error.
+* **Strings.**  A lake table stores strings and column names as UTF-8, so it
+  can only be created in a UTF-8 database.
+
+| Setting | |
+|---|---|
+| `iceberg.target_file_size` | The size at which a segment starts a new data file, 128 MB by default.  A file closes at a row group boundary, so it may run over by up to one row group. |
+| `iceberg.batch_rows` | Rows per batch between the executor and a data file, 16384 by default. |
+
+Not done yet, and refused before anything is written: `UPDATE`, `DELETE`,
+`MERGE`, `SELECT ... FOR UPDATE` or `FOR SHARE`, `COPY` in either direction
+(`COPY (SELECT ...) TO` works), reading a table with delete files (which
+other engines may write), and reading or writing a table of any other
+catalog type.
+
+## Backing up lake tables
+
+`pg_dump` dumps a table's rows with `COPY ... TO`, which a lake table
+refuses, so a `pg_dump` that takes in a lake table holding rows fails.  Dump
+with `--inserts` or `--column-inserts` instead: the rows are written as
+`INSERT` statements, and restoring the dump -- with `psql`, or `pg_restore`
+for an archive format -- writes them through the lake table's own `INSERT`.
+The restored table is a new Iceberg table in its volume, with files of its
+own.
+
+Each `INSERT` of the dump is a transaction of its own, which makes a version
+of the table and data files of its own: 300 rows dumped with `--inserts`
+alone restore as 300 versions and 300 files.  `--rows-per-insert` (1000,
+say) restores them in a few statements instead.  A restore in one
+transaction (`psql --single-transaction`) fails: a segment that joins it
+part way refuses the table access method the dump sets, which the dump's
+`CREATE EXTENSION` made in the same transaction, not yet committed.
+
 ## Writing a storage backend
 
 A backend is a shared library that answers one question: given a location and
@@ -265,6 +334,13 @@ package as the extension.
   arise there.
 * An upload abandoned by a crashed backend leaves its parts behind.  A bucket
   lifecycle rule that expires incomplete multipart uploads is the usual answer.
+* The files of an `INSERT` that fails, or of a transaction that rolls back,
+  stay in the volume, as do the metadata files of versions that never became
+  current -- among them the versions a transaction staged to read its own
+  writes.  Nothing references them; removing them is the job of an orphan
+  file cleanup that does not exist yet.
+* A scan reads every file of the version: the files' statistics are not used
+  to skip any yet, and every row is checked against the query's conditions.
 * Reading and writing through `s3://` costs a backend process about 15 MiB of
   resident memory that `gp_vmem_protect_limit` does not see: the SDK client,
   its connection and one part buffer are allocated by the SDK itself rather
@@ -285,3 +361,20 @@ package as the extension.
   warning), leaves the files that were not deleted in the volume, and nothing
   records them to try again.  Nothing references them any more; removing them
   is the job of an orphan file cleanup that does not exist yet.
+* Everything a transaction wrote to one table goes to the agent in one
+  request, when the transaction commits or when one of its statements reads
+  the table back, and the client sends at most 64 MiB in a request.  A file
+  takes its path and about 20 bytes more, so with paths of about 100
+  characters that is some 550,000 files to one table in one transaction,
+  fewer with longer paths.  Past it the request fails, and with it the
+  transaction.
+* Before a scan starts, the coordinator reads the whole list of the
+  version's files from the agent and puts it in the plan, which goes to the
+  segments: a version of very many files costs coordinator memory and plan
+  size in proportion, some hundreds of bytes a file.
+* A `DROP TABLE` with `purge_on_drop` removes what the table's current
+  version reaches and the files the dropping transaction wrote, but not the
+  manifests of a version that transaction staged only to read its own
+  writes: an `INSERT`, a `SELECT` of the same table and the `DROP` in one
+  transaction leave that version's manifest list and manifest in the
+  table's `metadata/` directory.

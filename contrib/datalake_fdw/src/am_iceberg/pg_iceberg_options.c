@@ -254,11 +254,6 @@ pg_iceberg_get_table_info_rel(Relation rel)
 	volume_server_name = iceberg_relopt_string(opts,
 											   opts == NULL ? 0 : opts->volume_off);
 
-	/*
-	 * fileformat is a valid option and is persisted, but nothing consumes it
-	 * until the format layer exists, so the result does not carry it.
-	 */
-
 	if (catalog_server_name == NULL || catalog_server_name[0] == '\0')
 		ereport(ERROR,
 				(errcode(ERRCODE_INVALID_TABLE_DEFINITION),

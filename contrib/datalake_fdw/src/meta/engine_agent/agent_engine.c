@@ -26,11 +26,9 @@
  * PostgreSQL once the C++ half has unwound.  The other half is agent_rpc.cpp,
  * behind the plain C boundary in agent_rpc.h.
  *
- * Only the table lifecycle family is carried so far.  The other families'
- * request and result types are still opaque in iceberg_meta_engine.h, so
- * there is nothing yet to put on the wire; leaving them out of the
- * capabilities makes the central dispatch refuse them with
- * DL_ERR_NOT_SUPPORTED, which is the answer the agent would give too.
+ * Carries the table lifecycle, append, and get_fragment families.  Remaining
+ * families (update, statistics, rewrite, alter, truncate) are left out of
+ * capabilities so central dispatch refuses them with DL_ERR_NOT_SUPPORTED.
  *
  * IDENTIFICATION
  *	  contrib/datalake_fdw/src/meta/engine_agent/agent_engine.c
@@ -399,9 +397,8 @@ agent_create_table(const MetaCtx *ctx, const MetaTableDef *def, MetaTable **out)
 /*
  * The agent drops a table only when told which one by its UUID, so that a
  * table dropped and recreated under the same name is never the one removed.
- * The vtable names a table by its name alone, so the UUID is read first.
- * The window between the two calls is the one the UUID cannot close from
- * here; once the UUID is recorded at creation, the load goes away.
+ * The vtable names a table via MetaCtx alone, so the UUID is loaded first
+ * before issuing DropTable.
  */
 static DlErrCode
 agent_drop_table(const MetaCtx *ctx, bool purge)
@@ -444,6 +441,170 @@ agent_table_exists(const MetaCtx *ctx, bool *exists)
 	agent_call_leave(&call, &start);
 
 	return agent_call_return(&call, rc);
+}
+
+/* The engine's view of written files as the client's; the strings are shared. */
+static AgentDataFile *
+agent_data_files(const MetaDataFile *files, int nfiles)
+{
+	AgentDataFile *out = palloc(Max(nfiles, 1) * sizeof(AgentDataFile));
+	int			i;
+
+	for (i = 0; i < nfiles; i++)
+	{
+		out[i].path = files[i].path;
+		out[i].file_size = files[i].file_size;
+		out[i].record_count = files[i].record_count;
+	}
+	return out;
+}
+
+/*
+ * Staging an append is the agent's half of a write; making the staged version
+ * current is the catalog's, and with the Builtin catalog that is a row on the
+ * coordinator, not a call.
+ */
+static DlErrCode
+agent_append(const MetaCtx *ctx, const MetaAppendRequest *request,
+			 MetaStageResult *out)
+{
+	AgentCall	call;
+	AgentTableRef ref;
+	AgentDataFile *files;
+	char	   *staging_id = NULL;
+	instr_time	start;
+	DlErrCode	rc;
+
+	out->staging_id = NULL;
+	if ((rc = agent_call_init(&call, "append")) != DL_OK)
+		return rc;
+	agent_table_ref(ctx, &ref);
+	files = agent_data_files(request->files, request->nfiles);
+
+	agent_call_enter(&start);
+	rc = AgentRpcAppend(&call, &ref, files, request->nfiles,
+						request->operation_id, request->expected_table_uuid,
+						&staging_id);
+	agent_call_leave(&call, &start);
+
+	PG_TRY();
+	{
+		if (rc == DL_OK)
+			out->staging_id = pstrdup(staging_id);
+	}
+	PG_FINALLY();
+	{
+		free(staging_id);
+	}
+	PG_END_TRY();
+	pfree(files);
+	return agent_call_return(&call, rc);
+}
+
+/* Only a catalog commits; a table reached by location is committed by its owner. */
+static DlErrCode
+agent_commit_append(const MetaCtx *ctx, const MetaCommitAppendRequest *request,
+					MetaCommitResult *out)
+{
+	dl_error_set(DL_ERR_NOT_SUPPORTED, "commit_append", NULL,
+				 "committing through a catalog is not supported yet");
+	return DL_ERR_NOT_SUPPORTED;
+}
+
+/*
+ * The whole plan is read before the first batch is handed out, so the
+ * iterator holds one batch.  A scan wants every file before it starts anyway:
+ * the list goes to the segments in the plan.
+ */
+struct MetaFragmentIter
+{
+	MetaFragmentBatch batch;
+	bool		returned;
+};
+
+/*
+ * Whole files only: the reader works in row groups and cannot start at the
+ * byte offset a split names, so the split size is as large as it goes.
+ */
+#define AGENT_WHOLE_FILE_SPLIT	PG_INT64_MAX
+
+static DlErrCode
+agent_get_fragment(const MetaCtx *ctx, const char *metadata_location,
+				   const MetaFilterExpr *filter, uint32_t batch_hint,
+				   MetaFragmentIter **out)
+{
+	AgentCall	call;
+	AgentTableRef ref;
+	AgentPlan	plan = {0};
+	MetaFragmentIter *iter;
+	instr_time	start;
+	DlErrCode	rc;
+	int			i;
+
+	*out = NULL;
+	if ((rc = agent_call_init(&call, "get_fragment")) != DL_OK)
+		return rc;
+	agent_table_ref(ctx, &ref);
+
+	agent_call_enter(&start);
+	rc = AgentRpcGetFragment(&call, &ref, metadata_location,
+							 AGENT_WHOLE_FILE_SPLIT, &plan);
+	agent_call_leave(&call, &start);
+
+	if (rc == DL_OK)
+	{
+		/*
+		 * Copy into the caller's memory context under PG_TRY/PG_FINALLY so
+		 * AgentRpcFreePlan() releases the malloc()ed plan even if palloc()
+		 * raises ERROR.
+		 */
+		PG_TRY();
+		{
+			MetaFragmentBatch *batch;
+
+			iter = palloc0(sizeof(MetaFragmentIter));
+			batch = &iter->batch;
+			batch->nfragments = plan.nfragments;
+			batch->fragments = palloc0(Max(plan.nfragments, 1) * sizeof(MetaFragment));
+			for (i = 0; i < plan.nfragments; i++)
+			{
+				const AgentFragment *from = &plan.fragments[i];
+				MetaFragment *to = &batch->fragments[i];
+
+				to->path = pstrdup(from->path);
+				to->file_size = from->file_size;
+				to->record_count = from->record_count;
+			}
+			*out = iter;
+		}
+		PG_FINALLY();
+		{
+			AgentRpcFreePlan(&plan);
+		}
+		PG_END_TRY();
+	}
+	else
+		AgentRpcFreePlan(&plan);
+	return agent_call_return(&call, rc);
+}
+
+static DlErrCode
+agent_fragment_iter_next_batch(MetaFragmentIter *iter, MetaFragmentBatch **out)
+{
+	if (iter->returned || iter->batch.nfragments == 0)
+	{
+		*out = NULL;
+		return DL_OK;
+	}
+	iter->returned = true;
+	*out = &iter->batch;
+	return DL_OK;
+}
+
+static void
+agent_fragment_iter_close(MetaFragmentIter *iter)
+{
+	/* Everything is in the caller's memory context; nothing else to release. */
 }
 
 int
@@ -497,6 +658,42 @@ agent_table_exists(const MetaCtx *ctx, bool *exists)
 	return agent_not_built("table_exists");
 }
 
+static DlErrCode
+agent_append(const MetaCtx *ctx, const MetaAppendRequest *request,
+			 MetaStageResult *out)
+{
+	out->staging_id = NULL;
+	return agent_not_built("append");
+}
+
+static DlErrCode
+agent_commit_append(const MetaCtx *ctx, const MetaCommitAppendRequest *request,
+					MetaCommitResult *out)
+{
+	return agent_not_built("commit_append");
+}
+
+static DlErrCode
+agent_get_fragment(const MetaCtx *ctx, const char *metadata_location,
+				   const MetaFilterExpr *filter, uint32_t batch_hint,
+				   MetaFragmentIter **out)
+{
+	*out = NULL;
+	return agent_not_built("get_fragment");
+}
+
+static DlErrCode
+agent_fragment_iter_next_batch(MetaFragmentIter *iter, MetaFragmentBatch **out)
+{
+	*out = NULL;
+	return agent_not_built("get_fragment");
+}
+
+static void
+agent_fragment_iter_close(MetaFragmentIter *iter)
+{
+}
+
 int
 agent_channel_count(void)
 {
@@ -509,12 +706,17 @@ static const IcebergMetaEngine agent_engine =
 {
 	.abi_version = DL_META_ENGINE_ABI_VERSION,
 	.struct_size = sizeof(IcebergMetaEngine),
-	.capabilities = DL_CAP_TABLE_LIFECYCLE,
+	.capabilities = DL_CAP_TABLE_LIFECYCLE | DL_CAP_APPEND | DL_CAP_GET_FRAGMENT,
 	.name = "agent",
 	.load_table = agent_load_table,
 	.create_table = agent_create_table,
 	.drop_table = agent_drop_table,
-	.table_exists = agent_table_exists
+	.table_exists = agent_table_exists,
+	.append = agent_append,
+	.commit_append = agent_commit_append,
+	.get_fragment = agent_get_fragment,
+	.fragment_iter_next_batch = agent_fragment_iter_next_batch,
+	.fragment_iter_close = agent_fragment_iter_close
 };
 
 const IcebergMetaEngine *

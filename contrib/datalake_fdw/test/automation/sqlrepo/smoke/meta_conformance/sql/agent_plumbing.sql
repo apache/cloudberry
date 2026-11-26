@@ -49,6 +49,18 @@ SELECT datalake_meta_call('agent', 'load', 'c', 'ns', 'fail_detail') AS internal
 SELECT datalake_meta_call('agent', 'load', 'c', 'ns', 'fail_plain') AS internal_status_only;
 
 --
+-- A scan's plan comes as a stream of batches, each of which says which
+-- layout of fragment.proto it is in.  One in a layout this client does not
+-- read is refused.
+--
+SELECT datalake_meta_call('agent', 'plan', 'c', 'ns', 'plan_t',
+	options => ARRAY['metadata_location=file:///fake/plan_t/metadata/00000.metadata.json'])
+	AS planned;
+SELECT datalake_meta_call('agent', 'plan', 'c', 'ns', 'plan_contract_2',
+	options => ARRAY['metadata_location=file:///fake/plan_contract_2/metadata/00000.metadata.json'],
+	report => true);
+
+--
 -- Deadline: a call the agent never answers fails once the deadline passes,
 -- and the agent sees it go.
 --

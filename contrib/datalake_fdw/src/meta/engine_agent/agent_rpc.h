@@ -27,8 +27,9 @@
  * crosses it in either direction.  That is also why nothing below names a
  * server type: the C++ side does not include postgres.h, whose macros do not
  * survive contact with the standard C++ headers, and so it cannot raise or
- * allocate the PostgreSQL way even by mistake.  Strings it hands back are
- * malloc()ed and given to AgentRpcFreeTable() when the caller is done.
+ * allocate the PostgreSQL way even by mistake.  Objects it hands back are
+ * malloc()ed and released with AgentRpcFreeTable(), AgentRpcFreePlan(), or
+ * free() (for staging_id) when the caller is done.
  *
  * IDENTIFICATION
  *	  contrib/datalake_fdw/src/meta/engine_agent/agent_rpc.h
@@ -103,6 +104,52 @@ extern DlErrCode AgentRpcDropTable(AgentCall *call, const AgentTableRef *ref,
 								   bool purge, const char *expected_table_uuid);
 extern DlErrCode AgentRpcTableExists(AgentCall *call, const AgentTableRef *ref,
 									 bool *exists);
+
+/* A data file for AgentRpcAppend: the caller's strings, only read. */
+typedef struct AgentDataFile
+{
+	const char *path;
+	int64_t		file_size;
+	int64_t		record_count;
+} AgentDataFile;
+
+/*
+ * Stage an append on the version `ref` names by its metadata location.
+ * *staging_id is the new metadata file, malloc()ed; nothing points at it yet.
+ */
+extern DlErrCode AgentRpcAppend(AgentCall *call, const AgentTableRef *ref,
+								const AgentDataFile *files, int nfiles,
+								const char *operation_id,
+								const char *expected_table_uuid,
+								char **staging_id);
+
+/* A planned file: path malloc()ed. */
+typedef struct AgentFragment
+{
+	char	   *path;
+	int64_t		file_size;
+	int64_t		record_count;
+} AgentFragment;
+
+/* A scan's plan: its files. */
+typedef struct AgentPlan
+{
+	AgentFragment *fragments;
+	int			nfragments;
+} AgentPlan;
+
+/*
+ * Every file of the version at `metadata_location`, read to the end of the
+ * stream.  Each is a whole file: `split_size` is passed as the agent's split
+ * size, and a file the agent still splits is refused, because the reader
+ * works in row groups and cannot start at a byte offset.  So is a delete
+ * file, which the reader cannot apply.  Everything in the plan is
+ * malloc()ed; AgentRpcFreePlan() releases it.
+ */
+extern DlErrCode AgentRpcGetFragment(AgentCall *call, const AgentTableRef *ref,
+									 const char *metadata_location,
+									 int64_t split_size, AgentPlan *plan);
+extern void AgentRpcFreePlan(AgentPlan *plan);
 
 /* Release what a load or create handed back; safe on an empty one. */
 extern void AgentRpcFreeTable(AgentTable *table);

@@ -2025,10 +2025,18 @@ jobs:
           # restart without the stub, with a log of their own.
           if [[ -n "${DATALAKE_TEST_AGENT_ENDPOINT:-}" ]]; then
             builtin_log=build-logs/details/make-ic-datalake-fdw-builtin-agent.log
-            if grep -Eq "^ok [0-9]+[[:space:]]+- builtin_agent[[:space:]]" "${builtin_log}" 2>/dev/null; then
-              echo "ran and passed: builtin_agent"
+            for case_name in builtin_agent builtin_agent_rw; do
+              if grep -Eq "^ok [0-9]+[[:space:]]+- ${case_name}[[:space:]]" "${builtin_log}" 2>/dev/null; then
+                echo "ran and passed: ${case_name}"
+              else
+                echo "::error::${case_name} did not run or did not pass"
+                status=1
+              fi
+            done
+            if grep -q "^# all concurrent INSERT checks passed" "${builtin_log}" 2>/dev/null; then
+              echo "ran and passed: concurrent INSERTs"
             else
-              echo "::error::builtin_agent did not run or did not pass"
+              echo "::error::the concurrent INSERT checks did not run or did not pass"
               status=1
             fi
           fi

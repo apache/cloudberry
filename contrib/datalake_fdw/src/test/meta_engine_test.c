@@ -152,11 +152,13 @@ split_options(MetaKv *all, int n, MetaCtx *ctx)
  * datalake_meta_call(engine, op, catalog, namespace, table, purge, options,
  *					  report)
  *
- * Runs one lifecycle method -- create, drop, exists or load -- and answers
- * with what came back, in words that do not depend on which engine answered:
- * "OK" and what was returned, or the code's name and whether the engine
- * recorded why.  With report set, a failure is raised the way the access
- * method raises it instead, so the user-facing message can be checked too.
+ * Runs one lifecycle method -- create, drop, exists or load -- or plans a
+ * scan of the version the metadata_location option names ("plan"), and
+ * answers with what came back, in words that do not depend on which engine
+ * answered: "OK" and what was returned, or the code's name and whether the
+ * engine recorded why.  With report set, a failure is raised the way the
+ * access method raises it instead, so the user-facing message can be checked
+ * too.
  */
 Datum
 datalake_meta_call(PG_FUNCTION_ARGS)
@@ -230,11 +232,36 @@ datalake_meta_call(PG_FUNCTION_ARGS)
 							 table != NULL && table->table_uuid != NULL ?
 							 "set" : "unset");
 	}
+	else if (strcmp(op, "plan") == 0)
+	{
+		const char *location = NULL;
+		MetaFragmentIter *iter = NULL;
+		int			nfragments = 0;
+
+		for (i = 0; i < ctx.n_catalog_props; i++)
+		{
+			if (strcmp(ctx.catalog_props[i].key, "metadata_location") == 0)
+				location = ctx.catalog_props[i].value;
+		}
+		rc = meta_engine_get_fragment(engine, &ctx, location, &iter);
+		while (rc == DL_OK)
+		{
+			MetaFragmentBatch *batch = NULL;
+
+			rc = meta_engine_fragment_iter_next_batch(engine, iter, &batch);
+			if (rc != DL_OK || batch == NULL)
+				break;
+			nfragments += batch->nfragments;
+		}
+		meta_engine_fragment_iter_close(engine, iter);
+		if (rc == DL_OK)
+			appendStringInfo(&result, "OK: %d fragments", nfragments);
+	}
 	else
 		ereport(ERROR,
 				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
 				 errmsg("unknown operation \"%s\"", op),
-				 errhint("Use \"create\", \"drop\", \"exists\" or \"load\".")));
+				 errhint("Use \"create\", \"drop\", \"exists\", \"load\" or \"plan\".")));
 
 	if (rc != DL_OK)
 	{

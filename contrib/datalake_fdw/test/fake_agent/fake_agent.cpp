@@ -32,7 +32,9 @@
  * every business call UNIMPLEMENTED the way the agent does before its
  * operations land, or one that is still starting: its first health checks
  * answer NOT_SERVING, or its first business calls are refused the way the
- * agent's readiness gate refuses them.
+ * agent's readiness gate refuses them.  A scan it plans is one data file;
+ * the table's name can ask for a batch that breaks a rule of fragment.proto
+ * instead (see GetFragment).
  *
  * IDENTIFICATION
  *	  contrib/datalake_fdw/test/fake_agent/fake_agent.cpp
@@ -349,6 +351,34 @@ public:
 		tables_.erase(found);
 		response->set_dropped(true);
 		fill_header(response);
+		return grpc::Status::OK;
+	}
+
+	/*
+	 * One batch with one data file, whatever the version.  A table named
+	 * "plan_contract_2" gets it in a contract version the client does not
+	 * read.
+	 */
+	grpc::Status GetFragment(grpc::ServerContext *context,
+							 const v1::GetFragmentRequest *request,
+							 grpc::ServerWriter<v1::FragmentBatch> *writer) override
+	{
+		grpc::Status status = admit(context);
+
+		if (!status.ok() || special(context, request->table(), &status))
+			return status;
+
+		const std::string &name = request->table().name();
+		v1::FragmentBatch batch;
+		v1::Fragment *fragment = batch.add_fragments();
+
+		batch.set_contract_version(name == "plan_contract_2" ? 2 : 1);
+		fragment->set_data_file_path("file:///fake/" + name + "/data/00000.parquet");
+		fragment->set_file_size(1000);
+		fragment->set_record_count(10);
+		fragment->set_format(v1::FILE_FORMAT_PARQUET);
+		fill_header(&batch);
+		writer->Write(batch);
 		return grpc::Status::OK;
 	}
 

@@ -51,6 +51,7 @@
 #include "cdb/cdbvars.h"
 #include "commands/extension.h"
 #include "common/dl_err.h"
+#include "common/file_system_wrapper.h"
 #include "foreign/foreign.h"
 #include "funcapi.h"
 #include "iceberg_catalog_fdw/iceberg_catalog_option.h"
@@ -64,6 +65,7 @@
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
 #include "utils/rel.h"
+#include "utils/snapmgr.h"
 
 #define BUILTIN_HEAD_TABLE		"iceberg_builtin_head"
 #define BUILTIN_HEAD_INDEX		"iceberg_builtin_head_pkey"
@@ -80,6 +82,9 @@ typedef struct PendingPurge
 	int			nest_level;		/* subtransaction that asked for it */
 	MetaCtx		ctx;			/* everything the call needs, copied: by
 								 * commit time the servers may be gone */
+	DatalakeLocation volume_location;
+	char	  **extra_paths;	/* uncommitted tx files relative to base */
+	int			n_extra_paths;
 	struct PendingPurge *next;
 } PendingPurge;
 
@@ -268,6 +273,17 @@ builtin_table_location(Oid relid, const IcebergTableInfo *info,
 	initStringInfo(&buf);
 	appendBinaryStringInfo(&buf, base, len);
 	appendStringInfoChar(&buf, '/');
+	appendStringInfoString(&buf, builtin_catalog_table_dir(relid, info));
+
+	return buf.data;
+}
+
+char *
+builtin_catalog_table_dir(Oid relid, const IcebergTableInfo *info)
+{
+	StringInfoData buf;
+
+	initStringInfo(&buf);
 	append_path_segment(&buf, info->opts->namespace);
 	appendStringInfoChar(&buf, '/');
 	append_path_segment(&buf, info->opts->table);
@@ -285,8 +301,7 @@ builtin_table_location(Oid relid, const IcebergTableInfo *info,
  */
 static void
 builtin_location_ctx(const IcebergTableInfo *info,
-					 const IcebergVolumeOptions *volume,
-					 Oid userid,
+					 const IcebergVolumeOptions *volume, Oid userid,
 					 const char *key, const char *location, MetaCtx *ctx)
 {
 	MetaKv	   *props;
@@ -338,6 +353,14 @@ static IcebergVolumeOptions *
 builtin_volume(const IcebergTableInfo *info)
 {
 	return get_iceberg_volume_options(GetForeignServer(info->volume_srvid));
+}
+
+void
+builtin_catalog_version_ctx(const IcebergTableInfo *info, Oid userid,
+							const char *metadata_location, MetaCtx *ctx)
+{
+	builtin_location_ctx(info, builtin_volume(info), userid,
+						 "metadata_location", metadata_location, ctx);
 }
 
 void
@@ -501,14 +524,50 @@ builtin_conflict(Oid relid)
 					   "the table's current one, so nothing was applied.")));
 }
 
-void
-builtin_catalog_swap(Oid relid, const char *base, const char *next)
+/*
+ * Open iceberg_builtin_head, fetch `relid`'s row, and lock it exclusively.
+ * Caller owns the returned Relation (open with RowExclusiveLock) and HeapTuple.
+ */
+static TM_Result
+builtin_head_fetch_and_lock(Oid relid, Relation *rel_out, HeapTuple *tuple_out)
 {
 	Relation	rel;
 	HeapTuple	tuple;
 	HeapTupleData locked;
 	Buffer		buffer;
 	TM_FailureData tmfd;
+	TM_Result	result;
+
+	rel = table_open(builtin_head_relation(BUILTIN_HEAD_TABLE, false),
+					 RowExclusiveLock);
+	tuple = builtin_head_fetch(rel,
+							   builtin_head_relation(BUILTIN_HEAD_INDEX, false),
+							   relid, NULL);
+	if (!HeapTupleIsValid(tuple))
+	{
+		table_close(rel, RowExclusiveLock);
+		ereport(ERROR,
+				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+				 errmsg("\"%s\" is not a Builtin iceberg table",
+						get_rel_name(relid))));
+	}
+
+	locked.t_self = tuple->t_self;
+	result = heap_lock_tuple(rel, &locked, GetCurrentCommandId(true),
+							 LockTupleExclusive, LockWaitBlock, false,
+							 &buffer, &tmfd);
+	ReleaseBuffer(buffer);
+
+	*rel_out = rel;
+	*tuple_out = tuple;
+	return result;
+}
+
+void
+builtin_catalog_swap(Oid relid, const char *base, const char *next)
+{
+	Relation	rel;
+	HeapTuple	tuple;
 	TM_Result	result;
 	char	   *current;
 	Datum		values[Natts_builtin_head];
@@ -518,29 +577,13 @@ builtin_catalog_swap(Oid relid, const char *base, const char *next)
 
 	require_coordinator("moving a Builtin iceberg table's version");
 
-	rel = table_open(builtin_head_relation(BUILTIN_HEAD_TABLE, false),
-					 RowExclusiveLock);
-	tuple = builtin_head_fetch(rel,
-							   builtin_head_relation(BUILTIN_HEAD_INDEX, false),
-							   relid, NULL);
-	if (!HeapTupleIsValid(tuple))
-		ereport(ERROR,
-				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
-				 errmsg("\"%s\" is not a Builtin iceberg table",
-						get_rel_name(relid))));
-
 	/*
 	 * Lock the row before comparing.  A writer that holds it makes this one
 	 * wait; once it commits, the row read above is no longer the current one
 	 * and the lock says so, and once it rolls back the row is still current
 	 * and the comparison below decides.
 	 */
-	locked.t_self = tuple->t_self;
-	result = heap_lock_tuple(rel, &locked, GetCurrentCommandId(true),
-							 LockTupleExclusive, LockWaitBlock, false,
-							 &buffer, &tmfd);
-	ReleaseBuffer(buffer);
-
+	result = builtin_head_fetch_and_lock(relid, &rel, &tuple);
 	switch (result)
 	{
 		case TM_Ok:
@@ -571,11 +614,68 @@ builtin_catalog_swap(Oid relid, const char *base, const char *next)
 }
 
 void
+builtin_catalog_lock_head(Oid relid, BuiltinHead *out)
+{
+	require_coordinator("locking a Builtin iceberg table's version");
+
+	for (;;)
+	{
+		Relation	rel;
+		HeapTuple	tuple;
+		TM_Result	result = builtin_head_fetch_and_lock(relid, &rel, &tuple);
+
+		switch (result)
+		{
+			case TM_Ok:
+				/* The row read is the current one, and now ours. */
+				builtin_head_copy(rel, tuple, out);
+				heap_freetuple(tuple);
+				table_close(rel, NoLock);
+				return;
+			case TM_Updated:
+
+				/*
+				 * Someone moved the pointer and committed while this waited:
+				 * read it again, as of now.
+				 */
+				heap_freetuple(tuple);
+				table_close(rel, NoLock);
+				InvalidateCatalogSnapshot();
+				CHECK_FOR_INTERRUPTS();
+				continue;
+			case TM_Deleted:
+				ereport(ERROR,
+						(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
+						 errmsg("iceberg table \"%s\" was dropped by a concurrent transaction",
+								get_rel_name(relid))));
+				break;
+			default:
+				elog(ERROR, "datalake_fdw: unexpected result %d locking the version of \"%s\"",
+					 (int) result, get_rel_name(relid));
+		}
+	}
+}
+
+static void
+copy_volume_location(const DatalakeLocation *src, DatalakeLocation *dst)
+{
+	memset(dst, 0, sizeof(*dst));
+	dst->abi_version = src->abi_version;
+	dst->scheme = src->scheme ? pstrdup(src->scheme) : NULL;
+	dst->authority = src->authority ? pstrdup(src->authority) : NULL;
+	dst->path_prefix = src->path_prefix ? pstrdup(src->path_prefix) : NULL;
+	dst->endpoint = src->endpoint ? pstrdup(src->endpoint) : NULL;
+	dst->region = src->region ? pstrdup(src->region) : NULL;
+}
+
+void
 builtin_catalog_purge_at_commit(const IcebergTableInfo *info,
 								const BuiltinHead *head,
-								Oid owner_userid)
+								Oid owner_userid,
+								List *extra_paths)
 {
 	MemoryContext oldcontext;
+	IcebergVolumeOptions *volume;
 	PendingPurge *purge;
 
 	/* The files of a table another database created are that database's. */
@@ -587,13 +687,32 @@ builtin_catalog_purge_at_commit(const IcebergTableInfo *info,
 		return;
 	}
 
+	volume = builtin_volume(info);
 	oldcontext = MemoryContextSwitchTo(TopTransactionContext);
 
 	purge = palloc0(sizeof(PendingPurge));
 	purge->nest_level = GetCurrentTransactionNestLevel();
-	builtin_location_ctx(info, builtin_volume(info), owner_userid,
-						 "metadata_location",
-						 head->metadata_location, &purge->ctx);
+	builtin_location_ctx(info, volume, owner_userid,
+						 "metadata_location", head->metadata_location,
+						 &purge->ctx);
+	if (extra_paths != NIL)
+	{
+		const char *base = volume->foreign_volume.base_path;
+		size_t		baselen = base != NULL ? strlen(base) : 0;
+		ListCell   *lc;
+
+		while (baselen > 0 && base[baselen - 1] == '/')
+			baselen--;
+		copy_volume_location(&info->volume_location, &purge->volume_location);
+		purge->extra_paths = palloc(list_length(extra_paths) * sizeof(char *));
+		foreach(lc, extra_paths)
+		{
+			const char *uri = strVal(lfirst(lc));
+
+			if (baselen > 0 && strncmp(uri, base, baselen) == 0 && uri[baselen] == '/')
+				purge->extra_paths[purge->n_extra_paths++] = pstrdup(uri + baselen + 1);
+		}
+	}
 	purge->next = pending_purges;
 	pending_purges = purge;
 
@@ -612,6 +731,7 @@ builtin_purge(PendingPurge *purge)
 {
 	MemoryContext context = CurrentMemoryContext;
 	uint32		saved_holdoff = InterruptHoldoffCount;
+	DatalakeFileSystem fs = NULL;
 
 	PG_TRY();
 	{
@@ -620,6 +740,28 @@ builtin_purge(PendingPurge *purge)
 		rc = meta_engine_drop_table(get_meta_engine(), &purge->ctx, true);
 		if (rc != DL_OK)
 			dl_error_report(WARNING, rc, "purge after DROP");
+
+		if (purge->n_extra_paths > 0)
+		{
+			rc = datalake_fs_open(&purge->volume_location,
+								  purge->ctx.credential_props,
+								  purge->ctx.n_credential_props,
+								  &fs);
+			if (rc != DL_OK)
+				dl_error_report(WARNING, rc, "open storage for purge");
+			else
+			{
+				int			i;
+
+				for (i = 0; i < purge->n_extra_paths; i++)
+				{
+					rc = datalake_file_delete(fs, purge->extra_paths[i]);
+					if (rc != DL_OK && rc != DL_ERR_NOT_FOUND)
+						dl_error_report(WARNING, rc, "delete uncommitted file after DROP");
+				}
+				datalake_fs_close(&fs);
+			}
+		}
 	}
 	PG_CATCH();
 	{
@@ -629,6 +771,7 @@ builtin_purge(PendingPurge *purge)
 		edata = CopyErrorData();
 		FlushErrorState();
 		InterruptHoldoffCount = saved_holdoff;
+		datalake_fs_close(&fs);
 		ereport(WARNING,
 				(errmsg("iceberg: the data of dropped table \"%s.%s\" was not purged",
 						purge->ctx.namespace_name, purge->ctx.table_name),

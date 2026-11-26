@@ -49,6 +49,12 @@ SELECT pg_temp.head('dlb_t') = pg_temp.first_version('dlb_t', 'public/dlb_t')
   AS head_is_first_version;
 SELECT table_uuid FROM iceberg_builtin_heads() WHERE relid = 'dlb_t'::regclass;
 
+-- The first version has no snapshot, so a scan of it plans no files.
+SELECT * FROM dlb_t;
+-- The stub cannot stage an append, so an INSERT is refused on the
+-- coordinator before any segment has written a file.
+INSERT INTO dlb_t VALUES (1, 'x');
+
 -- The rows are the coordinator's alone; the segments' copies stay empty.
 SELECT count(*) AS rows_on_segments FROM gp_dist_random('iceberg_builtin_head');
 
@@ -114,6 +120,9 @@ SELECT datalake_builtin_swap('dlb_t', 's3://dlb-bucket/v1.metadata.json',
                              's3://dlb-bucket/v3.metadata.json');
 COMMIT;
 SELECT pg_temp.head('dlb_t') AS head_committed;
+-- None of those versions carries the stub's mark, so the table now stands
+-- for a real one, which the stub does not answer for: a scan is refused.
+SELECT * FROM dlb_t;
 
 -- Only a Builtin table has a pointer to swap.
 SELECT datalake_builtin_swap('dlb_hive', 'a', 'b');

@@ -54,6 +54,7 @@
 #include "common/file_system_wrapper.h"
 #include "format/arrow_builder.h"
 #include "format/arrow_decode.h"
+#include "format/decimal.h"
 #include "format/format.h"
 
 PG_FUNCTION_INFO_V1(datalake_parquet_write);
@@ -440,7 +441,14 @@ datalake_parquet_write(PG_FUNCTION_ARGS)
 					 * expanded here, where failing to do so is an ordinary
 					 * error rather than an exception crossing an ABI.
 					 */
-					if (!isnull && attr->attlen == -1)
+					if (!isnull && attr->atttypid == NUMERICOID)
+					{
+						DlDecimal128 *unscaled = palloc(sizeof(DlDecimal128));
+
+						dl_decimal_from_numeric(value, attr->atttypmod, unscaled);
+						value = PointerGetDatum(unscaled);
+					}
+					else if (!isnull && attr->attlen == -1)
 						value = PointerGetDatum(PG_DETOAST_DATUM_PACKED(value));
 
 					values[attno] = value;
@@ -664,6 +672,7 @@ datalake_parquet_read(PG_FUNCTION_ARGS)
 					rc = dl_arrow_decode_value(schema->children[attno],
 											   batch->children[attno], row,
 											   TupleDescAttr(tupdesc, attno)->atttypid,
+											   TupleDescAttr(tupdesc, attno)->atttypmod,
 											   &values[attno], &nulls[attno]);
 					if (rc != DL_OK)
 						dl_error_report(ERROR, rc, "decode_value");

@@ -226,3 +226,49 @@ meta_engine_load_table(const IcebergMetaEngine *engine, const MetaCtx *ctx,
 		return rc;
 	return engine->load_table(ctx, out);
 }
+
+DlErrCode
+meta_engine_append(const IcebergMetaEngine *engine, const MetaCtx *ctx,
+				   const MetaAppendRequest *request, MetaStageResult *out)
+{
+	DlErrCode	rc = meta_engine_enter(engine, DL_CAP_APPEND);
+
+	out->staging_id = NULL;
+	if (rc != DL_OK)
+		return rc;
+	return engine->append(ctx, request, out);
+}
+
+DlErrCode
+meta_engine_get_fragment(const IcebergMetaEngine *engine, const MetaCtx *ctx,
+						 const char *metadata_location, MetaFragmentIter **out)
+{
+	DlErrCode	rc = meta_engine_enter(engine, DL_CAP_GET_FRAGMENT);
+
+	*out = NULL;
+	if (rc != DL_OK)
+		return rc;
+	return engine->get_fragment(ctx, metadata_location, NULL, 0, out);
+}
+
+DlErrCode
+meta_engine_fragment_iter_next_batch(const IcebergMetaEngine *engine,
+									 MetaFragmentIter *iter,
+									 MetaFragmentBatch **out)
+{
+	DlErrCode	rc = meta_engine_enter(engine, DL_CAP_GET_FRAGMENT);
+
+	*out = NULL;
+	if (rc != DL_OK)
+		return rc;
+	return engine->fragment_iter_next_batch(iter, out);
+}
+
+void
+meta_engine_fragment_iter_close(const IcebergMetaEngine *engine,
+								MetaFragmentIter *iter)
+{
+	if (engine != NULL && iter != NULL &&
+		(engine->capabilities & DL_CAP_GET_FRAGMENT) != 0)
+		engine->fragment_iter_close(iter);
+}

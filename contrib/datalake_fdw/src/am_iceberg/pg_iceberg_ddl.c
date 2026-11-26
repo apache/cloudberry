@@ -34,6 +34,7 @@
 #include "am_iceberg/pg_iceberg_schema.h"
 #include "am_iceberg/pg_iceberg_options.h"
 #include "am_iceberg/pg_iceberg_reject.h"
+#include "am_iceberg/pg_iceberg_tracker.h"
 #include "catalog/pg_class.h"
 #include "cdb/cdbvars.h"
 #include "meta/engine_builtin/builtin_catalog.h"
@@ -45,7 +46,6 @@
 
 object_access_hook_type pg_iceberg_prev_object_access_hook;
 
-static Oid get_rel_relam(Oid relid);
 static MetaCtx table_info_meta_ctx(const IcebergTableInfo *info);
 static void iceberg_post_create(Oid objectId);
 static void iceberg_drop(Oid objectId);
@@ -54,8 +54,8 @@ static void iceberg_drop(Oid objectId);
  * This tree has no lsyscache get_rel_relam() helper, so provide the same
  * missing-ok syscache lookup locally.
  */
-static Oid
-get_rel_relam(Oid relid)
+Oid
+pg_iceberg_rel_am(Oid relid)
 {
 	HeapTuple	tuple;
 	Oid			relam = InvalidOid;
@@ -155,7 +155,7 @@ iceberg_drop(Oid objectId)
 	bool		is_builtin;
 
 	amoid = pg_iceberg_am_oid();
-	if (!OidIsValid(amoid) || get_rel_relam(objectId) != amoid)
+	if (!OidIsValid(amoid) || pg_iceberg_rel_am(objectId) != amoid)
 		return;
 
 	/*
@@ -243,11 +243,18 @@ iceberg_drop(Oid objectId)
 	{
 		/*
 		 * Without purge there is nothing to tell the engine: it holds nothing
-		 * for a table reached by location.  With it, the data goes once the
-		 * DROP has committed, using the table owner's volume credentials.
+		 * for a table reached by location.  With it, the data (plus any files
+		 * written earlier in this transaction) goes once the DROP has
+		 * committed, using the table owner's volume credentials.
 		 */
 		if (info->opts->purge_on_drop)
-			builtin_catalog_purge_at_commit(info, &head, rel->rd_rel->relowner);
+		{
+			List	   *extra_paths = pg_iceberg_tracker_collect_paths(objectId);
+
+			builtin_catalog_purge_at_commit(info, &head, rel->rd_rel->relowner,
+											extra_paths);
+			list_free_deep(extra_paths);
+		}
 		relation_close(rel, AccessShareLock);
 		pg_iceberg_free_table_info(info);
 		return;
@@ -330,7 +337,7 @@ pg_iceberg_object_access(ObjectAccessType access,
 				 * the statement would report success while every Iceberg data file
 				 * stayed exactly where it was.
 				 */
-				if (OidIsValid(amoid) && get_rel_relam(objectId) == amoid)
+				if (OidIsValid(amoid) && pg_iceberg_rel_am(objectId) == amoid)
 					pg_iceberg_not_supported("TRUNCATE");
 			}
 			break;

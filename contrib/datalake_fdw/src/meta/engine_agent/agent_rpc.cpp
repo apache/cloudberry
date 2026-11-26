@@ -38,6 +38,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -74,6 +75,13 @@ using Clock = std::chrono::steady_clock;
  */
 constexpr const char *kClientVersion = "1.0.0";
 constexpr const char *kOldestServerVersion = "1.0.0";
+
+/*
+ * The layout of fragment.proto's FragmentBatch this client reads, which every
+ * batch names in its contract_version.  It moves with fragment.proto, as the
+ * agent's FragmentPlan.CONTRACT_VERSION does.
+ */
+constexpr uint32_t kFragmentContractVersion = 1;
 
 constexpr const char *kClientVersionKey = "x-cloudberry-client-version";
 constexpr const char *kServerVersionKey = "x-cloudberry-server-version";
@@ -481,6 +489,37 @@ find_metadata(const grpc::ClientContext &context, const char *key,
 }
 
 /*
+ * What a streamed message says about its own layout beyond the versions in
+ * its header: nothing, for most.
+ */
+template <typename Message>
+DlErrCode
+check_message(const char *operation, const Message &message)
+{
+	return DL_OK;
+}
+
+/*
+ * A batch in a layout this client was not written for is refused before
+ * anything in it is used.
+ */
+DlErrCode
+check_message(const char *operation, const v1::FragmentBatch &batch)
+{
+	if (batch.contract_version() == kFragmentContractVersion)
+		return DL_OK;
+
+	std::string message = "the datalake agent planned the scan in fragment "
+		"contract version " + std::to_string(batch.contract_version()) +
+		", and this client reads version " +
+		std::to_string(kFragmentContractVersion);
+
+	dl_error_set(DL_ERR_NOT_SUPPORTED, operation, "version mismatch",
+				 message.c_str());
+	return DL_ERR_NOT_SUPPORTED;
+}
+
+/*
  * One engine call, as the C side described it, and what it needs while it
  * runs.
  */
@@ -575,6 +614,79 @@ public:
 							 true);
 	}
 
+	/*
+	 * A server-streaming RPC, read to the end.  `start` prepares it on the
+	 * given context and queue; `each` takes every message, and an error it
+	 * returns -- recorded, as everything here records one -- cancels the rest
+	 * of the stream and is what the call reports.  The per-message idle
+	 * backstop resets on every received message so active streams of large
+	 * tables are not killed by a short single-RPC timeout.
+	 */
+	template <typename Message, typename Start, typename Each>
+	DlErrCode ServerStream(const char *operation, Start start, Each each)
+	{
+		for (;;)
+		{
+			grpc::ClientContext context;
+			grpc::CompletionQueue queue;
+			grpc::Status status;
+			Clock::time_point backstop = Backstop();
+			bool		abandoning = false;
+			bool		timed_out = false;
+			bool		received = false;
+			DlErrCode	rc = DL_OK;
+
+			Prepare(&context, true);
+			auto		reader = start(&context, &queue);
+
+			reader->StartCall(this);
+			bool		ok = Await(&context, &queue, backstop, &abandoning, &timed_out);
+
+			while (ok)
+			{
+				Message		message;
+
+				backstop = Backstop();
+				reader->Read(&message, this);
+				if (!Await(&context, &queue, backstop, &abandoning, &timed_out))
+					break;
+				received = true;
+				if (rc != DL_OK)
+					continue;
+				rc = CheckVersions(operation, context, &message.response_header(), true);
+				if (rc == DL_OK)
+					rc = check_message(operation, message);
+				if (rc == DL_OK)
+					rc = each(message);
+				if (rc != DL_OK)
+					context.TryCancel();
+			}
+
+			reader->Finish(&status, this);
+			Await(&context, &queue, Backstop(), &abandoning, &timed_out);
+			Drain(&queue);
+
+			/* Refused before a single message: made again, like a unary call. */
+			if (!received && rc == DL_OK && not_ready(status) && WaitToRetry())
+				continue;
+			retrying_ = false;
+
+			if (rc != DL_OK && !call_->cancelled)
+				return rc;
+			if (timed_out && !call_->cancelled && !status.ok())
+			{
+				std::string message = std::string("the datalake agent at ") +
+					call_->endpoint + " stopped responding within " +
+					std::to_string(call_->timeout_ms) + " ms";
+
+				dl_error_set(DL_ERR_IO, operation, "DEADLINE_EXCEEDED",
+							 message.c_str());
+				return DL_ERR_IO;
+			}
+			return Finished(operation, context, status);
+		}
+	}
+
 	std::unique_ptr<v1::IcebergCatalogService::Stub> Stub() const
 	{
 		return v1::IcebergCatalogService::NewStub(entry_->channel);
@@ -638,12 +750,26 @@ private:
 		return DL_OK;
 	}
 
-	void Prepare(grpc::ClientContext *context)
+	void Prepare(grpc::ClientContext *context, bool streaming = false)
 	{
-		/* A retry keeps the deadline of the RPC it repeats. */
+		/*
+		 * A retry keeps the deadline of the RPC it repeats.  For streams, the
+		 * per-message idle backstop enforces timeout_ms between messages;
+		 * give the overall gRPC stream deadline a wider ceiling so an
+		 * actively streaming plan is not cut short.  Waiting for an agent
+		 * that is not ready is bounded by timeout_ms either way.
+		 */
 		if (!retrying_)
+		{
+			int64_t		deadline_ms = call_->timeout_ms;
+
+			if (streaming)
+				deadline_ms = std::max<int64_t>(deadline_ms * 10, 600000);
 			deadline_ = std::chrono::system_clock::now() +
+				std::chrono::milliseconds(deadline_ms);
+			retry_deadline_ = std::chrono::system_clock::now() +
 				std::chrono::milliseconds(call_->timeout_ms);
+		}
 		context->set_deadline(deadline_);
 		context->AddMetadata(kClientVersionKey, kClientVersion);
 		if (!uds_)
@@ -666,6 +792,20 @@ private:
 				deadline_ - std::chrono::system_clock::now()) +
 			std::chrono::milliseconds(kDeadlineGraceMs);
 		bool		abandoning = false;
+
+		Await(context, queue, backstop, &abandoning, nullptr);
+		Drain(queue);
+	}
+
+	/*
+	 * Wait for the next event on `queue`, looking up between polls, and say
+	 * whether the operation it completes succeeded.  A cancel, or a deadline
+	 * gRPC failed to enforce, cancels the RPC; the operations still pending
+	 * then complete, unsuccessfully, and are waited for like any other.
+	 */
+	bool Await(grpc::ClientContext *context, grpc::CompletionQueue *queue,
+			   Clock::time_point backstop, bool *abandoning, bool *timed_out)
+	{
 		void	   *tag;
 		bool		ok;
 
@@ -675,24 +815,56 @@ private:
 												  std::chrono::system_clock::now() +
 												  std::chrono::milliseconds(kPollMs));
 
-			if (result != grpc::CompletionQueue::TIMEOUT)
-				break;
-			if (abandoning)
+			if (result == grpc::CompletionQueue::GOT_EVENT)
+			{
+				/*
+				 * Even on continuously active streams whose messages arrive
+				 * faster than kPollMs, deliver queued PostgreSQL signals and
+				 * check cancellation periodically so statement_timeout and
+				 * pg_cancel_backend() remain responsive.
+				 */
+				if (!*abandoning &&
+					Clock::now() - last_signal_check_ >= std::chrono::milliseconds(kPollMs))
+				{
+					last_signal_check_ = Clock::now();
+					signals_.Deliver();
+					if (call_->cancel_requested != nullptr && call_->cancel_requested())
+					{
+						call_->cancelled = true;
+						context->TryCancel();
+						*abandoning = true;
+					}
+				}
+				return ok;
+			}
+			if (result == grpc::CompletionQueue::SHUTDOWN)
+				return false;
+			if (*abandoning)
 				continue;
 
+			last_signal_check_ = Clock::now();
 			signals_.Deliver();
 			if (call_->cancel_requested != nullptr && call_->cancel_requested())
 			{
 				call_->cancelled = true;
 				context->TryCancel();
-				abandoning = true;
+				*abandoning = true;
 			}
 			else if (Clock::now() >= backstop)
 			{
+				if (timed_out != nullptr)
+					*timed_out = true;
 				context->TryCancel();
-				abandoning = true;
+				*abandoning = true;
 			}
 		}
+	}
+
+	/* The queue is drained before it is destroyed, as gRPC requires. */
+	static void Drain(grpc::CompletionQueue *queue)
+	{
+		void	   *tag;
+		bool		ok;
 
 		queue->Shutdown();
 		while (queue->Next(&tag, &ok))
@@ -702,11 +874,11 @@ private:
 	/*
 	 * Waits kNotReadyRetryMs before an RPC is made again because the agent was
 	 * not ready, looking up for a cancel meanwhile.  False, and no retry, when
-	 * the deadline would pass first or a cancel came in.
+	 * timeout_ms from the first try would pass first or a cancel came in.
 	 */
 	bool WaitToRetry()
 	{
-		if (deadline_ - std::chrono::system_clock::now() <=
+		if (retry_deadline_ - std::chrono::system_clock::now() <=
 			std::chrono::milliseconds(kNotReadyRetryMs))
 			return false;
 
@@ -725,6 +897,12 @@ private:
 		}
 		retrying_ = true;
 		return true;
+	}
+
+	Clock::time_point Backstop() const
+	{
+		return Clock::now() +
+			std::chrono::milliseconds(call_->timeout_ms + kDeadlineGraceMs);
 	}
 
 	/* Turn how an RPC ended into a code, recording why when it failed. */
@@ -1027,9 +1205,14 @@ private:
 
 	AgentCall  *call_;
 	SignalBlock signals_;
-	/* When the RPC in flight must be over; a not-ready retry keeps it. */
+	/*
+	 * When the RPC in flight must be over, and until when it may be made again
+	 * because the agent was not ready; a not-ready retry keeps both.
+	 */
 	std::chrono::system_clock::time_point deadline_;
+	std::chrono::system_clock::time_point retry_deadline_;
 	bool		retrying_ = false;
+	Clock::time_point last_signal_check_ = Clock::now();
 	bool		uds_ = true;
 	std::string key_;
 	std::shared_ptr<AgentChannel> entry_;
@@ -1294,6 +1477,222 @@ AgentRpcTableExists(AgentCall *call, const AgentTableRef *ref, bool *exists)
 		*exists = response.exists();
 		return DL_OK;
 	});
+}
+
+/*
+ * The files of a staged write into a request's repeated FileMeta, refusing
+ * what the agent would refuse less clearly: a file with no path.
+ */
+static DlErrCode
+fill_files(const char *operation, const AgentDataFile *files, int nfiles,
+		   google::protobuf::RepeatedPtrField<v1::FileMeta> *out)
+{
+	for (int i = 0; i < nfiles; i++)
+	{
+		v1::FileMeta *file = out->Add();
+
+		if (files[i].path == nullptr || files[i].path[0] == '\0')
+		{
+			dl_error_set(DL_ERR_INVALID_OPTION, operation, nullptr,
+						 "a written file has no path");
+			return DL_ERR_INVALID_OPTION;
+		}
+		file->set_path(files[i].path);
+		file->set_format(v1::FILE_FORMAT_PARQUET);
+		file->set_file_size(files[i].file_size);
+		file->set_record_count(files[i].record_count);
+		file->set_content(v1::FILE_CONTENT_DATA);
+	}
+	return DL_OK;
+}
+
+/*
+ * Stage a write on the agent: the request is the caller's, of the type its
+ * call takes, and the rest is here -- the checks, the call, and the staged
+ * metadata file the answer has to name.
+ */
+template <typename Request, typename Response, typename Start>
+static DlErrCode
+stage_write(AgentCall *call, const char *operation, const AgentTableRef *ref,
+			const AgentDataFile *files, int nfiles, const char *operation_id,
+			const char *expected_table_uuid, Request *request, Start start,
+			char **staging_id)
+{
+	Session		session(call);
+	Response	response;
+	DlErrCode	rc;
+
+	*staging_id = nullptr;
+	if ((rc = fill_request(operation, ref, request)) != DL_OK)
+		return rc;
+	if (operation_id == nullptr || operation_id[0] == '\0' ||
+		expected_table_uuid == nullptr || expected_table_uuid[0] == '\0' ||
+		nfiles <= 0 || files == nullptr)
+	{
+		dl_error_set(DL_ERR_INVALID_OPTION, operation, nullptr,
+					 "a staged write needs its files, an operation id and the table's UUID");
+		return DL_ERR_INVALID_OPTION;
+	}
+	if ((rc = fill_files(operation, files, nfiles, request->mutable_data_files())) != DL_OK)
+		return rc;
+	request->set_operation_id(operation_id);
+	request->set_expected_table_uuid(expected_table_uuid);
+
+	if ((rc = session.Connect(operation)) != DL_OK)
+		return rc;
+
+	auto		stub = session.Stub();
+
+	rc = session.Unary(operation,
+					   [&](grpc::ClientContext *context, grpc::CompletionQueue *queue) {
+						   return start(stub.get(), context, *request, queue);
+					   }, &response);
+	if (rc != DL_OK)
+		return rc;
+	if (response.staging_id().empty())
+	{
+		std::string message = std::string("the datalake agent staged the ") +
+			operation + " but named no metadata file";
+
+		dl_error_set(DL_ERR_INTERNAL, operation, nullptr, message.c_str());
+		return DL_ERR_INTERNAL;
+	}
+	*staging_id = malloc_string(response.staging_id());
+	return DL_OK;
+}
+
+extern "C" DlErrCode
+AgentRpcAppend(AgentCall *call, const AgentTableRef *ref,
+			   const AgentDataFile *files, int nfiles,
+			   const char *operation_id, const char *expected_table_uuid,
+			   char **staging_id)
+{
+	const char *operation = "Append";
+
+	return guarded(operation, [&]() -> DlErrCode {
+		v1::AppendRequest request;
+
+		return stage_write<v1::AppendRequest, v1::AppendResponse>(
+			call, operation, ref, files, nfiles, operation_id,
+			expected_table_uuid, &request,
+			[](auto *stub, grpc::ClientContext *context,
+			   const v1::AppendRequest &req, grpc::CompletionQueue *queue) {
+				return stub->AsyncAppend(context, req, queue);
+			}, staging_id);
+	});
+}
+
+extern "C" DlErrCode
+AgentRpcGetFragment(AgentCall *call, const AgentTableRef *ref,
+					const char *metadata_location, int64_t split_size,
+					AgentPlan *plan)
+{
+	const char *operation = "GetFragment";
+	std::vector<AgentFragment> planned;
+
+	*plan = AgentPlan{nullptr, 0};
+
+	DlErrCode	rc = guarded(operation, [&]() -> DlErrCode {
+		Session		session(call);
+		v1::GetFragmentRequest request;
+		DlErrCode	rc;
+
+		if ((rc = fill_request(operation, ref, &request)) != DL_OK)
+			return rc;
+		if (metadata_location == nullptr || metadata_location[0] == '\0')
+		{
+			dl_error_set(DL_ERR_INVALID_OPTION, operation, nullptr,
+						 "planning a scan needs the version to plan");
+			return DL_ERR_INVALID_OPTION;
+		}
+		request.set_metadata_location(metadata_location);
+		(*request.mutable_scan_options()->mutable_fields())["split_size"]
+			.set_string_value(std::to_string(split_size));
+
+		if ((rc = session.Connect(operation)) != DL_OK)
+			return rc;
+
+		auto		stub = session.Stub();
+
+		return session.ServerStream<v1::FragmentBatch>(
+			operation,
+			[&](grpc::ClientContext *context, grpc::CompletionQueue *queue) {
+				return stub->PrepareAsyncGetFragment(context, request, queue);
+			},
+			[&](const v1::FragmentBatch &batch) -> DlErrCode {
+				if (batch.delete_pool_size() > 0)
+				{
+					dl_error_set(DL_ERR_NOT_SUPPORTED, operation, nullptr,
+								 "the table has delete files, which cannot be read yet");
+					return DL_ERR_NOT_SUPPORTED;
+				}
+				for (const v1::Fragment &fragment : batch.fragments())
+				{
+					if (fragment.split_start() != 0 ||
+						(fragment.has_split_length() &&
+						 fragment.split_length() < fragment.file_size()))
+					{
+						dl_error_set(DL_ERR_NOT_SUPPORTED, operation, nullptr,
+									 "the datalake agent planned part of a file, "
+									 "which cannot be read yet");
+						return DL_ERR_NOT_SUPPORTED;
+					}
+					if (fragment.format() != v1::FILE_FORMAT_PARQUET)
+					{
+						std::string message = "\"" + fragment.data_file_path() +
+							"\" is a " + v1::FileFormat_Name(fragment.format()) +
+							" file; only Parquet files can be read";
+
+						dl_error_set(DL_ERR_NOT_SUPPORTED, operation, nullptr,
+									 message.c_str());
+						return DL_ERR_NOT_SUPPORTED;
+					}
+
+					AgentFragment out = {nullptr, fragment.file_size(),
+										 fragment.record_count()};
+
+					planned.push_back(out);
+					AgentFragment &kept = planned.back();
+
+					kept.path = malloc_string(fragment.data_file_path());
+				}
+				return DL_OK;
+			});
+	});
+
+	if (rc == DL_OK)
+	{
+		plan->fragments = static_cast<AgentFragment *>(
+			std::malloc(std::max<size_t>(planned.size(), 1) * sizeof(AgentFragment)));
+		if (plan->fragments == nullptr)
+		{
+			dl_error_set(DL_ERR_INTERNAL, operation, nullptr,
+						 "out of memory in the datalake agent client");
+			rc = DL_ERR_INTERNAL;
+		}
+		else
+		{
+			if (!planned.empty())
+				std::memcpy(plan->fragments, planned.data(),
+							planned.size() * sizeof(AgentFragment));
+			plan->nfragments = static_cast<int>(planned.size());
+			return DL_OK;
+		}
+	}
+	for (AgentFragment &fragment : planned)
+		std::free(fragment.path);
+	return rc;
+}
+
+extern "C" void
+AgentRpcFreePlan(AgentPlan *plan)
+{
+	if (plan == nullptr)
+		return;
+	for (int i = 0; i < plan->nfragments; i++)
+		std::free(plan->fragments[i].path);
+	std::free(plan->fragments);
+	*plan = AgentPlan{nullptr, 0};
 }
 
 extern "C" void

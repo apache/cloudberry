@@ -146,16 +146,56 @@ stub_load_table(const MetaCtx *ctx, MetaTable **out)
 	return DL_ERR_NOT_SUPPORTED;
 }
 
+/*
+ * Every version the stub hands out is the first, which has no snapshot, so a
+ * scan of it plans no files.  It cannot append: there is nothing to stage
+ * into.
+ */
+struct MetaFragmentIter
+{
+	int			unused;
+};
+
+static DlErrCode
+stub_get_fragment(const MetaCtx *ctx, const char *metadata_location,
+				  const MetaFilterExpr *filter, uint32_t batch_hint,
+				  MetaFragmentIter **out)
+{
+	DlErrCode	rc;
+
+	*out = NULL;
+	rc = stub_refuse_real_table(ctx, "get_fragment", metadata_location);
+	if (rc != DL_OK)
+		return rc;
+	*out = palloc0(sizeof(MetaFragmentIter));
+	return DL_OK;
+}
+
+static DlErrCode
+stub_fragment_iter_next_batch(MetaFragmentIter *iter, MetaFragmentBatch **out)
+{
+	*out = NULL;
+	return DL_OK;
+}
+
+static void
+stub_fragment_iter_close(MetaFragmentIter *iter)
+{
+}
+
 static const IcebergMetaEngine stub_engine =
 {
 	.abi_version = DL_META_ENGINE_ABI_VERSION,
 	.struct_size = sizeof(IcebergMetaEngine),
-	.capabilities = DL_CAP_TABLE_LIFECYCLE,
+	.capabilities = DL_CAP_TABLE_LIFECYCLE | DL_CAP_GET_FRAGMENT,
 	.name = "stub",
 	.load_table = stub_load_table,
 	.create_table = stub_create_table,
 	.drop_table = stub_drop_table,
-	.table_exists = stub_table_exists
+	.table_exists = stub_table_exists,
+	.get_fragment = stub_get_fragment,
+	.fragment_iter_next_batch = stub_fragment_iter_next_batch,
+	.fragment_iter_close = stub_fragment_iter_close
 };
 
 const IcebergMetaEngine *

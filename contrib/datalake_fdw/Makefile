@@ -32,6 +32,11 @@ OBJS = \
 	src/am_iceberg/pg_iceberg_guc.o \
 	src/am_iceberg/pg_iceberg_reject.o \
 	src/am_iceberg/pg_iceberg_schema.o \
+	src/am_iceberg/pg_iceberg_modify.o \
+	src/am_iceberg/pg_iceberg_data_writer.o \
+	src/am_iceberg/pg_iceberg_tracker.o \
+	src/am_iceberg/pg_iceberg_dispatch.o \
+	src/am_iceberg/pg_iceberg_scan.o \
 	src/iceberg_catalog_fdw/iceberg_catalog_fdw.o \
 	src/iceberg_catalog_fdw/iceberg_catalog_option.o \
 	src/iceberg_volume_fdw/iceberg_volume_fdw.o \
@@ -46,6 +51,7 @@ OBJS = \
 	src/format/arrow_memory_pool.o \
 	src/format/arrow_builder.o \
 	src/format/arrow_decode.o \
+	src/format/decimal.o \
 	src/format/parquet/parquet_format.o \
 	src/format/parquet/parquet_read.o \
 	src/format/parquet/parquet_write.o \
@@ -289,6 +295,18 @@ include $(top_builddir)/src/Makefile.global
 include $(top_srcdir)/contrib/contrib-global.mk
 endif
 
+# The one file that reads the extras of a segment's 'y' message, which libpq
+# keeps in its internal header -- installed under includedir_internal, and
+# found in the source tree otherwise.  It includes libpq-fe.h by name.  Its
+# bitcode, which a server built with LLVM has made too, needs the same.
+ifdef USE_PGXS
+src/am_iceberg/pg_iceberg_dispatch.o src/am_iceberg/pg_iceberg_dispatch.bc: \
+	override CPPFLAGS += -I$(includedir_internal) -I$(includedir)
+else
+src/am_iceberg/pg_iceberg_dispatch.o src/am_iceberg/pg_iceberg_dispatch.bc: \
+	override CPPFLAGS += -I$(libpq_srcdir)
+endif
+
 # Everything below needs variables that Makefile.global defines (PORTNAME), and
 # SHLIB_LINK additions still apply because the link recipe expands it when it
 # runs.
@@ -372,13 +390,14 @@ installcheck-builtin-concurrent: installcheck-meta
 # Builtin tables end to end, against the agent and an S3 service.  Not part
 # of installcheck: it needs a cluster that registered the agent itself, where
 # everything else above needs one that registered the stub in its place.
-BUILTIN_AGENT_REGRESS = builtin_agent
+BUILTIN_AGENT_REGRESS = builtin_agent builtin_agent_rw
 BUILTIN_AGENT_INPUTDIR = $(srcdir)/test/automation/sqlrepo/smoke/builtin_agent
 
 installcheck-builtin-agent: submake $(REGRESS_PREP)
 ifeq ($(HAVE_GRPC),yes)
 	$(pg_regress_installcheck) $(REGRESS_OPTS) \
 		--inputdir=$(BUILTIN_AGENT_INPUTDIR) $(BUILTIN_AGENT_REGRESS)
+	bash $(BUILTIN_AGENT_INPUTDIR)/insert_concurrent.sh
 else
 	@echo "NOTICE: built without gRPC, skipping the Builtin tests against the agent"
 endif

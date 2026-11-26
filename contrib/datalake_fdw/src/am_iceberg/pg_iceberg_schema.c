@@ -40,6 +40,7 @@
 #include "utils/lsyscache.h"
 
 #include "am_iceberg/pg_iceberg_schema.h"
+#include "format/decimal.h"
 
 int32 *
 pg_iceberg_field_ids(TupleDesc tupdesc)
@@ -62,6 +63,15 @@ iceberg_type_name(Oid typid, int32 typmod)
 {
 	switch (typid)
 	{
+		case NUMERICOID:
+			{
+				int			precision;
+				int			scale;
+
+				if (!dl_decimal_typmod(typmod, &precision, &scale))
+					return NULL;
+				return psprintf("decimal(%d,%d)", precision, scale);
+			}
 		case BOOLOID:
 			return "boolean";
 		case INT2OID:
@@ -131,4 +141,21 @@ pg_iceberg_schema_json(TupleDesc tupdesc)
 	appendStringInfoString(&buf, "]}");
 	pfree(ids);
 	return buf.data;
+}
+
+void
+pg_iceberg_check_time(TimeADT time, const char *relname)
+{
+	if (time < USECS_PER_DAY)
+		return;
+	if (relname == NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
+				 errmsg("iceberg: time 24:00:00 cannot be written to a lake table"),
+				 errdetail("An Iceberg time ends before 24:00:00.")));
+	ereport(ERROR,
+			(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
+			 errmsg("iceberg: a data file of table \"%s\" holds the time 24:00:00",
+					relname),
+			 errdetail("An Iceberg time ends before 24:00:00.")));
 }

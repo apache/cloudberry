@@ -170,9 +170,10 @@ RESET client_min_messages;
 
 -- A database copied with CREATE DATABASE ... TEMPLATE gets the pointers of the
 -- one it copies, but not the files they point at: the table stays the
--- database's that created it.  In the copy its version cannot be moved, and
--- dropping it there removes the pointer and purges nothing; the database that
--- created it still has it, and its purge removes the files.
+-- database's that created it.  In the copy it cannot be read or written, nor
+-- its version moved, and dropping it there removes the pointer and purges
+-- nothing; the database that created it still has it, and its purge removes
+-- the files.
 SELECT current_database() AS regress_db \gset
 SET client_min_messages = warning;
 DROP DATABASE IF EXISTS dlba_copy;
@@ -204,6 +205,8 @@ CREATE DATABASE dlba_copy TEMPLATE dlba_source STRATEGY file_copy;
 SELECT relid, table_uuid = :'shared_uuid' AS same_table
 FROM iceberg_builtin_heads();
 SELECT datalake_builtin_swap('dlba_shared', :'shared_head', :'shared_head');
+SELECT count(*) FROM dlba_shared;
+INSERT INTO dlba_shared VALUES (1);
 DROP TABLE dlba_shared;
 SELECT count(*) AS heads_in_copy FROM iceberg_builtin_heads();
 \c dlba_source

@@ -63,6 +63,7 @@
 #define BUILTIN_CATALOG_H
 
 #include "am_iceberg/pg_iceberg_options.h"
+#include "meta/iceberg_meta_engine.h"
 
 /* A Builtin table's current version. */
 typedef struct BuiltinHead
@@ -95,14 +96,17 @@ extern void builtin_catalog_create(Oid relid, const IcebergTableInfo *info,
 extern bool builtin_catalog_forget(Oid relid, BuiltinHead *removed);
 
 /*
- * Delete what the version reaches once the transaction has committed, if it
- * does, using owner_userid's credentials for the volume.  A purge cannot be
- * undone, and a DROP that rolls back must leave the table readable, so it
- * waits for the commit; a failure then can only be reported, as a WARNING.
+ * Delete what the version reaches (plus any uncommitted extra_paths written
+ * earlier in the same transaction) once the transaction has committed, if it
+ * does.  Uses owner_userid's credentials for the volume, matching reads and
+ * writes.  A purge cannot be undone, and a DROP that rolls back must leave the
+ * table readable, so it waits for the commit; a failure then can only be
+ * reported, as a WARNING.
  */
 extern void builtin_catalog_purge_at_commit(const IcebergTableInfo *info,
 											const BuiltinHead *head,
-											Oid owner_userid);
+											Oid owner_userid,
+											List *extra_paths);
 
 /* The table's HEAD as of now (catalog snapshot), or false if not Builtin. */
 extern bool builtin_catalog_head(Oid relid, BuiltinHead *out);
@@ -114,11 +118,32 @@ extern bool builtin_catalog_head(Oid relid, BuiltinHead *out);
 extern bool builtin_catalog_head_mvcc(Oid relid, BuiltinHead *out);
 
 /*
+ * The table's HEAD, locked until the transaction ends: a writer that holds it
+ * is waited for, and what it committed is what this returns.  A write that
+ * starts from here and swaps to its own version cannot be refused, so
+ * appends -- which do not depend on what they are appended to -- queue
+ * behind each other instead of failing.
+ */
+extern void builtin_catalog_lock_head(Oid relid, BuiltinHead *out);
+
+/*
  * Make `next` the table's HEAD, provided `base` still is.  The row is locked
  * until the transaction ends, so a second writer waits for the first; when
  * the first commits, the second finds its base gone and is refused with a
  * serialization failure, and nothing it staged becomes current.
  */
 extern void builtin_catalog_swap(Oid relid, const char *base, const char *next);
+
+/* The table directory relative to the volume's base path: <schema>/<table>_<relid>. */
+extern char *builtin_catalog_table_dir(Oid relid, const IcebergTableInfo *info);
+
+/*
+ * The context an engine call on one version of the table takes: the version
+ * by location, the volume's settings and `userid`'s credentials for it.
+ * Copied into the current memory context.
+ */
+extern void builtin_catalog_version_ctx(const IcebergTableInfo *info, Oid userid,
+										const char *metadata_location,
+										MetaCtx *ctx);
 
 #endif							/* BUILTIN_CATALOG_H */

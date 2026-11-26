@@ -55,6 +55,16 @@ SELECT table_uuid FROM iceberg_builtin_heads() WHERE relid = 'dlb_t'::regclass;
  00000000-0000-0000-0000-000000000000
 (1 row)
 
+-- The first version has no snapshot, so a scan of it plans no files.
+SELECT * FROM dlb_t;
+ a | b 
+---+---
+(0 rows)
+
+-- The stub cannot stage an append, so an INSERT is refused on the
+-- coordinator before any segment has written a file.
+INSERT INTO dlb_t VALUES (1, 'x');
+ERROR:  iceberg: the metadata engine "stub" cannot append to a table
 -- The rows are the coordinator's alone; the segments' copies stay empty.
 SELECT count(*) AS rows_on_segments FROM gp_dist_random('iceberg_builtin_head');
  rows_on_segments 
@@ -188,6 +198,11 @@ SELECT pg_temp.head('dlb_t') AS head_committed;
  s3://dlb-bucket/v3.metadata.json
 (1 row)
 
+-- None of those versions carries the stub's mark, so the table now stands
+-- for a real one, which the stub does not answer for: a scan is refused.
+SELECT * FROM dlb_t;
+ERROR:  iceberg: get_fragment failed
+DETAIL:  get_fragment: the stub engine, which datalake_fdw.meta_engine_for_testing registers in place of the agent, answers only for tables it created, and "public.dlb_t" was not one of them (StubEngine)
 -- Only a Builtin table has a pointer to swap.
 SELECT datalake_builtin_swap('dlb_hive', 'a', 'b');
 ERROR:  "dlb_hive" is not a Builtin iceberg table

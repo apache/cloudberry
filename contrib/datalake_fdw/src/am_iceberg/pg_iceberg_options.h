@@ -42,7 +42,6 @@
 #ifdef __cplusplus
 /*
  * IcebergTableOptions.namespace is a C++ keyword, so this header is C-only.
- * A C++ layer that needs table metadata should receive an accessor instead.
  */
 #error "pg_iceberg_options.h is C-only; see the comment above this #error"
 #endif
@@ -54,7 +53,6 @@
 #include "meta/iceberg_meta_engine.h"
 #include "utils/relcache.h"
 
-/* Table-level options parsed from a lake table's reloptions and pg_class. */
 typedef struct IcebergTableOptions
 {
 	char	   *catalog;		/* catalog name within the external catalog */
@@ -63,13 +61,11 @@ typedef struct IcebergTableOptions
 
 	/*
 	 * Whether DROP TABLE should delete the lake data as well.  Defaults to
-	 * false so dropping a local table reference cannot destroy data another
-	 * reader still expects to find.
+	 * false so dropping a reference cannot destroy data another reader expects.
 	 */
 	bool		purge_on_drop;
 } IcebergTableOptions;
 
-/* Resolved catalog/volume binding for a lake table. */
 typedef struct IcebergTableInfo
 {
 	char	   *catalog_name;
@@ -89,15 +85,15 @@ extern bytea *pg_iceberg_amoptions(Datum reloptions, char relkind,
 								   bool validate);
 
 /*
- * Resolve a lake table's catalog/volume binding from an open Relation.
+ * Resolve a lake table's catalog/volume mapping from an open Relation.
  * Errors out when `rel` is not a lake table with a resolvable mapping.
  */
 extern IcebergTableInfo *pg_iceberg_get_table_info_rel(Relation rel);
 extern void pg_iceberg_free_table_info(IcebergTableInfo *info);
 
 /*
- * Record pg_depend rows linking the lake table to its catalog and volume
- * foreign servers so those servers cannot be dropped while referenced.
+ * Record normal dependencies from the table to its catalog and volume servers
+ * so neither can be dropped out from under it without CASCADE.
  */
 extern void InsertLakeTableEntry(Oid relid, const IcebergTableInfo *info);
 
