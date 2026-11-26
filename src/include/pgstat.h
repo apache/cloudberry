@@ -729,6 +729,9 @@ extern void pgstat_report_vacuum_elapsed(Oid tableoid, bool shared,
 										 PgStat_Counter elapsedtime, PgStat_Counter delaytime,
 										 bool failsafe, PgStat_Counter pages_frozen,
 										 PgStat_Counter pages_all_visible, bool is_complete);
+extern void pgstat_report_vacuum_stats_phase(Relation rel,
+											  const PgStat_VacuumStats *stats,
+											  bool final_sample);
 extern void pgstat_report_vacuum_stats(Relation rel,
 										 const PgStat_VacuumStats *stats);
 extern void pgstat_report_vacuum(Oid tableoid, bool shared,
