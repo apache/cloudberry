@@ -37,9 +37,33 @@
  * and not committed are left behind, unreferenced, like the files of a
  * transaction that rolls back.
  *
- * A savepoint rolled back takes the files its statements added with it.
- * PREPARE TRANSACTION is refused: what a prepared transaction wrote would
- * have to be committed by whoever commits it, which may be another session.
+ * An UPDATE or DELETE locks the version it reads until the transaction ends,
+ * so no other writer commits in between: the commit is staged on the version
+ * the statement read.  The first one notes the snapshot of that version, and
+ * every staging of the transaction's deletes is checked by the agent against
+ * what was committed since -- which, behind the lock, is nothing, unless a
+ * writer the lock does not reach got in.  That writer's commit makes this one
+ * fail with a serialization error rather than apply deletes to rows it may
+ * have changed.  An INSERT reads nothing it could conflict with: its files are
+ * staged on whatever is current when the transaction commits, whatever the
+ * isolation level, as a heap INSERT conflicts with nothing.
+ *
+ * The version an UPDATE or DELETE locks is the table's current one, and the
+ * isolation level decides whether it may read it, as it does for a heap row.
+ * Under READ COMMITTED a statement reads what was committed before it, so it
+ * waits out a writer that holds the lock and reads what that writer
+ * committed.  Under REPEATABLE READ and SERIALIZABLE the transaction reads as
+ * of its snapshot, so the current version must be the one the snapshot sees:
+ * one committed since -- before the lock is taken, or by the writer it waited
+ * for -- fails the statement with a serialization error rather than let it
+ * change rows the transaction never saw.  Either way, once the lock is held
+ * the version stays current, and every later statement of the transaction
+ * reads it and the commit is staged on it.
+ *
+ * A savepoint rolled back takes the files its statements added with it, and
+ * the snapshot one of them noted.  PREPARE TRANSACTION is refused: what a
+ * prepared transaction wrote would have to be committed by whoever commits
+ * it, which may be another session.
  *
  * IDENTIFICATION
  *	  contrib/datalake_fdw/src/am_iceberg/pg_iceberg_tracker.c
@@ -70,11 +94,21 @@ typedef struct TrackedFile
 	int			level;
 } TrackedFile;
 
-/* One table the transaction has written. */
+/* One table the transaction has written or changed the rows of. */
 typedef struct TrackedTable
 {
 	Oid			relid;
 	List	   *files;			/* TrackedFile, in the order written */
+
+	/*
+	 * The snapshot the transaction's first UPDATE or DELETE read, which its
+	 * deletes are checked against; META_NO_SNAPSHOT when that version had
+	 * none.  Meaningful once read_noted; read_level is the level of the
+	 * statement that noted it.
+	 */
+	bool		read_noted;
+	int64		read_snapshot;
+	int			read_level;
 
 	/* The version last staged for reading, which the commit may reuse. */
 	char	   *staged;			/* NULL when there is none */
@@ -137,6 +171,7 @@ pg_iceberg_tracker_add(Oid relid, const MetaDataFile *files, int nfiles)
 		tracked_file->file.path = pstrdup(files[i].path);
 		tracked_file->file.file_size = files[i].file_size;
 		tracked_file->file.record_count = files[i].record_count;
+		tracked_file->file.content = files[i].content;
 		tracked_file->level = level;
 		table->files = lappend(table->files, tracked_file);
 	}
@@ -156,8 +191,8 @@ stage_on(TrackedTable *table, const BuiltinHead *head)
 	MetaDataFile *files;
 	MetaCtx		ctx;
 	MetaStageResult staged;
-	MetaAppendRequest request;
 	char		operation_id[UUID_LEN * 2 + 5];
+	bool		deletes = false;
 	ListCell   *lc;
 	int			n = 0;
 	DlErrCode	rc;
@@ -168,18 +203,42 @@ stage_on(TrackedTable *table, const BuiltinHead *head)
 		TrackedFile *tracked_file = (TrackedFile *) lfirst(lc);
 
 		files[n++] = tracked_file->file;
+		if (tracked_file->file.content != META_CONTENT_DATA)
+			deletes = true;
 	}
 
 	pg_iceberg_new_uuid(operation_id);
 	builtin_catalog_version_ctx(info, rel->rd_rel->relowner,
 								head->metadata_location, &ctx);
-	request.expected_table_uuid = head->table_uuid;
-	request.operation_id = operation_id;
-	request.files = files;
-	request.nfiles = n;
-	rc = meta_engine_append(engine, &ctx, &request, &staged);
-	if (rc != DL_OK)
-		dl_error_report(ERROR, rc, "append");
+	if (deletes)
+	{
+		MetaUpdateRequest request;
+
+		/* Deletes come only from a statement that noted what it read. */
+		if (!table->read_noted)
+			elog(ERROR, "iceberg: the snapshot the deletes of table \"%s\" were made against is not known",
+				 RelationGetRelationName(rel));
+		request.expected_table_uuid = head->table_uuid;
+		request.operation_id = operation_id;
+		request.starting_snapshot_id = table->read_snapshot;
+		request.files = files;
+		request.nfiles = n;
+		rc = meta_engine_update(engine, &ctx, &request, &staged);
+		if (rc != DL_OK)
+			dl_error_report(ERROR, rc, "update");
+	}
+	else
+	{
+		MetaAppendRequest request;
+
+		request.expected_table_uuid = head->table_uuid;
+		request.operation_id = operation_id;
+		request.files = files;
+		request.nfiles = n;
+		rc = meta_engine_append(engine, &ctx, &request, &staged);
+		if (rc != DL_OK)
+			dl_error_report(ERROR, rc, "append");
+	}
 
 	pfree(files);
 	table_close(rel, NoLock);
@@ -213,23 +272,65 @@ staged_on(TrackedTable *table, const BuiltinHead *head)
 	return table->staged;
 }
 
-char *
-pg_iceberg_tracker_version(Oid relid)
+/* The snapshot of the version `head` names, META_NO_SNAPSHOT when it has none. */
+static int64
+snapshot_of(Oid relid, const BuiltinHead *head)
 {
-	TrackedTable *table = tracked_table(relid, false);
+	const IcebergMetaEngine *engine = get_meta_engine();
+	Relation	rel = table_open(relid, NoLock);
+	IcebergTableInfo *info = pg_iceberg_get_table_info_rel(rel);
+	MetaTable  *version;
+	MetaCtx		ctx;
+	DlErrCode	rc;
+
+	builtin_catalog_version_ctx(info, rel->rd_rel->relowner,
+								head->metadata_location, &ctx);
+	rc = meta_engine_load_table(engine, &ctx, &version);
+	if (rc != DL_OK)
+		dl_error_report(ERROR, rc, "load_table");
+	table_close(rel, NoLock);
+	return version->snapshot_id;
+}
+
+char *
+pg_iceberg_tracker_version(Oid relid, bool changing)
+{
+	TrackedTable *table;
 	BuiltinHead head;
 
-	if (!builtin_catalog_head_mvcc(relid, &head))
+	if (changing)
 	{
-		/*
-		 * Under REPEATABLE READ, a table created concurrently after our
-		 * snapshot began has no visible HEAD row; return NULL (empty scan)
-		 * if it exists in the catalog snapshot, matching heap semantics.
-		 */
-		if (builtin_catalog_head(relid, &head))
-			return NULL;
-		elog(ERROR, "iceberg table \"%s\" has no current version",
-			 get_rel_name(relid));
+		builtin_catalog_lock_head(relid, IsolationUsesXactSnapshot(), &head);
+		table = tracked_table(relid, true);
+		if (!table->read_noted)
+		{
+			table->read_snapshot = snapshot_of(relid, &head);
+			table->read_level = GetCurrentTransactionNestLevel();
+			table->read_noted = true;
+		}
+	}
+	else
+	{
+		table = tracked_table(relid, false);
+		if (table != NULL && table->read_noted)
+		{
+			/* This transaction already locked HEAD for an UPDATE/DELETE. */
+			if (!builtin_catalog_head(relid, &head))
+				elog(ERROR, "iceberg table \"%s\" has no current version",
+					 get_rel_name(relid));
+		}
+		else if (!builtin_catalog_head_mvcc(relid, &head))
+		{
+			/*
+			 * Under REPEATABLE READ, a table created concurrently after our
+			 * snapshot began has no visible HEAD row; return NULL (empty scan)
+			 * if it exists in the catalog snapshot, matching heap semantics.
+			 */
+			if (builtin_catalog_head(relid, &head))
+				return NULL;
+			elog(ERROR, "iceberg table \"%s\" has no current version",
+				 get_rel_name(relid));
+		}
 	}
 
 	if (table == NULL || table->files == NIL)
@@ -278,7 +379,11 @@ commit_tracked(void)
 		if (!builtin_catalog_head(table->relid, &head))
 			continue;
 
-		builtin_catalog_lock_head(table->relid, &head);
+		/*
+		 * Held already if the transaction changed rows; an INSERT's files go
+		 * on whatever is current, whatever the isolation level.
+		 */
+		builtin_catalog_lock_head(table->relid, false, &head);
 		builtin_catalog_swap(table->relid, head.metadata_location,
 							 staged_on(table, &head));
 	}
@@ -325,7 +430,7 @@ tracker_xact_callback(XactEvent event, void *arg)
 }
 
 /*
- * A savepoint rolled back takes what its statements wrote; one
+ * A savepoint rolled back takes what its statements wrote and noted; one
  * released hands it to the level around it.
  */
 static void
@@ -356,6 +461,14 @@ tracker_subxact_callback(SubXactEvent event, SubTransactionId mySubid,
 				table->files = foreach_delete_current(table->files, flc);
 				forget_staged(table);
 			}
+		}
+
+		if (table->read_noted && table->read_level >= level)
+		{
+			if (event == SUBXACT_EVENT_COMMIT_SUB)
+				table->read_level = level - 1;
+			else
+				table->read_noted = false;
 		}
 	}
 }

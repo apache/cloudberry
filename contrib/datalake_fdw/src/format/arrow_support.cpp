@@ -231,7 +231,8 @@ dl_format_encoding_refusal(char *buf, size_t size)
 }
 
 std::shared_ptr<arrow::Schema>
-DlArrowSchemaFromTupleDesc(TupleDesc tupdesc, const int32_t *field_ids)
+DlArrowSchemaFromTupleDesc(TupleDesc tupdesc, const int32_t *field_ids,
+						   bool not_null_required)
 {
 	std::vector<std::shared_ptr<arrow::Field>> fields;
 	char		message[256];
@@ -290,16 +291,17 @@ DlArrowSchemaFromTupleDesc(TupleDesc tupdesc, const int32_t *field_ids)
 		}
 
 		/*
-		 * Every field is nullable, including one PostgreSQL marked NOT NULL.
-		 * Recording it as required would buy nothing -- PostgreSQL has already
-		 * rejected the nulls before a tuple reaches this layer -- and would
-		 * turn any later relaxation of the constraint into a write failure
-		 * against files already on disk.
+		 * Every field of a table's file is nullable, including one PostgreSQL
+		 * marked NOT NULL.  Recording it as required would buy nothing --
+		 * PostgreSQL has already rejected the nulls before a tuple reaches
+		 * this layer -- and would turn any later relaxation of the constraint
+		 * into a write failure against files already on disk.  A file whose
+		 * columns a specification declares required asks for that.
 		 */
 		fields.push_back(arrow::field(NameStr(attr->attname),
 									  DlArrowTypeForPgType(attr->atttypid,
 														   attr->atttypmod),
-									  /* nullable */ true,
+									  !(not_null_required && attr->attnotnull),
 									  arrow::key_value_metadata(
 										  {DL_ARROW_FIELD_ID_KEY},
 										  {std::to_string(field_id)})));

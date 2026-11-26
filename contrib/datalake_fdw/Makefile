@@ -34,6 +34,7 @@ OBJS = \
 	src/am_iceberg/pg_iceberg_schema.o \
 	src/am_iceberg/pg_iceberg_modify.o \
 	src/am_iceberg/pg_iceberg_data_writer.o \
+	src/am_iceberg/pg_iceberg_delete_writer.o \
 	src/am_iceberg/pg_iceberg_tracker.o \
 	src/am_iceberg/pg_iceberg_dispatch.o \
 	src/am_iceberg/pg_iceberg_scan.o \
@@ -390,7 +391,7 @@ installcheck-builtin-concurrent: installcheck-meta
 # Builtin tables end to end, against the agent and an S3 service.  Not part
 # of installcheck: it needs a cluster that registered the agent itself, where
 # everything else above needs one that registered the stub in its place.
-BUILTIN_AGENT_REGRESS = builtin_agent builtin_agent_rw
+BUILTIN_AGENT_REGRESS = builtin_agent builtin_agent_rw builtin_agent_dml
 BUILTIN_AGENT_INPUTDIR = $(srcdir)/test/automation/sqlrepo/smoke/builtin_agent
 
 installcheck-builtin-agent: submake $(REGRESS_PREP)
@@ -398,6 +399,7 @@ ifeq ($(HAVE_GRPC),yes)
 	$(pg_regress_installcheck) $(REGRESS_OPTS) \
 		--inputdir=$(BUILTIN_AGENT_INPUTDIR) $(BUILTIN_AGENT_REGRESS)
 	bash $(BUILTIN_AGENT_INPUTDIR)/insert_concurrent.sh
+	bash $(BUILTIN_AGENT_INPUTDIR)/dml_concurrent.sh
 else
 	@echo "NOTICE: built without gRPC, skipping the Builtin tests against the agent"
 endif

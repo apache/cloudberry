@@ -92,6 +92,7 @@ stub_create_table(const MetaCtx *ctx, const MetaTableDef *def, MetaTable **out)
 			psprintf(STUB_ENGINE_LOCATION_MARK "%s/metadata/00000-stub.metadata.json",
 					 table_location);
 		(*out)->table_uuid = pstrdup("00000000-0000-0000-0000-000000000000");
+		(*out)->snapshot_id = META_NO_SNAPSHOT;
 	}
 	return DL_OK;
 }

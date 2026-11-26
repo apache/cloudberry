@@ -30,8 +30,10 @@
 #ifndef PG_ICEBERG_MODIFY_H
 #define PG_ICEBERG_MODIFY_H
 
+#include "access/tableam.h"
 #include "executor/tuptable.h"
 #include "nodes/nodes.h"
+#include "nodes/pg_list.h"
 #include "utils/relcache.h"
 
 #include "am_iceberg/pg_iceberg_options.h"
@@ -49,6 +51,27 @@ extern void pg_iceberg_begin_modify(Relation rel, CmdType operation);
 
 /* tuple_insert: the row goes to the table's data writer. */
 extern void pg_iceberg_exec_insert(Relation rel, TupleTableSlot *slot);
+
+/*
+ * tuple_delete: the position of the row `tid` names goes to the table's
+ * delete writer.  TM_SelfModified for a row the statement already deleted,
+ * which the executor then leaves alone.
+ */
+extern TM_Result pg_iceberg_exec_delete(Relation rel, ItemPointer tid,
+										CommandId cid, TM_FailureData *tmfd);
+
+/* tuple_update: pg_iceberg_exec_delete() of the old row, then the new one inserted. */
+extern TM_Result pg_iceberg_exec_update(Relation rel, ItemPointer otid,
+										TupleTableSlot *slot, CommandId cid,
+										TM_FailureData *tmfd);
+
+/*
+ * The file index map of `relid` for the statement: the files of the scan an
+ * UPDATE or DELETE reads, as the plan lists them, which the ctids of the rows
+ * it changes index.  Set on each segment as the statement starts; String
+ * nodes.
+ */
+extern void pg_iceberg_modify_set_files(Oid relid, List *files);
 
 /*
  * The table's volume, mounted with the table owner's credentials.  A lake

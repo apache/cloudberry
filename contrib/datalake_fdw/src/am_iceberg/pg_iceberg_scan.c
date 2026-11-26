@@ -33,6 +33,20 @@
  * query uses are read.  Nothing is filtered by the files' statistics yet; the
  * query's conditions are evaluated on every row.
  *
+ * Rows an UPDATE or DELETE removed are named by position delete files, which
+ * the engine lists with the files they apply to.  A segment reads the ones
+ * that apply to its files once, keeps the positions for its own files, and
+ * skips those rows.  Each row's ctid says which file of the list it came from
+ * and where in it (pg_iceberg_encode_tid()), which is what an UPDATE or DELETE
+ * writes a position delete for.
+ *
+ * An UPDATE is planned with every non-dropped column assigned, the ones it
+ * does not change (including stored generated columns) to themselves.  The
+ * executor otherwise fetches the old row by ctid to fill columns the plan
+ * omits, which a lake table cannot do; carried in the plan, the old row is
+ * never needed, and ExecComputeStoredGenerated still recomputes generated
+ * columns whose inputs changed.
+ *
  * IDENTIFICATION
  *	  contrib/datalake_fdw/src/am_iceberg/pg_iceberg_scan.c
  *
@@ -50,11 +64,14 @@
 #include "executor/execUtils.h"
 #include "commands/trigger.h"
 #include "nodes/extensible.h"
+#include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
 #include "nodes/pg_list.h"
 #include "optimizer/optimizer.h"
 #include "optimizer/planner.h"
 #include "parser/parsetree.h"
+#include "catalog/pg_type.h"
+#include "utils/builtins.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
 #include "utils/rel.h"
@@ -76,10 +93,32 @@
 #define ICEBERG_SCAN_NAME "Iceberg Scan"
 
 /*
- * What the coordinator puts in a scan's custom_private: the version's files.
- * A flat list of strings, which every plan serialization carries.
+ * What the coordinator puts in a scan's custom_private: the version's files,
+ * and for each the delete files that apply -- file i's are
+ * delete_indexes[delete_offsets[i] .. delete_offsets[i + 1]), positions in
+ * delete_paths.  Flat lists of strings and integers, which every plan
+ * serialization carries.
  */
 #define SCAN_PRIVATE_FILES			0
+#define SCAN_PRIVATE_DELETE_OFFSETS	1
+#define SCAN_PRIVATE_DELETE_INDEXES	2
+#define SCAN_PRIVATE_DELETE_PATHS	3
+
+/* The rows of one of this segment's files that delete files removed. */
+typedef struct FileDeletes
+{
+	int64	   *pos;
+	int			n;
+	int			cap;
+	bool		sorted;
+} FileDeletes;
+
+/* One of this segment's files, for finding it by path. */
+typedef struct MineByPath
+{
+	const char *path;
+	int			mine;			/* its position in IcebergScanState.mine */
+} MineByPath;
 
 typedef struct IcebergScanState
 {
@@ -87,16 +126,34 @@ typedef struct IcebergScanState
 
 	bool		planned;		/* whether the coordinator listed the files */
 
-	/* The plan's list of files, whole. */
+	/* The plan's lists, whole: what a ctid's file number indexes. */
 	List	   *all_files;
+	List	   *delete_offsets;
+	List	   *delete_indexes;
+	List	   *delete_paths;
 
 	/* This segment's share of the files, as positions in all_files. */
 	int		   *mine;
 	int			nmine;
 	int			next_mine;
 
-	/* The file being read, as a position in all_files. */
+	/* The deleted rows of each of this segment's files, read on demand. */
+	FileDeletes *file_deletes;
+	bool	   *delete_loaded;	/* by position in delete_paths */
+
+	/*
+	 * The files of this segment each delete file applies to, as positions in
+	 * `mine`: delete file d's are delete_targets[delete_targets_start[d] ..
+	 * delete_targets_start[d + 1]).
+	 */
+	int		   *delete_targets_start;
+	int		   *delete_targets;
+
+	/* The file being read, as a position in all_files, and the next row's in it. */
 	int			file;
+	int64		file_pos;
+	FileDeletes *deleted;		/* its deleted rows, ascending */
+	int			next_deleted;
 
 	/* Which columns are read, and as which field ids. */
 	int			nproject;
@@ -284,11 +341,82 @@ walk_statement(PlannedStmt *stmt, ScanVisitor visit,
  * ------------------------------------------------------------------------
  */
 
+/*
+ * Gives an UPDATE of a lake table an assignment for every non-dropped column,
+ * including stored generated columns, assigning unchanged ones to themselves
+ * so the plan carries the whole row (see the head of this file).  The rewriter
+ * has put the assignments in column order, ahead of any junk entry, and the
+ * new ones keep that order.  ExecComputeStoredGenerated still recomputes any
+ * generated column whose inputs changed, while unchanged generated columns
+ * keep their stored values instead of becoming NULL.  The columns the user
+ * named are what the privilege check looks at, and those are kept apart, in
+ * the range table entry, so the new assignments ask nothing more of the user
+ * than reading the row did.
+ */
+static void
+assign_every_column(Query *parse)
+{
+	RangeTblEntry *rte;
+	Relation	rel;
+	TupleDesc	tupdesc;
+	List	   *assignments = NIL;
+	ListCell   *lc;
+	int			attno;
+
+	foreach(lc, parse->cteList)
+	{
+		CommonTableExpr *cte = (CommonTableExpr *) lfirst(lc);
+
+		if (IsA(cte->ctequery, Query))
+			assign_every_column((Query *) cte->ctequery);
+	}
+
+	if (parse->commandType != CMD_UPDATE || parse->resultRelation == 0)
+		return;
+	rte = rt_fetch(parse->resultRelation, parse->rtable);
+	if (rte->rtekind != RTE_RELATION || !is_lake_relation(rte->relid))
+		return;
+
+	rel = relation_open(rte->relid, NoLock);
+	tupdesc = RelationGetDescr(rel);
+	for (attno = 1; attno <= tupdesc->natts; attno++)
+	{
+		Form_pg_attribute attr = TupleDescAttr(tupdesc, attno - 1);
+		TargetEntry *assigned = NULL;
+
+		foreach(lc, parse->targetList)
+		{
+			TargetEntry *te = (TargetEntry *) lfirst(lc);
+
+			if (!te->resjunk && te->resno == attno)
+				assigned = te;
+		}
+		if (assigned == NULL && !attr->attisdropped)
+			assigned = makeTargetEntry((Expr *) makeVar(parse->resultRelation, attno,
+														attr->atttypid, attr->atttypmod,
+														attr->attcollation, 0),
+									   attno, pstrdup(NameStr(attr->attname)), false);
+		if (assigned != NULL)
+			assignments = lappend(assignments, assigned);
+	}
+	foreach(lc, parse->targetList)
+	{
+		TargetEntry *te = (TargetEntry *) lfirst(lc);
+
+		if (te->resjunk)
+			assignments = lappend(assignments, te);
+	}
+	parse->targetList = assignments;
+	relation_close(rel, NoLock);
+}
+
 static PlannedStmt *
 iceberg_planner(Query *parse, const char *query_string, int cursorOptions,
 				ParamListInfo boundParams, OptimizerOptions *optimizer_options)
 {
 	PlannedStmt *result;
+
+	assign_every_column(parse);
 
 	if (prev_planner)
 		result = prev_planner(parse, query_string, cursorOptions, boundParams,
@@ -330,12 +458,16 @@ iceberg_planner(Query *parse, const char *query_string, int cursorOptions,
 typedef struct ListedTable
 {
 	Oid			relid;
+	bool		changing;		/* whether the statement changes its rows */
 	List	   *files;			/* String: absolute URIs */
+	List	   *delete_offsets; /* Integer; see SCAN_PRIVATE_DELETE_OFFSETS */
+	List	   *delete_indexes; /* Integer */
+	List	   *delete_paths;	/* String */
 } ListedTable;
 
 /*
  * The files of the version the statement reads -- the table's current one,
- * with what the transaction has written to it.
+ * with what the transaction has written to it -- and the delete files of each.
  */
 static void
 list_files(ListedTable *table)
@@ -355,8 +487,11 @@ list_files(ListedTable *table)
 						info->catalog_name),
 				 errdetail("Only tables of a Builtin catalog can be read.")));
 	table->files = NIL;
+	table->delete_offsets = list_make1_int(0);
+	table->delete_indexes = NIL;
+	table->delete_paths = NIL;
 
-	version = pg_iceberg_tracker_version(table->relid);
+	version = pg_iceberg_tracker_version(table->relid, table->changing);
 	if (version == NULL)
 	{
 		relation_close(rel, NoLock);
@@ -373,6 +508,7 @@ list_files(ListedTable *table)
 		for (;;)
 		{
 			MetaFragmentBatch *batch;
+			int			first_path = list_length(table->delete_paths);
 			int			i;
 
 			rc = meta_engine_fragment_iter_next_batch(engine, iter, &batch);
@@ -381,12 +517,22 @@ list_files(ListedTable *table)
 			if (batch == NULL)
 				break;
 
+			/* A batch numbers its delete files from 0; the plan, across batches. */
+			for (i = 0; i < batch->ndelete_paths; i++)
+				table->delete_paths = lappend(table->delete_paths,
+											  makeString(pstrdup(batch->delete_paths[i])));
 			for (i = 0; i < batch->nfragments; i++)
 			{
 				MetaFragment *fragment = &batch->fragments[i];
+				int			d;
 
 				table->files = lappend(table->files,
 									   makeString(pstrdup(fragment->path)));
+				for (d = 0; d < fragment->ndeletes; d++)
+					table->delete_indexes = lappend_int(table->delete_indexes,
+														first_path + fragment->deletes[d]);
+				table->delete_offsets = lappend_int(table->delete_offsets,
+													list_length(table->delete_indexes));
 			}
 		}
 	}
@@ -403,12 +549,14 @@ typedef struct LakeModifyTarget
 {
 	Oid			relid;
 	CmdType		operation;
+	bool		has_returning;
 } LakeModifyTarget;
 
 typedef struct FillContext
 {
 	List	   *rtable;
 	List	   *targets;		/* LakeModifyTarget: every lake ModifyTable */
+	List	   *changed;		/* Oids of lake tables with UPDATE/DELETE */
 	List	   *listed;			/* ListedTable: each table is listed once */
 	bool		found;
 } FillContext;
@@ -435,7 +583,12 @@ note_modify(ModifyTable *mt, void *arg)
 
 			target->relid = rte->relid;
 			target->operation = mt->operation;
+			target->has_returning = (mt->returningLists != NIL);
 			context->targets = lappend(context->targets, target);
+
+			if (mt->operation == CMD_UPDATE || mt->operation == CMD_DELETE)
+				context->changed = list_append_unique_oid(context->changed,
+														  rte->relid);
 		}
 	}
 }
@@ -460,10 +613,17 @@ fill_scan(CustomScan *cscan, void *arg)
 	{
 		table = palloc(sizeof(ListedTable));
 		table->relid = relid;
+		table->changing = list_member_oid(context->changed, relid);
 		list_files(table);
 		context->listed = lappend(context->listed, table);
 	}
-	cscan->custom_private = list_make1(table->files);
+
+	/*
+	 * Every scan of a table in the statement gets the same lists: an UPDATE
+	 * or DELETE looks a ctid's file up in whichever scan it finds.
+	 */
+	cscan->custom_private = list_make4(table->files, table->delete_offsets,
+									   table->delete_indexes, table->delete_paths);
 }
 
 /*
@@ -484,21 +644,40 @@ refuse_changes(List *targets)
 
 		if (target->operation == CMD_MERGE)
 			pg_iceberg_not_supported("MERGE");
-		if (target->operation == CMD_UPDATE || target->operation == CMD_DELETE)
-			pg_iceberg_not_supported(target->operation == CMD_UPDATE ? "UPDATE" : "DELETE");
+
+		/*
+		 * RETURNING after a DELETE returns the row as it was, which the
+		 * executor fetches by ctid; a lake table cannot.  An UPDATE's
+		 * RETURNING is the new row, which the plan carries whole.
+		 */
+		if (target->operation == CMD_DELETE && target->has_returning)
+			pg_iceberg_not_supported("DELETE ... RETURNING");
 
 		rel = relation_open(target->relid, NoLock);
 		trigdesc = rel->trigdesc;
 		if (trigdesc != NULL)
 		{
 			/*
-			 * AFTER INSERT row triggers re-fetch the inserted row by ctid,
-			 * which is not supported on a lake table.
+			 * Row triggers on UPDATE/DELETE read the old row by ctid, and
+			 * AFTER INSERT row triggers re-fetch the inserted row by ctid;
+			 * neither is supported on a lake table.
 			 */
 			if (target->operation == CMD_INSERT && trigdesc->trig_insert_after_row)
 				ereport(ERROR,
 						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 						 errmsg("iceberg: INSERT into table \"%s\", which has AFTER INSERT row triggers, is not supported",
+								RelationGetRelationName(rel))));
+			if (target->operation == CMD_UPDATE &&
+				(trigdesc->trig_update_before_row || trigdesc->trig_update_after_row))
+				ereport(ERROR,
+						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						 errmsg("iceberg: UPDATE of table \"%s\", which has row triggers, is not supported",
+								RelationGetRelationName(rel))));
+			if (target->operation == CMD_DELETE &&
+				(trigdesc->trig_delete_before_row || trigdesc->trig_delete_after_row))
+				ereport(ERROR,
+						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						 errmsg("iceberg: DELETE of table \"%s\", which has row triggers, is not supported",
 								RelationGetRelationName(rel))));
 		}
 		relation_close(rel, NoLock);
@@ -522,10 +701,36 @@ refuse_row_marks(PlannedStmt *planned)
 	}
 }
 
+typedef struct FindFiles
+{
+	List	   *rtable;
+	Oid			relid;
+	List	   *files;
+	bool		found;
+} FindFiles;
+
+static void
+find_files(CustomScan *cscan, void *arg)
+{
+	FindFiles  *find = (FindFiles *) arg;
+
+	if (!find->found && cscan->custom_private != NIL &&
+		rt_fetch(cscan->scan.scanrelid, find->rtable)->relid == find->relid)
+	{
+		find->files = (List *) list_nth(cscan->custom_private, SCAN_PRIVATE_FILES);
+		find->found = true;
+	}
+}
+
 /*
  * The coordinator lists each scanned table's files into the plan before it is
  * dispatched -- into a copy of it, because the plan may be a cached one and
  * the list is good for this execution only.
+ *
+ * An UPDATE or DELETE locks the version of each table it changes as it lists
+ * it (pg_iceberg_tracker_version()): the one it reads is then the one its
+ * commit is made on, and another writer waits for this transaction instead of
+ * committing in between and making it fail.
  */
 static void
 iceberg_ExecutorStart(QueryDesc *queryDesc, int eflags)
@@ -578,6 +783,23 @@ iceberg_ExecutorStart(QueryDesc *queryDesc, int eflags)
 			context.rtable = stmt->rtable;
 			walk_statement(stmt, fill_scan, NULL, &context);
 			queryDesc->plannedstmt = stmt;
+		}
+	}
+
+	/*
+	 * A segment that writes a changed row's position delete names the row's
+	 * file, which it looks up in the list the row's ctid indexes.
+	 */
+	if (Gp_role == GP_ROLE_EXECUTE)
+	{
+		foreach(lc, context.changed)
+		{
+			FindFiles	find = {0};
+
+			find.rtable = planned->rtable;
+			find.relid = lfirst_oid(lc);
+			walk_statement(planned, find_files, NULL, &find);
+			pg_iceberg_modify_set_files(find.relid, find.files);
 		}
 	}
 
@@ -667,6 +889,65 @@ my_share(IcebergScanState *state, EState *estate)
 	}
 }
 
+static int
+compare_by_path(const void *a, const void *b)
+{
+	return strcmp(((const MineByPath *) a)->path, ((const MineByPath *) b)->path);
+}
+
+/*
+ * For each delete file, the files of this segment the plan applies it to:
+ * those whose delete_indexes name it.  Only they get its rows.  A row names
+ * its data file by path, and a path alone can name a file the delete file
+ * does not apply to -- one added under that path again after the file the
+ * row deleted from was removed, and newer than the delete file.
+ */
+static void
+index_delete_targets(IcebergScanState *state)
+{
+	int			ndeletes = list_length(state->delete_paths);
+	int		   *start = palloc0((ndeletes + 1) * sizeof(int));
+	int		   *next = palloc(Max(ndeletes, 1) * sizeof(int));
+	int			i;
+	int			d;
+
+	/* How many files each delete file applies to, then where they start. */
+	for (i = 0; i < state->nmine; i++)
+	{
+		int			file = state->mine[i];
+		int			last = list_nth_int(state->delete_offsets, file + 1);
+
+		for (d = list_nth_int(state->delete_offsets, file); d < last; d++)
+			start[list_nth_int(state->delete_indexes, d) + 1]++;
+	}
+	for (d = 0; d < ndeletes; d++)
+		start[d + 1] += start[d];
+
+	state->delete_targets = palloc(Max(start[ndeletes], 1) * sizeof(int));
+	memcpy(next, start, ndeletes * sizeof(int));
+	for (i = 0; i < state->nmine; i++)
+	{
+		int			file = state->mine[i];
+		int			last = list_nth_int(state->delete_offsets, file + 1);
+
+		for (d = list_nth_int(state->delete_offsets, file); d < last; d++)
+			state->delete_targets[next[list_nth_int(state->delete_indexes, d)]++] = i;
+	}
+	pfree(next);
+	state->delete_targets_start = start;
+}
+
+static FileDeletes *
+deletes_by_path(IcebergScanState *state, const MineByPath *targets,
+				int ntargets, const char *path)
+{
+	MineByPath	key = {path, 0};
+	MineByPath *found = bsearch(&key, targets, ntargets, sizeof(MineByPath),
+								compare_by_path);
+
+	return found == NULL ? NULL : &state->file_deletes[found->mine];
+}
+
 static void
 iceberg_begin_scan(CustomScanState *node, EState *estate, int eflags)
 {
@@ -685,7 +966,17 @@ iceberg_begin_scan(CustomScanState *node, EState *estate, int eflags)
 	{
 		state->planned = true;
 		state->all_files = (List *) list_nth(cscan->custom_private, SCAN_PRIVATE_FILES);
+		state->delete_offsets = (List *) list_nth(cscan->custom_private,
+												  SCAN_PRIVATE_DELETE_OFFSETS);
+		state->delete_indexes = (List *) list_nth(cscan->custom_private,
+												  SCAN_PRIVATE_DELETE_INDEXES);
+		state->delete_paths = (List *) list_nth(cscan->custom_private,
+												SCAN_PRIVATE_DELETE_PATHS);
 		my_share(state, estate);
+		index_delete_targets(state);
+		state->file_deletes = palloc0(Max(state->nmine, 1) * sizeof(FileDeletes));
+		state->delete_loaded = palloc0(Max(list_length(state->delete_paths), 1) *
+									   sizeof(bool));
 	}
 	state->next_mine = 0;
 	state->file = -1;
@@ -785,13 +1076,170 @@ open_parquet(IcebergScanState *state, const char *uri, const int32 *field_ids,
 	return reader;
 }
 
+/*
+ * Read one position delete file, keeping the rows it deletes from the files
+ * of this segment it applies to, found by path.  A delete file may name files
+ * of other segments too, files of no version this scan reads, or a path one
+ * of this segment's files has without the delete file applying to it; those
+ * rows are not this scan's to skip.
+ */
+static void
+load_delete_file(IcebergScanState *state, int index)
+{
+	static const int32 field_ids[2] = {ICEBERG_DELETE_FILE_PATH_ID,
+	ICEBERG_DELETE_POS_ID};
+	const char *uri = strVal(list_nth(state->delete_paths, index));
+	int			first = state->delete_targets_start[index];
+	int			ntargets = state->delete_targets_start[index + 1] - first;
+	MineByPath *targets;
+	FormatReader *reader;
+	struct ArrowArray batch = {0};
+	struct ArrowSchema schema = {0};
+	MemoryContext oldcontext;
+	int			i;
+
+	targets = MemoryContextAlloc(state->css.ss.ps.state->es_query_cxt,
+								 Max(ntargets, 1) * sizeof(MineByPath));
+	for (i = 0; i < ntargets; i++)
+	{
+		targets[i].mine = state->delete_targets[first + i];
+		targets[i].path = strVal(list_nth(state->all_files,
+										  state->mine[targets[i].mine]));
+	}
+	qsort(targets, ntargets, sizeof(MineByPath), compare_by_path);
+
+	reader = open_parquet(state, uri, field_ids, 2);
+
+	PG_TRY();
+	{
+		for (;;)
+		{
+			bool		eof;
+			DlErrCode	rc;
+			int64		row;
+
+			CHECK_FOR_INTERRUPTS();
+			rc = reader->ops->next_batch(reader, &batch, &schema, &eof);
+			if (rc != DL_OK)
+				dl_error_report(ERROR, rc, "read delete file");
+			if (eof)
+				break;
+			if (schema.n_children != 2 ||
+				dl_arrow_decode_check(schema.children[0], TEXTOID, -1) != DL_OK ||
+				dl_arrow_decode_check(schema.children[1], INT8OID, -1) != DL_OK)
+				ereport(ERROR,
+						(errcode(ERRCODE_DATA_CORRUPTED),
+						 errmsg("iceberg: \"%s\" is not a position delete file", uri)));
+
+			for (row = 0; row < batch.length; row++)
+			{
+				Datum		path;
+				Datum		pos;
+				bool		path_null;
+				bool		pos_null;
+				FileDeletes *deletes;
+
+				oldcontext = MemoryContextSwitchTo(state->row_context);
+				if ((rc = dl_arrow_decode_value(schema.children[0], batch.children[0], row,
+												TEXTOID, -1, &path, &path_null)) != DL_OK ||
+					(rc = dl_arrow_decode_value(schema.children[1], batch.children[1], row,
+												INT8OID, -1, &pos, &pos_null)) != DL_OK)
+					dl_error_report(ERROR, rc, "decode delete row");
+				if (path_null || pos_null)
+					ereport(ERROR,
+							(errcode(ERRCODE_DATA_CORRUPTED),
+							 errmsg("iceberg: position delete file \"%s\" has a null in a row",
+									uri)));
+				deletes = deletes_by_path(state, targets, ntargets,
+										  text_to_cstring(DatumGetTextPP(path)));
+				MemoryContextSwitchTo(oldcontext);
+				MemoryContextReset(state->row_context);
+
+				if (deletes == NULL)
+					continue;
+				if (deletes->n == deletes->cap)
+				{
+					deletes->cap = Max(deletes->cap * 2, 64);
+					deletes->pos = deletes->pos == NULL
+						? MemoryContextAlloc(state->css.ss.ps.state->es_query_cxt,
+											 deletes->cap * sizeof(int64))
+						: repalloc_huge(deletes->pos, deletes->cap * sizeof(int64));
+				}
+				deletes->pos[deletes->n++] = DatumGetInt64(pos);
+				deletes->sorted = false;
+			}
+			batch.release(&batch);
+			schema.release(&schema);
+		}
+	}
+	PG_FINALLY();
+	{
+		if (batch.release != NULL)
+			batch.release(&batch);
+		if (schema.release != NULL)
+			schema.release(&schema);
+		reader->ops->close(&reader);
+	}
+	PG_END_TRY();
+	pfree(targets);
+}
+
+static int
+compare_int64(const void *a, const void *b)
+{
+	int64		x = *(const int64 *) a;
+	int64		y = *(const int64 *) b;
+
+	return x < y ? -1 : x > y ? 1 : 0;
+}
+
+/* The rows of file `file` its delete files remove, ascending. */
+static FileDeletes *
+deletes_of(IcebergScanState *state, int mine)
+{
+	int			file = state->mine[mine];
+	int			first = list_nth_int(state->delete_offsets, file);
+	int			last = list_nth_int(state->delete_offsets, file + 1);
+	FileDeletes *deletes = &state->file_deletes[mine];
+	int			i;
+
+	for (i = first; i < last; i++)
+	{
+		int			index = list_nth_int(state->delete_indexes, i);
+
+		if (!state->delete_loaded[index])
+		{
+			load_delete_file(state, index);
+			state->delete_loaded[index] = true;
+		}
+	}
+
+	if (!deletes->sorted && deletes->n > 0)
+	{
+		int			n = 1;
+
+		qsort(deletes->pos, deletes->n, sizeof(int64), compare_int64);
+		for (i = 1; i < deletes->n; i++)
+		{
+			if (deletes->pos[i] != deletes->pos[n - 1])
+				deletes->pos[n++] = deletes->pos[i];
+		}
+		deletes->n = n;
+	}
+	deletes->sorted = true;
+	return deletes;
+}
+
 static bool
 open_next_file(IcebergScanState *state)
 {
 	if (state->next_mine >= state->nmine)
 		return false;
 
+	state->deleted = deletes_of(state, state->next_mine);
+	state->next_deleted = 0;
 	state->file = state->mine[state->next_mine++];
+	state->file_pos = 0;
 	state->reader = open_parquet(state, strVal(list_nth(state->all_files, state->file)),
 								 state->project_field_id, state->nproject);
 	return true;
@@ -865,10 +1313,29 @@ iceberg_next(ScanState *node)
 	MemoryContextReset(state->row_context);
 	ExecClearTuple(slot);
 
-	if (state->batch.release == NULL || state->row >= state->batch.length)
+	/* Past the rows a delete file removed, which are not decoded at all. */
+	for (;;)
 	{
-		if (!next_batch(state))
-			return slot;
+		FileDeletes *deleted;
+
+		if (state->batch.release == NULL || state->row >= state->batch.length)
+		{
+			if (!next_batch(state))
+				return slot;
+		}
+
+		deleted = state->deleted;
+		while (state->next_deleted < deleted->n &&
+			   deleted->pos[state->next_deleted] < state->file_pos)
+			state->next_deleted++;
+		if (state->next_deleted < deleted->n &&
+			deleted->pos[state->next_deleted] == state->file_pos)
+		{
+			state->row++;
+			state->file_pos++;
+			continue;
+		}
+		break;
 	}
 
 	memset(slot->tts_isnull, true, tupdesc->natts * sizeof(bool));
@@ -895,7 +1362,9 @@ iceberg_next(ScanState *node)
 
 	slot->tts_tableOid = RelationGetRelid(node->ss_currentRelation);
 	ExecStoreVirtualTuple(slot);
+	pg_iceberg_encode_tid(&slot->tts_tid, state->file, state->file_pos);
 	state->row++;
+	state->file_pos++;
 	return slot;
 }
 

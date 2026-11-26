@@ -128,13 +128,23 @@ pg_iceberg_index_fetch_tuple(struct IndexFetchTableData *scan pg_attribute_unuse
 	pg_iceberg_not_supported("index access");
 }
 
+/*
+ * The executor asks for the old row of an UPDATE by ctid, to take any column
+ * the plan does not carry from it.  The plan of an UPDATE of a lake table
+ * carries every column (including stored generated columns; see
+ * pg_iceberg_scan.c), and operations that would read the fetched row --
+ * DELETE ... RETURNING, UPDATE/DELETE row triggers, AFTER INSERT row triggers
+ * -- are refused before execution.  A row of nulls satisfies any remaining
+ * fetch call.
+ */
 static bool
 pg_iceberg_tuple_fetch_row_version(Relation rel pg_attribute_unused(),
 								   ItemPointer tid pg_attribute_unused(),
 								   Snapshot snapshot pg_attribute_unused(),
-								   TupleTableSlot *slot pg_attribute_unused())
+								   TupleTableSlot *slot)
 {
-	pg_iceberg_not_supported("tuple fetch by TID");
+	ExecStoreAllNullTuple(slot);
+	return true;
 }
 
 static bool
@@ -209,31 +219,33 @@ pg_iceberg_multi_insert(Relation rel pg_attribute_unused(),
 }
 
 static TM_Result
-pg_iceberg_tuple_delete(Relation rel pg_attribute_unused(),
-						ItemPointer tid pg_attribute_unused(),
-						CommandId cid pg_attribute_unused(),
+pg_iceberg_tuple_delete(Relation rel,
+						ItemPointer tid,
+						CommandId cid,
 						Snapshot snapshot pg_attribute_unused(),
 						Snapshot crosscheck pg_attribute_unused(),
 						bool wait pg_attribute_unused(),
-						TM_FailureData *tmfd pg_attribute_unused(),
+						TM_FailureData *tmfd,
 						bool changingPart pg_attribute_unused())
 {
-	pg_iceberg_not_supported("DELETE");
+	return pg_iceberg_exec_delete(rel, tid, cid, tmfd);
 }
 
 static TM_Result
-pg_iceberg_tuple_update(Relation rel pg_attribute_unused(),
-						ItemPointer otid pg_attribute_unused(),
-						TupleTableSlot *slot pg_attribute_unused(),
-						CommandId cid pg_attribute_unused(),
+pg_iceberg_tuple_update(Relation rel,
+						ItemPointer otid,
+						TupleTableSlot *slot,
+						CommandId cid,
 						Snapshot snapshot pg_attribute_unused(),
 						Snapshot crosscheck pg_attribute_unused(),
 						bool wait pg_attribute_unused(),
-						TM_FailureData *tmfd pg_attribute_unused(),
-						LockTupleMode *lockmode pg_attribute_unused(),
-						TU_UpdateIndexes *update_indexes pg_attribute_unused())
+						TM_FailureData *tmfd,
+						LockTupleMode *lockmode,
+						TU_UpdateIndexes *update_indexes)
 {
-	pg_iceberg_not_supported("UPDATE");
+	*lockmode = LockTupleExclusive;
+	*update_indexes = TU_None;
+	return pg_iceberg_exec_update(rel, otid, slot, cid, tmfd);
 }
 
 static TM_Result

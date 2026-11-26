@@ -525,6 +525,22 @@ builtin_conflict(Oid relid)
 }
 
 /*
+ * The current version is not the one the transaction's snapshot sees, and
+ * the transaction reads as of that snapshot to its end: changing the rows of
+ * the current version would change rows it never saw.
+ */
+static void
+builtin_snapshot_conflict(Oid relid)
+{
+	ereport(ERROR,
+			(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
+			 errmsg("iceberg table \"%s\" was changed by a concurrent transaction",
+					get_rel_name(relid)),
+			 errdetail("The table's current version was committed after this "
+					   "transaction's snapshot was taken, so nothing was changed.")));
+}
+
+/*
  * Open iceberg_builtin_head, fetch `relid`'s row, and lock it exclusively.
  * Caller owns the returned Relation (open with RowExclusiveLock) and HeapTuple.
  */
@@ -561,6 +577,29 @@ builtin_head_fetch_and_lock(Oid relid, Relation *rel_out, HeapTuple *tuple_out)
 	*rel_out = rel;
 	*tuple_out = tuple;
 	return result;
+}
+
+/*
+ * Whether the active snapshot sees `current`, the row's current version.  A
+ * version committed after the snapshot was taken is a newer tuple of the row
+ * than the one the snapshot sees, if it sees one at all.
+ */
+static bool
+builtin_head_seen(Relation rel, Oid relid, HeapTuple current)
+{
+	Snapshot	snapshot = ActiveSnapshotSet() ? GetActiveSnapshot() :
+		GetTransactionSnapshot();
+	HeapTuple	seen;
+	bool		same;
+
+	seen = builtin_head_fetch(rel,
+							  builtin_head_relation(BUILTIN_HEAD_INDEX, false),
+							  relid, snapshot);
+	same = HeapTupleIsValid(seen) &&
+		ItemPointerEquals(&seen->t_self, &current->t_self);
+	if (HeapTupleIsValid(seen))
+		heap_freetuple(seen);
+	return same;
 }
 
 void
@@ -614,7 +653,7 @@ builtin_catalog_swap(Oid relid, const char *base, const char *next)
 }
 
 void
-builtin_catalog_lock_head(Oid relid, BuiltinHead *out)
+builtin_catalog_lock_head(Oid relid, bool as_of_snapshot, BuiltinHead *out)
 {
 	require_coordinator("locking a Builtin iceberg table's version");
 
@@ -628,6 +667,8 @@ builtin_catalog_lock_head(Oid relid, BuiltinHead *out)
 		{
 			case TM_Ok:
 				/* The row read is the current one, and now ours. */
+				if (as_of_snapshot && !builtin_head_seen(rel, relid, tuple))
+					builtin_snapshot_conflict(relid);
 				builtin_head_copy(rel, tuple, out);
 				heap_freetuple(tuple);
 				table_close(rel, NoLock);
@@ -635,9 +676,12 @@ builtin_catalog_lock_head(Oid relid, BuiltinHead *out)
 			case TM_Updated:
 
 				/*
-				 * Someone moved the pointer and committed while this waited:
-				 * read it again, as of now.
+				 * Someone moved the pointer and committed while this waited.
+				 * What they committed is newer than any snapshot taken before
+				 * the wait; without one to keep to, read it again, as of now.
 				 */
+				if (as_of_snapshot)
+					builtin_snapshot_conflict(relid);
 				heap_freetuple(tuple);
 				table_close(rel, NoLock);
 				InvalidateCatalogSnapshot();

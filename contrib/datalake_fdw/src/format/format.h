@@ -128,6 +128,14 @@ typedef struct WriterOptions
 	 * rolls by size see its size grow.
 	 */
 	int64_t		row_group_bytes;
+
+	/*
+	 * Whether a NOT NULL attribute is written as a required column.  A table's
+	 * data files leave every column optional (see DlArrowSchemaFromTupleDesc);
+	 * a file whose layout a specification fixes -- an Iceberg position delete
+	 * file -- has to say required where it says so.
+	 */
+	bool		not_null_required;
 } WriterOptions;
 
 typedef struct RowGroupFilterSet RowGroupFilterSet;

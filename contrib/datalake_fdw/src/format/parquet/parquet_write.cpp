@@ -431,7 +431,8 @@ parquet_open_writer(DatalakeFileSystem fs, const char *path, void *tupdesc_arg,
 
 		impl->path = path;
 		impl->schema = DlArrowSchemaFromTupleDesc((TupleDesc) tupdesc_arg,
-												  options != NULL ? options->field_ids : nullptr);
+												  options != NULL ? options->field_ids : nullptr,
+												  options != NULL && options->not_null_required);
 		if (impl->schema == nullptr)
 			return DL_ERR_NOT_SUPPORTED;	/* detail already recorded */
 

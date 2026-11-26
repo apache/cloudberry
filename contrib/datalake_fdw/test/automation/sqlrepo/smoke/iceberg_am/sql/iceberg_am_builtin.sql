@@ -52,8 +52,11 @@ SELECT table_uuid FROM iceberg_builtin_heads() WHERE relid = 'dlb_t'::regclass;
 -- The first version has no snapshot, so a scan of it plans no files.
 SELECT * FROM dlb_t;
 -- The stub cannot stage an append, so an INSERT is refused on the
--- coordinator before any segment has written a file.
+-- coordinator before any segment has written a file; nor an update, so
+-- UPDATE and DELETE are refused before the table's version is even locked.
 INSERT INTO dlb_t VALUES (1, 'x');
+UPDATE dlb_t SET b = 'y';
+DELETE FROM dlb_t;
 
 -- The rows are the coordinator's alone; the segments' copies stay empty.
 SELECT count(*) AS rows_on_segments FROM gp_dist_random('iceberg_builtin_head');

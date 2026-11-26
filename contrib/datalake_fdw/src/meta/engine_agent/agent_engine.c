@@ -26,8 +26,8 @@
  * PostgreSQL once the C++ half has unwound.  The other half is agent_rpc.cpp,
  * behind the plain C boundary in agent_rpc.h.
  *
- * Carries the table lifecycle, append, and get_fragment families.  Remaining
- * families (update, statistics, rewrite, alter, truncate) are left out of
+ * Carries the table lifecycle, append, update, and get_fragment families.
+ * Remaining families (statistics, rewrite, alter, truncate) are left out of
  * capabilities so central dispatch refuses them with DL_ERR_NOT_SUPPORTED.
  *
  * IDENTIFICATION
@@ -342,6 +342,7 @@ agent_meta_table(const AgentTable *table)
 		out->metadata_location = pstrdup(table->metadata_location);
 	if (table->table_uuid != NULL && table->table_uuid[0] != '\0')
 		out->table_uuid = pstrdup(table->table_uuid);
+	out->snapshot_id = table->snapshot_id;
 	return out;
 }
 
@@ -455,18 +456,22 @@ agent_data_files(const MetaDataFile *files, int nfiles)
 		out[i].path = files[i].path;
 		out[i].file_size = files[i].file_size;
 		out[i].record_count = files[i].record_count;
+		out[i].content = files[i].content;
 	}
 	return out;
 }
 
 /*
- * Staging an append is the agent's half of a write; making the staged version
- * current is the catalog's, and with the Builtin catalog that is a row on the
- * coordinator, not a call.
+ * Staging a write (append or update) is the agent's half of a write; making
+ * the staged version current is the catalog's, and with the Builtin catalog
+ * that is a row on the coordinator, not a call.
  */
 static DlErrCode
-agent_append(const MetaCtx *ctx, const MetaAppendRequest *request,
-			 MetaStageResult *out)
+agent_stage_write(const MetaCtx *ctx, const char *operation,
+				  const MetaDataFile *req_files, int nfiles,
+				  const char *operation_id, const char *expected_table_uuid,
+				  bool is_update, int64_t starting_snapshot_id,
+				  MetaStageResult *out)
 {
 	AgentCall	call;
 	AgentTableRef ref;
@@ -476,15 +481,19 @@ agent_append(const MetaCtx *ctx, const MetaAppendRequest *request,
 	DlErrCode	rc;
 
 	out->staging_id = NULL;
-	if ((rc = agent_call_init(&call, "append")) != DL_OK)
+	if ((rc = agent_call_init(&call, operation)) != DL_OK)
 		return rc;
 	agent_table_ref(ctx, &ref);
-	files = agent_data_files(request->files, request->nfiles);
+	files = agent_data_files(req_files, nfiles);
 
 	agent_call_enter(&start);
-	rc = AgentRpcAppend(&call, &ref, files, request->nfiles,
-						request->operation_id, request->expected_table_uuid,
-						&staging_id);
+	if (is_update)
+		rc = AgentRpcUpdate(&call, &ref, files, nfiles, operation_id,
+							expected_table_uuid, starting_snapshot_id,
+							&staging_id);
+	else
+		rc = AgentRpcAppend(&call, &ref, files, nfiles, operation_id,
+							expected_table_uuid, &staging_id);
 	agent_call_leave(&call, &start);
 
 	PG_TRY();
@@ -501,12 +510,39 @@ agent_append(const MetaCtx *ctx, const MetaAppendRequest *request,
 	return agent_call_return(&call, rc);
 }
 
+static DlErrCode
+agent_append(const MetaCtx *ctx, const MetaAppendRequest *request,
+			 MetaStageResult *out)
+{
+	return agent_stage_write(ctx, "append", request->files, request->nfiles,
+							 request->operation_id, request->expected_table_uuid,
+							 false, META_NO_SNAPSHOT, out);
+}
+
+static DlErrCode
+agent_update(const MetaCtx *ctx, const MetaUpdateRequest *request,
+			 MetaStageResult *out)
+{
+	return agent_stage_write(ctx, "update", request->files, request->nfiles,
+							 request->operation_id, request->expected_table_uuid,
+							 true, request->starting_snapshot_id, out);
+}
+
 /* Only a catalog commits; a table reached by location is committed by its owner. */
 static DlErrCode
 agent_commit_append(const MetaCtx *ctx, const MetaCommitAppendRequest *request,
 					MetaCommitResult *out)
 {
 	dl_error_set(DL_ERR_NOT_SUPPORTED, "commit_append", NULL,
+				 "committing through a catalog is not supported yet");
+	return DL_ERR_NOT_SUPPORTED;
+}
+
+static DlErrCode
+agent_commit_update(const MetaCtx *ctx, const MetaCommitUpdateRequest *request,
+					MetaCommitResult *out)
+{
+	dl_error_set(DL_ERR_NOT_SUPPORTED, "commit_update", NULL,
 				 "committing through a catalog is not supported yet");
 	return DL_ERR_NOT_SUPPORTED;
 }
@@ -574,7 +610,17 @@ agent_get_fragment(const MetaCtx *ctx, const char *metadata_location,
 				to->path = pstrdup(from->path);
 				to->file_size = from->file_size;
 				to->record_count = from->record_count;
+				to->ndeletes = from->ndeletes;
+				if (from->ndeletes > 0)
+				{
+					to->deletes = palloc(from->ndeletes * sizeof(int));
+					memcpy(to->deletes, from->deletes, from->ndeletes * sizeof(int));
+				}
 			}
+			batch->ndelete_paths = plan.ndelete_paths;
+			batch->delete_paths = palloc0(Max(plan.ndelete_paths, 1) * sizeof(char *));
+			for (i = 0; i < plan.ndelete_paths; i++)
+				batch->delete_paths[i] = pstrdup(plan.delete_paths[i]);
 			*out = iter;
 		}
 		PG_FINALLY();
@@ -674,6 +720,21 @@ agent_commit_append(const MetaCtx *ctx, const MetaCommitAppendRequest *request,
 }
 
 static DlErrCode
+agent_update(const MetaCtx *ctx, const MetaUpdateRequest *request,
+			 MetaStageResult *out)
+{
+	out->staging_id = NULL;
+	return agent_not_built("update");
+}
+
+static DlErrCode
+agent_commit_update(const MetaCtx *ctx, const MetaCommitUpdateRequest *request,
+					MetaCommitResult *out)
+{
+	return agent_not_built("commit_update");
+}
+
+static DlErrCode
 agent_get_fragment(const MetaCtx *ctx, const char *metadata_location,
 				   const MetaFilterExpr *filter, uint32_t batch_hint,
 				   MetaFragmentIter **out)
@@ -706,7 +767,8 @@ static const IcebergMetaEngine agent_engine =
 {
 	.abi_version = DL_META_ENGINE_ABI_VERSION,
 	.struct_size = sizeof(IcebergMetaEngine),
-	.capabilities = DL_CAP_TABLE_LIFECYCLE | DL_CAP_APPEND | DL_CAP_GET_FRAGMENT,
+	.capabilities = DL_CAP_TABLE_LIFECYCLE | DL_CAP_APPEND | DL_CAP_UPDATE |
+	DL_CAP_GET_FRAGMENT,
 	.name = "agent",
 	.load_table = agent_load_table,
 	.create_table = agent_create_table,
@@ -714,6 +776,8 @@ static const IcebergMetaEngine agent_engine =
 	.table_exists = agent_table_exists,
 	.append = agent_append,
 	.commit_append = agent_commit_append,
+	.update = agent_update,
+	.commit_update = agent_commit_update,
 	.get_fragment = agent_get_fragment,
 	.fragment_iter_next_batch = agent_fragment_iter_next_batch,
 	.fragment_iter_close = agent_fragment_iter_close

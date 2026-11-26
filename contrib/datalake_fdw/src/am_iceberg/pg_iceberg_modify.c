@@ -18,18 +18,23 @@
  * under the License.
  *
  * pg_iceberg_modify.c
- *	  INSERT into lake tables: the modify routines the table access method
- *	  hands each row to, on the segments, and the collection of the files
- *	  they wrote, on the coordinator.
+ *	  INSERT, UPDATE and DELETE of lake tables: the modify routines the table
+ *	  access method hands each row to, on the segments, and the collection of
+ *	  the files they wrote, on the coordinator.
  *
- * The access method's dml_init and tuple_insert come here
- * (pg_iceberg_begin_modify(), pg_iceberg_exec_insert()).  For each table a
- * statement writes, a segment keeps an IcebergModifyDesc: where the table's
- * files go, and the data writer (pg_iceberg_data_writer.c) it hands the rows
- * to.
+ * The access method's dml_init, tuple_insert, tuple_update and tuple_delete
+ * come here (pg_iceberg_begin_modify(), pg_iceberg_exec_insert(), ...).  For
+ * each table a statement writes, a segment keeps an IcebergModifyDesc: where
+ * the table's files go, and the two writers it hands rows to -- the data
+ * writer (pg_iceberg_data_writer.c), for the rows an INSERT or UPDATE adds,
+ * and the delete writer (pg_iceberg_delete_writer.c), for the positions of
+ * the rows an UPDATE or DELETE removes.  A changed row's ctid says which file
+ * of the scan's list it came from and where in it; the list is the file index
+ * map the scan hands over as the statement starts
+ * (pg_iceberg_modify_set_files()), the same on every segment.
  *
  * When its part of the statement is done -- ExecutorFinish -- a segment
- * finishes the writer and tells the coordinator which files it wrote, in
+ * finishes both writers and tells the coordinator which files they wrote, in
  * a 'y' message on the connection the statement came in on.  That is the
  * message Cloudberry's own VACUUM and table statistics travel in; it is marked
  * ready, so it becomes a result of its own and nothing else sent on the
@@ -41,7 +46,8 @@
  * The coordinator collects the messages when it collects the statement's
  * results, and at its ExecutorEnd hands the files to the transaction's
  * tracker (pg_iceberg_tracker.c), which commits everything the transaction
- * wrote to a table as one snapshot when the transaction commits.  A
+ * wrote to a table as one snapshot when the transaction commits, checked
+ * against what was committed since the version its changes read.  A
  * transaction that rolls back leaves the files it wrote behind, unreferenced.
  *
  * COPY is not covered: its rows reach the table through a different path,
@@ -73,6 +79,7 @@
 
 #include "am_iceberg/pg_iceberg_dispatch.h"
 #include "am_iceberg/pg_iceberg_modify.h"
+#include "am_iceberg/pg_iceberg_scan.h"
 #include "am_iceberg/pg_iceberg_schema.h"
 #include "am_iceberg/pg_iceberg_tracker.h"
 #include "am_iceberg/pg_iceberg_writer.h"
@@ -86,7 +93,7 @@
  * PGExtraType does not use; the tag guards against one it may use some day.
  */
 #define ICEBERG_FILES_TAG		"ICEBERG FILES"
-#define ICEBERG_FILES_VERSION	1
+#define ICEBERG_FILES_VERSION	2
 
 /* One table a statement writes, on one segment. */
 typedef struct IcebergModifyDesc
@@ -98,19 +105,22 @@ typedef struct IcebergModifyDesc
 	int32	   *field_ids;
 
 	IcebergDataWriter *data;	/* opened by the first row added */
+	IcebergDeleteWriter *deletes;	/* opened by the first row removed */
+	IcebergFileIndex *files;	/* what the deleted rows' ctids index */
 } IcebergModifyDesc;
 
 /*
- * Segment side: the tables active statements are writing.  They live in
- * modify_context, under the transaction, keyed by subtransaction nest_level
- * so an inner subtransaction abort drops only its own state without
- * disturbing an enclosing statement.  Writers and builders are owned by their
- * resource owners, which release them -- discarding unfinished files -- when
- * a statement fails.
+ * Segment side: the tables active statements are writing, and the file index
+ * maps their scans handed over.  Live in modify_context, under the
+ * transaction, keyed by subtransaction nest_level so an inner subtransaction
+ * abort drops only its own state without disturbing an enclosing statement.
+ * Writers and builders are owned by their resource owners, which release them
+ * -- discarding unfinished files -- when a statement fails.
  */
 static MemoryContext modify_context = NULL;
 static MemoryContext row_context = NULL;
 static List *modify_descs = NIL;
+static List *file_indexes = NIL;	/* IcebergFileIndex */
 
 /* Coordinator side: files collected and not yet handed on, by table and level. */
 typedef struct PendingTable
@@ -179,12 +189,12 @@ pg_iceberg_open_volume(const IcebergTableInfo *info, Oid owner, char **base)
 }
 
 char *
-pg_iceberg_dest_next_file(IcebergWriteDest *dest)
+pg_iceberg_dest_next_file(IcebergWriteDest *dest, const char *suffix)
 {
 	MemoryContext oldcontext = MemoryContextSwitchTo(dest->context);
-	char	   *path = psprintf("%s/%05d-%s-%05d.parquet", dest->dir,
+	char	   *path = psprintf("%s/%05d-%s-%05d%s.parquet", dest->dir,
 								Max(GpIdentity.segindex, 0), dest->run,
-								++dest->nfiles_opened);
+								++dest->nfiles_opened, suffix);
 
 	MemoryContextSwitchTo(oldcontext);
 	return path;
@@ -206,7 +216,7 @@ pg_iceberg_flush_batch(DlArrowBuilder builder, FormatWriter *writer)
 
 IcebergWrittenFile *
 pg_iceberg_make_written_file(IcebergWriteDest *dest, const char *relative_path,
-							 int64 file_size, int64 record_count)
+							 int64 file_size, int64 record_count, int content)
 {
 	MemoryContext oldcontext = MemoryContextSwitchTo(dest->context);
 	IcebergWrittenFile *file = palloc(sizeof(IcebergWrittenFile));
@@ -214,6 +224,7 @@ pg_iceberg_make_written_file(IcebergWriteDest *dest, const char *relative_path,
 	file->path = psprintf("%s/%s", dest->base, relative_path);
 	file->file_size = file_size;
 	file->record_count = record_count;
+	file->content = content;
 	MemoryContextSwitchTo(oldcontext);
 	return file;
 }
@@ -237,6 +248,7 @@ forget_modify_descs(void)
 		datalake_fs_close(&desc->dest.fs);
 	}
 	modify_descs = NIL;
+	file_indexes = NIL;
 	if (modify_context != NULL)
 		MemoryContextDelete(modify_context);
 	modify_context = NULL;
@@ -255,6 +267,44 @@ ensure_modify_context(void)
 											"iceberg row",
 											ALLOCSET_DEFAULT_SIZES);
 	}
+}
+
+void
+pg_iceberg_modify_set_files(Oid relid, List *files)
+{
+	int			level = GetCurrentTransactionNestLevel();
+	IcebergFileIndex *index = NULL;
+	MemoryContext oldcontext;
+	ListCell   *lc;
+	int			i = 0;
+
+	ensure_modify_context();
+	oldcontext = MemoryContextSwitchTo(modify_context);
+	foreach(lc, file_indexes)
+	{
+		IcebergFileIndex *cand = (IcebergFileIndex *) lfirst(lc);
+
+		if (cand->relid == relid && cand->nest_level == level)
+		{
+			index = cand;
+			break;
+		}
+	}
+	if (index == NULL)
+	{
+		index = palloc0(sizeof(IcebergFileIndex));
+		index->relid = relid;
+		index->nest_level = level;
+		file_indexes = lcons(index, file_indexes);
+	}
+	index->npaths = list_length(files);
+	index->paths = palloc(Max(index->npaths, 1) * sizeof(char *));
+	foreach(lc, files)
+	{
+		index->paths[i] = pstrdup(strVal(lfirst(lc)));
+		i++;
+	}
+	MemoryContextSwitchTo(oldcontext);
 }
 
 static void
@@ -327,8 +377,74 @@ pg_iceberg_exec_insert(Relation rel, TupleTableSlot *slot)
 }
 
 /*
+ * A row the statement already changed -- a join that matched it twice -- is
+ * left alone the second time, as a heap table leaves it: the executor takes
+ * "modified by this command" as nothing to do.
+ */
+TM_Result
+pg_iceberg_exec_delete(Relation rel, ItemPointer tid, CommandId cid,
+					   TM_FailureData *tmfd)
+{
+	IcebergModifyDesc *desc;
+	int			file;
+	int64		pos;
+
+	refuse_utility_mode();
+	desc = modify_desc_for(rel);
+	if (desc->deletes == NULL)
+	{
+		ListCell   *lc;
+
+		foreach(lc, file_indexes)
+		{
+			IcebergFileIndex *cand = (IcebergFileIndex *) lfirst(lc);
+
+			if (cand->relid == desc->relid && cand->nest_level <= desc->nest_level)
+			{
+				desc->files = cand;
+				break;
+			}
+		}
+		if (desc->files == NULL)
+			elog(ERROR, "iceberg: no scan of table \"%s\" was given its files",
+				 RelationGetRelationName(rel));
+		desc->deletes = pg_iceberg_delete_writer_open(&desc->dest, desc->files);
+	}
+
+	if (!pg_iceberg_decode_tid(tid, &file, &pos) || file >= desc->files->npaths)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("iceberg: a row of table \"%s\" cannot be changed",
+						RelationGetRelationName(rel)),
+				 errdetail("Its position is not one a scan of the table could name: "
+						   "a file has more than %lld rows, or the table more than %d files.",
+						   (long long) ICEBERG_TID_MAX_POS, ICEBERG_TID_MAX_FILES)));
+
+	if (!pg_iceberg_delete_writer_delete(desc->deletes, file, pos))
+	{
+		tmfd->ctid = *tid;
+		tmfd->xmax = InvalidTransactionId;
+		tmfd->cmax = cid;
+		return TM_SelfModified;
+	}
+	return TM_Ok;
+}
+
+/* The old row's position goes to the delete writer, the new row to the data writer. */
+TM_Result
+pg_iceberg_exec_update(Relation rel, ItemPointer otid, TupleTableSlot *slot,
+					   CommandId cid, TM_FailureData *tmfd)
+{
+	TM_Result	result = pg_iceberg_exec_delete(rel, otid, cid, tmfd);
+
+	if (result == TM_Ok)
+		pg_iceberg_exec_insert(rel, slot);
+	return result;
+}
+
+/*
  * Finish the writers of every table the statement wrote, and say which files
- * they wrote: relid, then each file's path, size and row count.
+ * they wrote: relid, then each file's path, size, row count and content.
  */
 static bool
 finish_modify_descs(List *descs, StringInfo payload)
@@ -345,6 +461,8 @@ finish_modify_descs(List *descs, StringInfo payload)
 
 		if (desc->data != NULL)
 			files = list_concat(files, pg_iceberg_data_writer_finish(desc->data));
+		if (desc->deletes != NULL)
+			files = list_concat(files, pg_iceberg_delete_writer_finish(desc->deletes));
 		written = lappend(written, files);
 		if (files != NIL)
 			ntables++;
@@ -369,6 +487,7 @@ finish_modify_descs(List *descs, StringInfo payload)
 			pq_sendstring(payload, file->path);
 			pq_sendint64(payload, file->file_size);
 			pq_sendint64(payload, file->record_count);
+			pq_sendint32(payload, file->content);
 		}
 	}
 	return ntables > 0;
@@ -450,6 +569,7 @@ collect_files(const char *data, int len)
 			file->path = pstrdup(pq_getmsgstring(&msg));
 			file->file_size = pq_getmsgint64(&msg);
 			file->record_count = pq_getmsgint64(&msg);
+			file->content = pq_getmsgint(&msg, 4);
 			pending->files = lappend(pending->files, file);
 		}
 	}
@@ -540,6 +660,7 @@ track_pending(PlannedStmt *planned)
 			files[n].path = file->path;
 			files[n].file_size = file->file_size;
 			files[n].record_count = file->record_count;
+			files[n].content = file->content;
 			n++;
 		}
 		pg_iceberg_tracker_add(pending->relid, files, n);
@@ -553,13 +674,18 @@ void
 pg_iceberg_begin_modify(Relation rel, CmdType operation)
 {
 	IcebergTableInfo *info;
+	const char *what = operation == CMD_INSERT ? "INSERT into" :
+		operation == CMD_UPDATE ? "UPDATE of" : "DELETE from";
+	uint64		needed = operation == CMD_INSERT ? DL_CAP_APPEND : DL_CAP_UPDATE;
 
 	/*
 	 * The coordinator initializes the whole plan before dispatching it, so
 	 * this is where a write that could not be committed is refused, before
 	 * any segment writes a file.
 	 */
-	if (Gp_role != GP_ROLE_DISPATCH || operation != CMD_INSERT)
+	if (Gp_role != GP_ROLE_DISPATCH ||
+		(operation != CMD_INSERT && operation != CMD_UPDATE &&
+		 operation != CMD_DELETE))
 		return;
 
 	info = pg_iceberg_get_table_info_rel(rel);
@@ -579,14 +705,15 @@ pg_iceberg_begin_modify(Relation rel, CmdType operation)
 	if (!builtin_catalog_serves(info))
 		ereport(ERROR,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-				 errmsg("iceberg: INSERT into a table of catalog \"%s\" is not supported yet",
-						info->catalog_name),
+				 errmsg("iceberg: %s a table of catalog \"%s\" is not supported yet",
+						what, info->catalog_name),
 				 errdetail("Only tables of a Builtin catalog can be written.")));
-	if ((get_meta_engine()->capabilities & DL_CAP_APPEND) == 0)
+	if ((get_meta_engine()->capabilities & needed) == 0)
 		ereport(ERROR,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-				 errmsg("iceberg: the metadata engine \"%s\" cannot append to a table",
-						get_meta_engine()->name)));
+				 errmsg("iceberg: the metadata engine \"%s\" cannot %s a table",
+						get_meta_engine()->name,
+						operation == CMD_INSERT ? "append to" : "change the rows of")));
 	pg_iceberg_free_table_info(info);
 }
 
@@ -633,6 +760,8 @@ writes_of(QueryDesc *queryDesc)
 static void
 iceberg_ExecutorFinish(QueryDesc *queryDesc)
 {
+	PlannedStmt *planned = queryDesc->plannedstmt;
+	int			level = GetCurrentTransactionNestLevel();
 	StringInfoData payload;
 	List	   *writes;
 	ListCell   *lc;
@@ -642,7 +771,7 @@ iceberg_ExecutorFinish(QueryDesc *queryDesc)
 	else
 		standard_ExecutorFinish(queryDesc);
 
-	if (modify_descs == NIL)
+	if (modify_descs == NIL && file_indexes == NIL)
 		return;
 	writes = writes_of(queryDesc);
 
@@ -669,7 +798,7 @@ iceberg_ExecutorFinish(QueryDesc *queryDesc)
 	}
 	pfree(payload.data);
 
-	/* Done with: this statement's writes. */
+	/* Done with: this statement's writes, and the file lists its changes named. */
 	foreach(lc, writes)
 	{
 		IcebergModifyDesc *desc = (IcebergModifyDesc *) lfirst(lc);
@@ -677,7 +806,23 @@ iceberg_ExecutorFinish(QueryDesc *queryDesc)
 		datalake_fs_close(&desc->dest.fs);
 		modify_descs = list_delete_ptr(modify_descs, desc);
 	}
-	if (modify_descs == NIL)
+	foreach(lc, planned->resultRelations)
+	{
+		RangeTblEntry *rte = rt_fetch(lfirst_int(lc), planned->rtable);
+		ListCell   *tlc;
+
+		foreach(tlc, file_indexes)
+		{
+			IcebergFileIndex *index = (IcebergFileIndex *) lfirst(tlc);
+
+			if (index->relid == rte->relid && index->nest_level >= level)
+			{
+				file_indexes = foreach_delete_current(file_indexes, tlc);
+				break;
+			}
+		}
+	}
+	if (modify_descs == NIL && file_indexes == NIL)
 		forget_modify_descs();
 }
 
@@ -730,7 +875,7 @@ iceberg_modify_subxact_callback(SubXactEvent event, SubTransactionId mySubid,
 	/*
 	 * Scope cleanup to the aborting subtransaction's nest_level so an inner
 	 * savepoint/EXCEPTION block cannot destroy an enclosing statement's open
-	 * writers or pending file reports.  On subtransaction
+	 * writers, file index maps, or pending file reports.  On subtransaction
 	 * commit, any surviving entries are reassigned to the parent level.
 	 */
 	if (event == SUBXACT_EVENT_ABORT_SUB)
@@ -745,7 +890,14 @@ iceberg_modify_subxact_callback(SubXactEvent event, SubTransactionId mySubid,
 				modify_descs = foreach_delete_current(modify_descs, lc);
 			}
 		}
-		if (modify_descs == NIL)
+		foreach(lc, file_indexes)
+		{
+			IcebergFileIndex *index = (IcebergFileIndex *) lfirst(lc);
+
+			if (index->nest_level >= level)
+				file_indexes = foreach_delete_current(file_indexes, lc);
+		}
+		if (modify_descs == NIL && file_indexes == NIL)
 			forget_modify_descs();
 
 		foreach(lc, pending_tables)
@@ -766,6 +918,13 @@ iceberg_modify_subxact_callback(SubXactEvent event, SubTransactionId mySubid,
 
 			if (desc->nest_level >= level)
 				desc->nest_level = level - 1;
+		}
+		foreach(lc, file_indexes)
+		{
+			IcebergFileIndex *index = (IcebergFileIndex *) lfirst(lc);
+
+			if (index->nest_level >= level)
+				index->nest_level = level - 1;
 		}
 		foreach(lc, pending_tables)
 		{

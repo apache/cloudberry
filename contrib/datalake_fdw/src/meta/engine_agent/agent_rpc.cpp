@@ -49,6 +49,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include <google/protobuf/io/coded_stream.h>
@@ -1337,6 +1338,7 @@ AgentRpcLoadTable(AgentCall *call, const AgentTableRef *ref, AgentTable *out)
 
 		out->metadata_location = nullptr;
 		out->table_uuid = nullptr;
+		out->snapshot_id = -1;
 		if ((rc = fill_request(operation, ref, &request)) != DL_OK ||
 			(rc = session.Connect(operation)) != DL_OK)
 			return rc;
@@ -1351,6 +1353,7 @@ AgentRpcLoadTable(AgentCall *call, const AgentTableRef *ref, AgentTable *out)
 			return rc;
 		out->metadata_location = malloc_string(response.metadata_location());
 		out->table_uuid = malloc_string(response.table_uuid());
+		out->snapshot_id = response.has_snapshot_id() ? response.snapshot_id() : -1;
 		return DL_OK;
 	});
 }
@@ -1369,6 +1372,7 @@ AgentRpcCreateTable(AgentCall *call, const AgentTableRef *ref,
 
 		out->metadata_location = nullptr;
 		out->table_uuid = nullptr;
+		out->snapshot_id = -1;
 		if ((rc = fill_request(operation, ref, &request)) != DL_OK)
 			return rc;
 
@@ -1409,6 +1413,7 @@ AgentRpcCreateTable(AgentCall *call, const AgentTableRef *ref,
 			return rc;
 		out->metadata_location = malloc_string(response.metadata_location());
 		out->table_uuid = malloc_string(response.table_uuid());
+		out->snapshot_id = response.has_snapshot_id() ? response.snapshot_id() : -1;
 		return DL_OK;
 	});
 }
@@ -1481,7 +1486,8 @@ AgentRpcTableExists(AgentCall *call, const AgentTableRef *ref, bool *exists)
 
 /*
  * The files of a staged write into a request's repeated FileMeta, refusing
- * what the agent would refuse less clearly: a file with no path.
+ * what the agent would refuse less clearly: a file with no path, or one that
+ * is neither data nor a position delete.
  */
 static DlErrCode
 fill_files(const char *operation, const AgentDataFile *files, int nfiles,
@@ -1497,19 +1503,26 @@ fill_files(const char *operation, const AgentDataFile *files, int nfiles,
 						 "a written file has no path");
 			return DL_ERR_INVALID_OPTION;
 		}
+		if (files[i].content != 0 && files[i].content != 1)
+		{
+			dl_error_set(DL_ERR_INVALID_OPTION, operation, nullptr,
+						 "a written file is neither data nor position deletes");
+			return DL_ERR_INVALID_OPTION;
+		}
 		file->set_path(files[i].path);
 		file->set_format(v1::FILE_FORMAT_PARQUET);
 		file->set_file_size(files[i].file_size);
 		file->set_record_count(files[i].record_count);
-		file->set_content(v1::FILE_CONTENT_DATA);
+		file->set_content(files[i].content == 0 ? v1::FILE_CONTENT_DATA :
+						  v1::FILE_CONTENT_POSITION_DELETES);
 	}
 	return DL_OK;
 }
 
 /*
- * Stage a write on the agent: the request is the caller's, of the type its
- * call takes, and the rest is here -- the checks, the call, and the staged
- * metadata file the answer has to name.
+ * Append and Update differ in their messages and in one field, so the request
+ * is built by the caller's `fill` and the rest is shared: the checks, the
+ * call, and the staged metadata file the answer has to name.
  */
 template <typename Request, typename Response, typename Start>
 static DlErrCode
@@ -1569,6 +1582,17 @@ AgentRpcAppend(AgentCall *call, const AgentTableRef *ref,
 {
 	const char *operation = "Append";
 
+	*staging_id = nullptr;
+	for (int i = 0; files != nullptr && i < nfiles; i++)
+	{
+		if (files[i].content != 0)
+		{
+			dl_error_set(DL_ERR_INVALID_OPTION, operation, nullptr,
+						 "an append adds data files only");
+			return DL_ERR_INVALID_OPTION;
+		}
+	}
+
 	return guarded(operation, [&]() -> DlErrCode {
 		v1::AppendRequest request;
 
@@ -1583,18 +1607,47 @@ AgentRpcAppend(AgentCall *call, const AgentTableRef *ref,
 }
 
 extern "C" DlErrCode
+AgentRpcUpdate(AgentCall *call, const AgentTableRef *ref,
+			   const AgentDataFile *files, int nfiles,
+			   const char *operation_id, const char *expected_table_uuid,
+			   int64_t starting_snapshot_id, char **staging_id)
+{
+	const char *operation = "Update";
+
+	*staging_id = nullptr;
+
+	return guarded(operation, [&]() -> DlErrCode {
+		v1::UpdateRequest request;
+
+		/* Absent says the version the statement read had no snapshot. */
+		if (starting_snapshot_id != -1)
+			request.set_starting_snapshot_id(starting_snapshot_id);
+		return stage_write<v1::UpdateRequest, v1::UpdateResponse>(
+			call, operation, ref, files, nfiles, operation_id,
+			expected_table_uuid, &request,
+			[](auto *stub, grpc::ClientContext *context,
+			   const v1::UpdateRequest &req, grpc::CompletionQueue *queue) {
+				return stub->AsyncUpdate(context, req, queue);
+			}, staging_id);
+	});
+}
+
+extern "C" DlErrCode
 AgentRpcGetFragment(AgentCall *call, const AgentTableRef *ref,
 					const char *metadata_location, int64_t split_size,
 					AgentPlan *plan)
 {
 	const char *operation = "GetFragment";
 	std::vector<AgentFragment> planned;
+	std::vector<char *> delete_paths;
 
-	*plan = AgentPlan{nullptr, 0};
+	*plan = AgentPlan{nullptr, 0, nullptr, 0};
 
 	DlErrCode	rc = guarded(operation, [&]() -> DlErrCode {
 		Session		session(call);
 		v1::GetFragmentRequest request;
+		/* Each delete file once, whichever batch named it first. */
+		std::unordered_map<std::string, int> delete_index;
 		DlErrCode	rc;
 
 		if ((rc = fill_request(operation, ref, &request)) != DL_OK)
@@ -1620,12 +1673,51 @@ AgentRpcGetFragment(AgentCall *call, const AgentTableRef *ref,
 				return stub->PrepareAsyncGetFragment(context, request, queue);
 			},
 			[&](const v1::FragmentBatch &batch) -> DlErrCode {
-				if (batch.delete_pool_size() > 0)
+				/* A batch's pool, as positions in the plan's. */
+				std::vector<int> pool;
+
+				for (const v1::DeleteFileRef &file : batch.delete_pool())
 				{
-					dl_error_set(DL_ERR_NOT_SUPPORTED, operation, nullptr,
-								 "the table has delete files, which cannot be read yet");
-					return DL_ERR_NOT_SUPPORTED;
+					if (file.content() != v1::FILE_CONTENT_POSITION_DELETES)
+					{
+						dl_error_set(DL_ERR_NOT_SUPPORTED, operation, nullptr,
+									 "the table has equality delete files, which "
+									 "cannot be read yet");
+						return DL_ERR_NOT_SUPPORTED;
+					}
+					if (file.format() != v1::FILE_FORMAT_PARQUET)
+					{
+						std::string message = "\"" + file.path() + "\" is a " +
+							v1::FileFormat_Name(file.format()) +
+							" delete file; only Parquet files can be read";
+
+						dl_error_set(DL_ERR_NOT_SUPPORTED, operation, nullptr,
+									 message.c_str());
+						return DL_ERR_NOT_SUPPORTED;
+					}
+
+					auto		found = delete_index.find(file.path());
+
+					if (found != delete_index.end())
+						pool.push_back(found->second);
+					else
+					{
+						char	   *path = malloc_string(file.path());
+
+						delete_paths.push_back(path);
+						delete_index.emplace(file.path(),
+											 static_cast<int>(delete_paths.size()) - 1);
+						pool.push_back(static_cast<int>(delete_paths.size()) - 1);
+					}
 				}
+
+				/*
+				 * For each delete file of the batch, the fragment that last
+				 * named it, as the size of the plan once that fragment was in
+				 * it: a fragment that names one twice is refused.
+				 */
+				std::vector<size_t> named_by(pool.size(), 0);
+
 				for (const v1::Fragment &fragment : batch.fragments())
 				{
 					if (fragment.split_start() != 0 ||
@@ -1649,12 +1741,39 @@ AgentRpcGetFragment(AgentCall *call, const AgentTableRef *ref,
 					}
 
 					AgentFragment out = {nullptr, fragment.file_size(),
-										 fragment.record_count()};
+										 fragment.record_count(), 0, nullptr};
 
+					/* Pushed first, so that a failure below still frees it. */
 					planned.push_back(out);
 					AgentFragment &kept = planned.back();
 
 					kept.path = malloc_string(fragment.data_file_path());
+					if (fragment.delete_indexes_size() > 0)
+					{
+						kept.deletes = static_cast<int *>(
+							std::malloc(fragment.delete_indexes_size() * sizeof(int)));
+						if (kept.deletes == nullptr)
+							throw std::bad_alloc();
+						for (int index : fragment.delete_indexes())
+						{
+							if (index < 0 || index >= static_cast<int>(pool.size()))
+							{
+								dl_error_set(DL_ERR_INTERNAL, operation, nullptr,
+											 "the datalake agent named a delete file "
+											 "its batch does not have");
+								return DL_ERR_INTERNAL;
+							}
+							if (named_by[index] == planned.size())
+							{
+								dl_error_set(DL_ERR_INTERNAL, operation, nullptr,
+											 "the datalake agent named the same delete "
+											 "file twice for one data file");
+								return DL_ERR_INTERNAL;
+							}
+							named_by[index] = planned.size();
+							kept.deletes[kept.ndeletes++] = pool[index];
+						}
+					}
 				}
 				return DL_OK;
 			});
@@ -1664,8 +1783,13 @@ AgentRpcGetFragment(AgentCall *call, const AgentTableRef *ref,
 	{
 		plan->fragments = static_cast<AgentFragment *>(
 			std::malloc(std::max<size_t>(planned.size(), 1) * sizeof(AgentFragment)));
-		if (plan->fragments == nullptr)
+		plan->delete_paths = static_cast<char **>(
+			std::malloc(std::max<size_t>(delete_paths.size(), 1) * sizeof(char *)));
+		if (plan->fragments == nullptr || plan->delete_paths == nullptr)
 		{
+			std::free(plan->fragments);
+			std::free(plan->delete_paths);
+			*plan = AgentPlan{nullptr, 0, nullptr, 0};
 			dl_error_set(DL_ERR_INTERNAL, operation, nullptr,
 						 "out of memory in the datalake agent client");
 			rc = DL_ERR_INTERNAL;
@@ -1676,11 +1800,20 @@ AgentRpcGetFragment(AgentCall *call, const AgentTableRef *ref,
 				std::memcpy(plan->fragments, planned.data(),
 							planned.size() * sizeof(AgentFragment));
 			plan->nfragments = static_cast<int>(planned.size());
+			if (!delete_paths.empty())
+				std::memcpy(plan->delete_paths, delete_paths.data(),
+							delete_paths.size() * sizeof(char *));
+			plan->ndelete_paths = static_cast<int>(delete_paths.size());
 			return DL_OK;
 		}
 	}
 	for (AgentFragment &fragment : planned)
+	{
 		std::free(fragment.path);
+		std::free(fragment.deletes);
+	}
+	for (char *path : delete_paths)
+		std::free(path);
 	return rc;
 }
 
@@ -1690,9 +1823,15 @@ AgentRpcFreePlan(AgentPlan *plan)
 	if (plan == nullptr)
 		return;
 	for (int i = 0; i < plan->nfragments; i++)
+	{
 		std::free(plan->fragments[i].path);
+		std::free(plan->fragments[i].deletes);
+	}
+	for (int i = 0; i < plan->ndelete_paths; i++)
+		std::free(plan->delete_paths[i]);
 	std::free(plan->fragments);
-	*plan = AgentPlan{nullptr, 0};
+	std::free(plan->delete_paths);
+	*plan = AgentPlan{nullptr, 0, nullptr, 0};
 }
 
 extern "C" void

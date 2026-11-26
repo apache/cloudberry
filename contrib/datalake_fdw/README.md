@@ -160,14 +160,20 @@ where there is no agent.
 ## Writing and reading lake tables
 
 Tables of a Builtin catalog (`CREATE SERVER ... FOREIGN DATA WRAPPER
-iceberg_catalog_fdw OPTIONS (type 'builtin')`) can be written with `INSERT`
-and read with any query.
+iceberg_catalog_fdw OPTIONS (type 'builtin')`) can be written with `INSERT`,
+`UPDATE` and `DELETE`, and read with any query.
 
 * **Writing.**  Each segment writes the rows it is given as Parquet files
   under `<base_path>/<schema>/<table>_<oid>/data/`, and starts a new file once
   one reaches `iceberg.target_file_size` (128 MB by default).  When the
   statement ends, the coordinator keeps the list of files for the
   transaction.
+* **Changing rows.**  `UPDATE` and `DELETE` are merge-on-read: the segment
+  a changed row is routed to records its position in its data file, and at
+  the end of the statement writes the positions as an Iceberg position delete
+  file; an `UPDATE` also writes the new row like an `INSERT`.  Every other
+  Iceberg reader applies the deletes the same way.  A row a join matches
+  twice is changed once, as in a heap table.
 * **Transactions.**  Everything a transaction writes to a table is one
   Iceberg snapshot: when it commits, the coordinator has the agent stage all
   of its files on the table's current version, and moves the table's pointer
@@ -176,9 +182,22 @@ and read with any query.
   transaction, so every statement reads what the ones before it wrote.  A
   transaction or savepoint that rolls back takes its files with it.
   `PREPARE TRANSACTION` of a transaction that wrote a lake table is refused.
-* **Concurrent writers.**  An `INSERT` locks the table's pointer when it
-  commits, until its transaction ends, and its files go on whatever version
-  is current then, so concurrent `INSERT`s queue rather than fail.
+* **Concurrent writers.**  An `UPDATE` or `DELETE` locks the table's pointer
+  before it reads the table, until its transaction ends, so the rows it
+  changes are the current ones and another writer waits for it rather than
+  commit in between.  Under `READ COMMITTED` it waits out a writer that holds
+  the lock and changes what that writer committed.  Under `REPEATABLE READ`
+  and `SERIALIZABLE` the current version has to be the one the transaction's
+  snapshot sees: if another transaction committed one since, the statement
+  fails with a serialization error, as an `UPDATE` of a heap row changed since
+  the snapshot does.  An `INSERT` takes the lock when it commits, and its
+  files go on whatever version is current then, at any isolation level, so
+  concurrent `INSERT`s, which read nothing they could conflict with, queue
+  rather than fail.  The deletes are checked against whatever was committed
+  since the snapshot they were made against; should a writer the lock does
+  not reach have committed something they might have had to see, the commit
+  fails with a serialization error rather than apply them to rows that writer
+  changed.
 * **Reading.**  At each execution the coordinator asks the agent for the
   files of the table's current version and puts the list in the plan; the
   segments running the scan divide it between them.  A plan that is kept
@@ -202,10 +221,11 @@ and read with any query.
 | `iceberg.target_file_size` | The size at which a segment starts a new data file, 128 MB by default.  A file closes at a row group boundary, so it may run over by up to one row group. |
 | `iceberg.batch_rows` | Rows per batch between the executor and a data file, 16384 by default. |
 
-Not done yet, and refused before anything is written: `UPDATE`, `DELETE`,
-`MERGE`, `SELECT ... FOR UPDATE` or `FOR SHARE`, `COPY` in either direction
-(`COPY (SELECT ...) TO` works), reading a table with delete files (which
-other engines may write), and reading or writing a table of any other
+Not done yet, and refused before anything is written: `MERGE`,
+`DELETE ... RETURNING`, `SELECT ... FOR UPDATE` or `FOR SHARE`, `UPDATE` or
+`DELETE` of a table with row triggers, `COPY` in either direction
+(`COPY (SELECT ...) TO` works), reading a table with equality delete files
+(which other engines may write), and reading or writing a table of any other
 catalog type.
 
 ## Backing up lake tables
@@ -339,8 +359,18 @@ package as the extension.
   current -- among them the versions a transaction staged to read its own
   writes.  Nothing references them; removing them is the job of an orphan
   file cleanup that does not exist yet.
+* The deletes of an `UPDATE` or `DELETE` conflict with any rows committed
+  since the snapshot they were made against, wherever those rows are: the
+  check is not narrowed to the rows the statement read.
+  Behind the pointer's lock nothing is committed in between, so this matters
+  only for a writer the lock does not reach.
 * A scan reads every file of the version: the files' statistics are not used
   to skip any yet, and every row is checked against the query's conditions.
+* A position delete file records no range of the data files it names, so a
+  reader applies each one to every data file older than it, and a segment
+  reads each one that applies to its files.  The rows skipped are right
+  either way; only the reading costs more as deletes accumulate, until a
+  compaction that does not exist yet rewrites them away.
 * Reading and writing through `s3://` costs a backend process about 15 MiB of
   resident memory that `gp_vmem_protect_limit` does not see: the SDK client,
   its connection and one part buffer are allocated by the SDK itself rather

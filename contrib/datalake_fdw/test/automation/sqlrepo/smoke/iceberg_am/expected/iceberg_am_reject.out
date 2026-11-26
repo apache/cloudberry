@@ -85,9 +85,11 @@ INSERT INTO dlskel_r VALUES (1, 'x');
 ERROR:  iceberg: INSERT into a table of catalog "dlskel_cat" is not supported yet
 DETAIL:  Only tables of a Builtin catalog can be written.
 UPDATE dlskel_r SET a = 1;
-ERROR:  iceberg: UPDATE is not supported yet
+ERROR:  iceberg: UPDATE of a table of catalog "dlskel_cat" is not supported yet
+DETAIL:  Only tables of a Builtin catalog can be written.
 DELETE FROM dlskel_r;
-ERROR:  iceberg: DELETE is not supported yet
+ERROR:  iceberg: DELETE from a table of catalog "dlskel_cat" is not supported yet
+DETAIL:  Only tables of a Builtin catalog can be written.
 -- Refused before any data is read, so no data follows: psql would never
 -- reach COPY mode to consume it.
 COPY dlskel_r FROM stdin;

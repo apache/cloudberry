@@ -3,6 +3,12 @@
 -- and TCP with a bearer token.  The agents here are the test agents that
 -- test/fake_agent/fake_agents.sh starts, one per behaviour, under
 -- /tmp/dl_fake_agent.
+-- An internal error names the source line that raised it, which moves as
+-- that file changes.
+-- start_matchsubs
+-- m/ \(dl_err\.c:\d+\)$/
+-- s/ \(dl_err\.c:\d+\)$//
+-- end_matchsubs
 SET client_min_messages = warning;
 CREATE EXTENSION IF NOT EXISTS datalake_fdw;
 CREATE EXTENSION IF NOT EXISTS datalake_fdw_test;
@@ -51,13 +57,17 @@ SELECT datalake_meta_call('agent', 'load', 'c', 'ns', 'fail_plain') AS internal_
 --
 -- A scan's plan comes as a stream of batches, each of which says which
 -- layout of fragment.proto it is in.  One in a layout this client does not
--- read is refused.
+-- read is refused, and so is a data file that names one of its batch's
+-- delete files twice.
 --
 SELECT datalake_meta_call('agent', 'plan', 'c', 'ns', 'plan_t',
 	options => ARRAY['metadata_location=file:///fake/plan_t/metadata/00000.metadata.json'])
 	AS planned;
 SELECT datalake_meta_call('agent', 'plan', 'c', 'ns', 'plan_contract_2',
 	options => ARRAY['metadata_location=file:///fake/plan_contract_2/metadata/00000.metadata.json'],
+	report => true);
+SELECT datalake_meta_call('agent', 'plan', 'c', 'ns', 'plan_repeated_delete',
+	options => ARRAY['metadata_location=file:///fake/plan_repeated_delete/metadata/00000.metadata.json'],
 	report => true);
 
 --

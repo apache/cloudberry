@@ -395,6 +395,68 @@ class IcebergTablesTest {
         assertEquals(BusinessErrorCode.BUSINESS_ERROR_CONFLICT, noBaseline.businessCode());
     }
 
+    /*
+     * A transaction's change is staged again on whatever is current when it
+     * commits.  Whatever was committed since the snapshot it read is checked,
+     * kind by kind; what did not touch it lets the change through.
+     */
+    @Test
+    void stagedUpdateIsCheckedAgainstEachKindOfConcurrentCommit() {
+        TableAccess table = create();
+        TableMetadata base = read(table.metadataLocation());
+        String a = tableLocation + "/data/a.parquet";
+        IcebergTables.Staged v1 = tables.stageAppend(table, write(base, "insert", null, data(a, 100, 10)));
+        long planned = v1.metadata().currentSnapshot().snapshotId();
+
+        // Nothing committed since: staged on the version read, it goes through.
+        IcebergTables.Staged alone = tables.stageUpdate(at(v1.metadataLocation()), write(base, "alone",
+                planned, positionDeletes(tableLocation + "/data/d0.parquet")));
+        assertEquals("delete", alone.metadata().currentSnapshot().operation());
+
+        // Rows added since: the deletes might have had to see them.
+        IcebergTables.Staged appended = tables.stageAppend(at(v1.metadataLocation()),
+                write(base, "insert-2", null, data(tableLocation + "/data/b.parquet", 100, 10)));
+        AgentException added = assertThrows(AgentException.class, () -> tables.stageUpdate(
+                at(appended.metadataLocation()), write(base, "after-append", planned,
+                        positionDeletes(tableLocation + "/data/d1.parquet"))));
+        assertEquals(BusinessErrorCode.BUSINESS_ERROR_CONFLICT, added.businessCode());
+
+        // A file read was removed since: the positions named in it are gone.
+        IcebergTables.Staged truncated = tables.stageTruncate(at(v1.metadataLocation()), base.uuid(),
+                "truncate", null);
+        AgentException removed = assertThrows(AgentException.class, () -> tables.stageUpdate(
+                at(truncated.metadataLocation()), write(base, "after-truncate", planned,
+                        positionDeletes(tableLocation + "/data/d2.parquet"))));
+        assertEquals(BusinessErrorCode.BUSINESS_ERROR_CONFLICT, removed.businessCode());
+    }
+
+    /*
+     * A transaction that inserted into a table with no rows and then deleted
+     * some of them read a version with no snapshot.  Staged on that version,
+     * it goes through; staged on one where someone else added rows since, it
+     * conflicts, as its deletes might have had to see them.
+     */
+    @Test
+    void stagedUpdateOfAVersionWithNoSnapshot() {
+        TableAccess table = create();
+        TableMetadata base = read(table.metadataLocation());
+        String own = tableLocation + "/data/own.parquet";
+
+        IcebergTables.Staged staged = tables.stageUpdate(table, write(base, "own",
+                null, data(own, 100, 10),
+                positionDeletes(tableLocation + "/data/d.parquet")));
+        Snapshot snapshot = staged.metadata().currentSnapshot();
+        assertEquals("1", snapshot.summary().get("added-data-files"));
+        assertEquals("1", snapshot.summary().get("added-delete-files"));
+
+        IcebergTables.Staged other = tables.stageAppend(table,
+                write(base, "other", null, data(tableLocation + "/data/other.parquet", 100, 10)));
+        AgentException conflict = assertThrows(AgentException.class, () -> tables.stageUpdate(
+                at(other.metadataLocation()), write(base, "own-2", null,
+                        data(own, 100, 10), positionDeletes(tableLocation + "/data/d.parquet"))));
+        assertEquals(BusinessErrorCode.BUSINESS_ERROR_CONFLICT, conflict.businessCode());
+    }
+
     @Test
     void truncateAndSchemaChangesStage() {
         TableAccess table = create();

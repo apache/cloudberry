@@ -357,7 +357,8 @@ public:
 	/*
 	 * One batch with one data file, whatever the version.  A table named
 	 * "plan_contract_2" gets it in a contract version the client does not
-	 * read.
+	 * read, and "plan_repeated_delete" with one delete file named twice for
+	 * the data file.
 	 */
 	grpc::Status GetFragment(grpc::ServerContext *context,
 							 const v1::GetFragmentRequest *request,
@@ -377,6 +378,17 @@ public:
 		fragment->set_file_size(1000);
 		fragment->set_record_count(10);
 		fragment->set_format(v1::FILE_FORMAT_PARQUET);
+		if (name == "plan_repeated_delete")
+		{
+			v1::DeleteFileRef *deletes = batch.add_delete_pool();
+
+			deletes->set_path("file:///fake/" + name + "/data/00000-deletes.parquet");
+			deletes->set_record_count(1);
+			deletes->set_content(v1::FILE_CONTENT_POSITION_DELETES);
+			deletes->set_format(v1::FILE_FORMAT_PARQUET);
+			fragment->add_delete_indexes(0);
+			fragment->add_delete_indexes(0);
+		}
 		fill_header(&batch);
 		writer->Write(batch);
 		return grpc::Status::OK;

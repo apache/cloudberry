@@ -231,8 +231,7 @@ SELECT count(*) FROM dlrw_tx;
 RESET ROLE;
 
 -- What the table cannot do yet is refused before anything is written.
-UPDATE dlrw_tx SET v = 'x';
-DELETE FROM dlrw_tx;
+-- UPDATE and DELETE have a test of their own, builtin_agent_dml.
 COPY dlrw_tx FROM stdin;
 COPY dlrw_tx TO stdout;
 

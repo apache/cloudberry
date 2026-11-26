@@ -83,7 +83,8 @@ extern std::shared_ptr<arrow::DataType> DlArrowTypeForPgType(Oid atttypid,
  * which no data file can hold either.
  */
 extern std::shared_ptr<arrow::Schema> DlArrowSchemaFromTupleDesc(TupleDesc tupdesc,
-																 const int32_t *field_ids);
+																 const int32_t *field_ids,
+																 bool not_null_required = false);
 
 /* The field id a field read from a Parquet file carries, or -1 when none. */
 extern int32_t DlArrowFieldId(const arrow::Field &field);

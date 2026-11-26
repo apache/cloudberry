@@ -62,9 +62,14 @@ SELECT * FROM dlb_t;
 (0 rows)
 
 -- The stub cannot stage an append, so an INSERT is refused on the
--- coordinator before any segment has written a file.
+-- coordinator before any segment has written a file; nor an update, so
+-- UPDATE and DELETE are refused before the table's version is even locked.
 INSERT INTO dlb_t VALUES (1, 'x');
 ERROR:  iceberg: the metadata engine "stub" cannot append to a table
+UPDATE dlb_t SET b = 'y';
+ERROR:  iceberg: the metadata engine "stub" cannot change the rows of a table
+DELETE FROM dlb_t;
+ERROR:  iceberg: the metadata engine "stub" cannot change the rows of a table
 -- The rows are the coordinator's alone; the segments' copies stay empty.
 SELECT count(*) AS rows_on_segments FROM gp_dist_random('iceberg_builtin_head');
  rows_on_segments 

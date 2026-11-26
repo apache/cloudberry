@@ -240,6 +240,18 @@ meta_engine_append(const IcebergMetaEngine *engine, const MetaCtx *ctx,
 }
 
 DlErrCode
+meta_engine_update(const IcebergMetaEngine *engine, const MetaCtx *ctx,
+				   const MetaUpdateRequest *request, MetaStageResult *out)
+{
+	DlErrCode	rc = meta_engine_enter(engine, DL_CAP_UPDATE);
+
+	out->staging_id = NULL;
+	if (rc != DL_OK)
+		return rc;
+	return engine->update(ctx, request, out);
+}
+
+DlErrCode
 meta_engine_get_fragment(const IcebergMetaEngine *engine, const MetaCtx *ctx,
 						 const char *metadata_location, MetaFragmentIter **out)
 {

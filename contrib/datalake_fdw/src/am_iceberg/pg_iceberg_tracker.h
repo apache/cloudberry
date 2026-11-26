@@ -45,8 +45,13 @@ extern void pg_iceberg_tracker_add(Oid relid, const MetaDataFile *files, int nfi
 /*
  * The version of `relid` a statement reads, on the coordinator: the table's
  * current one with what this transaction has written to it so far.
+ *
+ * A statement that changes the table's rows (`changing`) locks the current
+ * version first, until the transaction ends, so that no other writer commits
+ * in between what it reads and what it commits; and the first such statement
+ * notes the snapshot it read, which the commit is checked against.
  */
-extern char *pg_iceberg_tracker_version(Oid relid);
+extern char *pg_iceberg_tracker_version(Oid relid, bool changing);
 
 /*
  * Paths of files written or staged for `relid` in this transaction (String

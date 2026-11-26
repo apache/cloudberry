@@ -123,8 +123,14 @@ extern bool builtin_catalog_head_mvcc(Oid relid, BuiltinHead *out);
  * starts from here and swaps to its own version cannot be refused, so
  * appends -- which do not depend on what they are appended to -- queue
  * behind each other instead of failing.
+ *
+ * With `as_of_snapshot`, the HEAD locked must also be the one the active
+ * snapshot sees: a version committed after the snapshot was taken -- found
+ * here, or committed by the writer this waited for -- is a serialization
+ * failure instead.
  */
-extern void builtin_catalog_lock_head(Oid relid, BuiltinHead *out);
+extern void builtin_catalog_lock_head(Oid relid, bool as_of_snapshot,
+									  BuiltinHead *out);
 
 /*
  * Make `next` the table's HEAD, provided `base` still is.  The row is locked

@@ -89,11 +89,16 @@ typedef struct AgentTableRef
 	int			n_credentials;
 } AgentTableRef;
 
-/* A loaded or created table.  Both strings are malloc()ed, either may be NULL. */
+/*
+ * A loaded or created table.  Both strings are malloc()ed, either may be NULL.
+ * snapshot_id is the version's current snapshot, -1 when it has none (0 is a
+ * snapshot id like any other).
+ */
 typedef struct AgentTable
 {
 	char	   *metadata_location;
 	char	   *table_uuid;
+	int64_t		snapshot_id;
 } AgentTable;
 
 extern DlErrCode AgentRpcLoadTable(AgentCall *call, const AgentTableRef *ref,
@@ -105,12 +110,17 @@ extern DlErrCode AgentRpcDropTable(AgentCall *call, const AgentTableRef *ref,
 extern DlErrCode AgentRpcTableExists(AgentCall *call, const AgentTableRef *ref,
 									 bool *exists);
 
-/* A data file for AgentRpcAppend: the caller's strings, only read. */
+/*
+ * A file a write produced, for AgentRpcAppend and AgentRpcUpdate: the
+ * caller's strings, only read.  content is Iceberg's: 0 for a data file, 1
+ * for a position delete file.
+ */
 typedef struct AgentDataFile
 {
 	const char *path;
 	int64_t		file_size;
 	int64_t		record_count;
+	int			content;
 } AgentDataFile;
 
 /*
@@ -123,27 +133,48 @@ extern DlErrCode AgentRpcAppend(AgentCall *call, const AgentTableRef *ref,
 								const char *expected_table_uuid,
 								char **staging_id);
 
-/* A planned file: path malloc()ed. */
+/*
+ * Stage an UPDATE or DELETE the same way: data files and position delete
+ * files in one snapshot, checked by the agent against whatever was committed
+ * since `starting_snapshot_id`, the snapshot the statement read, or -1 for a
+ * version with none.
+ */
+extern DlErrCode AgentRpcUpdate(AgentCall *call, const AgentTableRef *ref,
+								const AgentDataFile *files, int nfiles,
+								const char *operation_id,
+								const char *expected_table_uuid,
+								int64_t starting_snapshot_id,
+								char **staging_id);
+
+/*
+ * A planned file: path malloc()ed.  deletes are the position delete files
+ * that apply to it, as indexes into the plan's pool; malloc()ed, NULL when
+ * there are none.
+ */
 typedef struct AgentFragment
 {
 	char	   *path;
 	int64_t		file_size;
 	int64_t		record_count;
+	int			ndeletes;
+	int		   *deletes;
 } AgentFragment;
 
-/* A scan's plan: its files. */
+/* A scan's plan: its files, and each delete file once. */
 typedef struct AgentPlan
 {
 	AgentFragment *fragments;
 	int			nfragments;
+	char	  **delete_paths;
+	int			ndelete_paths;
 } AgentPlan;
 
 /*
  * Every file of the version at `metadata_location`, read to the end of the
  * stream.  Each is a whole file: `split_size` is passed as the agent's split
  * size, and a file the agent still splits is refused, because the reader
- * works in row groups and cannot start at a byte offset.  So is a delete
- * file, which the reader cannot apply.  Everything in the plan is
+ * works in row groups and cannot start at a byte offset.  So is an equality
+ * delete file, which the reader cannot apply.  Everything in the plan is
  * malloc()ed; AgentRpcFreePlan() releases it.
  */
 extern DlErrCode AgentRpcGetFragment(AgentCall *call, const AgentTableRef *ref,

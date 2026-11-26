@@ -35,6 +35,7 @@
 #include "utils/memutils.h"
 
 #include "am_iceberg/pg_iceberg_guc.h"
+#include "am_iceberg/pg_iceberg_scan.h"
 #include "am_iceberg/pg_iceberg_writer.h"
 #include "am_iceberg/pg_iceberg_schema.h"
 #include "format/arrow_builder.h"
@@ -67,7 +68,7 @@ open_data_file(IcebergDataWriter *w)
 	if (routine == NULL)
 		dl_error_report(ERROR, DL_ERR_NOT_SUPPORTED, "look up file format");
 
-	w->file = pg_iceberg_dest_next_file(w->dest);
+	w->file = pg_iceberg_dest_next_file(w->dest, "");
 
 	options.field_ids = (int32 *) w->field_ids;
 	options.row_group_bytes = Min((int64) iceberg_target_file_size * 1024 * 1024,
@@ -100,7 +101,7 @@ finish_data_file(IcebergDataWriter *w)
 		dl_error_report(ERROR, rc, "finish data file");
 
 	file = pg_iceberg_make_written_file(w->dest, w->file, meta.file_size,
-										w->file_rows);
+										w->file_rows, META_CONTENT_DATA);
 	oldcontext = MemoryContextSwitchTo(w->dest->context);
 	w->written = lappend(w->written, file);
 	MemoryContextSwitchTo(oldcontext);
@@ -108,7 +109,7 @@ finish_data_file(IcebergDataWriter *w)
 
 /*
  * Write the batch to the file, opening one if there is none, and roll the
- * file once it reaches the target size.
+ * file once it reaches the target size or ctid row limit.
  */
 static void
 write_batch(IcebergDataWriter *w)
@@ -128,7 +129,8 @@ write_batch(IcebergDataWriter *w)
 	rc = w->writer->ops->bytes_written(w->writer, &written);
 	if (rc != DL_OK)
 		dl_error_report(ERROR, rc, "get data file size");
-	if (written >= (int64) iceberg_target_file_size * 1024 * 1024)
+	if (written >= (int64) iceberg_target_file_size * 1024 * 1024 ||
+		w->file_rows > ICEBERG_TID_MAX_POS - iceberg_batch_rows)
 		finish_data_file(w);
 }
 

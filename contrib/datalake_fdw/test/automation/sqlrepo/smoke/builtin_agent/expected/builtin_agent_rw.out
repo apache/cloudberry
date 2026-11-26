@@ -317,10 +317,7 @@ SELECT count(*) FROM dlrw_tx;
 
 RESET ROLE;
 -- What the table cannot do yet is refused before anything is written.
-UPDATE dlrw_tx SET v = 'x';
-ERROR:  iceberg: UPDATE is not supported yet
-DELETE FROM dlrw_tx;
-ERROR:  iceberg: DELETE is not supported yet
+-- UPDATE and DELETE have a test of their own, builtin_agent_dml.
 COPY dlrw_tx FROM stdin;
 ERROR:  iceberg: COPY FROM into iceberg tables is not supported yet
 HINT:  Use INSERT.  To back up lake tables, run pg_dump with --inserts or --column-inserts.

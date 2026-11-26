@@ -57,13 +57,26 @@ typedef struct MetaCtx {           /* table identity, server options, and creden
 } MetaCtx;
 
 typedef struct MetaTableDef { const char *schema_json; } MetaTableDef;
-typedef struct MetaTable    { char *metadata_location; char *table_uuid; } MetaTable;
-/* A data file a write produced, as a commit reports it. */
+/*
+ * A snapshot id where there is none: a version without a snapshot.  0 is not
+ * borrowed for it, as Iceberg's snapshot ids are random and 0 is one of them.
+ */
+#define META_NO_SNAPSHOT	(-1)
+
+/* snapshot_id is the version's current snapshot, META_NO_SNAPSHOT when it has none. */
+typedef struct MetaTable    { char *metadata_location; char *table_uuid; int64_t snapshot_id; } MetaTable;
+
+/* Iceberg's content values, for a file a write produced. */
+#define META_CONTENT_DATA				0
+#define META_CONTENT_POSITION_DELETES	1
+
+/* A file a write produced, as a commit reports it. */
 typedef struct MetaDataFile
 {
 	const char *path;			/* absolute URI */
 	int64_t		file_size;
 	int64_t		record_count;
+	int			content;		/* META_CONTENT_* */
 } MetaDataFile;
 
 /*
@@ -81,6 +94,22 @@ typedef struct MetaAppendRequest
 	int			nfiles;
 } MetaAppendRequest;
 
+/*
+ * Stage an UPDATE or DELETE on the version the context names: data files and
+ * position delete files in one snapshot, which the engine checks against what
+ * was committed since starting_snapshot_id, the snapshot the statement read --
+ * or META_NO_SNAPSHOT when the version it read had none, in which case every
+ * commit present in the base version is treated as concurrent.
+ */
+typedef struct MetaUpdateRequest
+{
+	const char *expected_table_uuid;
+	const char *operation_id;
+	int64_t		starting_snapshot_id;
+	const MetaDataFile *files;
+	int			nfiles;
+} MetaUpdateRequest;
+
 /* What a staging produced: the new metadata file. */
 typedef struct MetaStageResult
 {
@@ -96,18 +125,23 @@ typedef struct MetaFragment
 	char	   *path;			/* absolute URI */
 	int64_t		file_size;
 	int64_t		record_count;
+	/* The position delete files that apply, as indexes into the batch's. */
+	int			ndeletes;
+	int		   *deletes;
 } MetaFragment;
 
+/* A batch names each delete file once, however many of its files it applies to. */
 typedef struct MetaFragmentBatch
 {
 	MetaFragment *fragments;
 	int			nfragments;
+	char	  **delete_paths;	/* absolute URIs */
+	int			ndelete_paths;
 } MetaFragmentBatch;
 
 /* Opaque types for engine families not yet implemented: */
 typedef struct MetaStatistics MetaStatistics;
 typedef struct MetaCommitAppendRequest MetaCommitAppendRequest;
-typedef struct MetaUpdateRequest MetaUpdateRequest;
 typedef struct MetaCommitUpdateRequest MetaCommitUpdateRequest;
 typedef struct MetaCommitResult MetaCommitResult;
 typedef struct MetaFilterExpr MetaFilterExpr;
@@ -185,6 +219,8 @@ extern DlErrCode meta_engine_load_table(const IcebergMetaEngine *, const MetaCtx
 
 extern DlErrCode meta_engine_append(const IcebergMetaEngine *, const MetaCtx *,
 								   const MetaAppendRequest *, MetaStageResult *);
+extern DlErrCode meta_engine_update(const IcebergMetaEngine *, const MetaCtx *,
+								   const MetaUpdateRequest *, MetaStageResult *);
 
 /*
  * The files of the version `metadata_location` names, in batches; a batch of

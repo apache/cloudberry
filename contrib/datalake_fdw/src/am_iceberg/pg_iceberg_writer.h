@@ -18,12 +18,14 @@
  * under the License.
  *
  * pg_iceberg_writer.h
- *	  The writer a statement's rows for a lake table go to on a segment: data
- *	  files (pg_iceberg_data_writer.c), and what it is given to write them.
+ *	  The two writers a statement's changes to a lake table go to on a
+ *	  segment: data files (pg_iceberg_data_writer.c) and position delete
+ *	  files (pg_iceberg_delete_writer.c), and what they share.
  *
- * pg_iceberg_modify.c opens one for each table a statement writes, hands it
- * the rows, and finishes it when the statement is done; it returns the files
- * it wrote.  It knows nothing about transactions or about the coordinator.
+ * pg_iceberg_modify.c opens them for each table a statement writes, hands
+ * them its rows, and finishes them when the statement is done; each returns
+ * the files it wrote.  Neither knows about the other, about transactions or
+ * about the coordinator.
  *
  * IDENTIFICATION
  *	  contrib/datalake_fdw/src/am_iceberg/pg_iceberg_writer.h
@@ -42,7 +44,10 @@
 #include "format/arrow_builder.h"
 #include "format/format.h"
 
-/* Target row-group memory budget per table writer on each segment. */
+/*
+ * Target row-group memory budget per table writer on each segment; a table's
+ * data and delete writers are budgeted separately.
+ */
 #define ICEBERG_MAX_ROW_GROUP_BYTES	(64 * 1024 * 1024)
 
 /* A file a statement wrote. */
@@ -51,13 +56,14 @@ typedef struct IcebergWrittenFile
 	char	   *path;			/* absolute URI */
 	int64		file_size;
 	int64		record_count;
+	int			content;		/* META_CONTENT_* */
 } IcebergWrittenFile;
 
 /*
  * Where one table's files go, for one statement on one segment, and what
- * names them: <dir>/<segment>-<run>-<n>.parquet.  The writer allocates what
- * outlives a row in `context`, the statement's, and uses `row_context` for
- * what does not.
+ * names them: <dir>/<segment>-<run>-<n>[-deletes].parquet, n counting the
+ * files of both writers.  The writers allocate what outlives a row in
+ * `context`, the statement's, and use `row_context` for what does not.
  */
 typedef struct IcebergWriteDest
 {
@@ -70,8 +76,21 @@ typedef struct IcebergWriteDest
 	MemoryContext row_context;
 } IcebergWriteDest;
 
+/*
+ * The file index map: the files of the scan an UPDATE or DELETE reads, as the
+ * plan lists them, which a changed row's ctid names by position.  Every
+ * segment is handed the same list.
+ */
+typedef struct IcebergFileIndex
+{
+	Oid			relid;
+	int			nest_level;
+	char	  **paths;
+	int			npaths;
+} IcebergFileIndex;
+
 /* The next file's path, relative to the volume's base; in dest->context. */
-extern char *pg_iceberg_dest_next_file(IcebergWriteDest *dest);
+extern char *pg_iceberg_dest_next_file(IcebergWriteDest *dest, const char *suffix);
 
 /* Flush a non-empty builder batch into writer (the batch is always consumed). */
 extern void pg_iceberg_flush_batch(DlArrowBuilder builder, FormatWriter *writer);
@@ -80,7 +99,8 @@ extern void pg_iceberg_flush_batch(DlArrowBuilder builder, FormatWriter *writer)
 extern IcebergWrittenFile *pg_iceberg_make_written_file(IcebergWriteDest *dest,
 														const char *relative_path,
 														int64 file_size,
-														int64 record_count);
+														int64 record_count,
+														int content);
 
 /* Data files: rows, rolled at iceberg.target_file_size. */
 typedef struct IcebergDataWriter IcebergDataWriter;
@@ -91,5 +111,16 @@ extern IcebergDataWriter *pg_iceberg_data_writer_open(IcebergWriteDest *dest,
 extern void pg_iceberg_data_writer_write(IcebergDataWriter *writer,
 										 TupleTableSlot *slot);
 extern List *pg_iceberg_data_writer_finish(IcebergDataWriter *writer);
+
+/* Position delete files: the rows deleted. */
+typedef struct IcebergDeleteWriter IcebergDeleteWriter;
+
+extern IcebergDeleteWriter *pg_iceberg_delete_writer_open(IcebergWriteDest *dest,
+														  const IcebergFileIndex *files);
+
+/* False when the row was already deleted by the statement. */
+extern bool pg_iceberg_delete_writer_delete(IcebergDeleteWriter *writer,
+											int file, int64 pos);
+extern List *pg_iceberg_delete_writer_finish(IcebergDeleteWriter *writer);
 
 #endif							/* PG_ICEBERG_WRITER_H */
