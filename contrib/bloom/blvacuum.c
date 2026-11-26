@@ -124,7 +124,10 @@ blbulkdelete(IndexVacuumInfo *info, IndexBulkDeleteResult *stats,
 		{
 			/* Is it empty page now? */
 			if (BloomPageGetMaxOffset(page) == 0)
+			{
 				BloomPageSetDeleted(page);
+				stats->pages_newly_deleted++;
+			}
 			/* Adjust pd_lower */
 			((PageHeader) page)->pd_lower = (Pointer) itupPtr - page;
 			/* Finish WAL-logging */
