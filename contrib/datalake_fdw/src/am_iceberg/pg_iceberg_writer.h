@@ -40,13 +40,16 @@
 #include "nodes/pg_list.h"
 #include "utils/uuid.h"
 
+#include "am_iceberg/pg_iceberg_partition.h"
 #include "common/file_system_wrapper.h"
 #include "format/arrow_builder.h"
 #include "format/format.h"
 
 /*
- * Target row-group memory budget per table writer on each segment; a table's
- * data and delete writers are budgeted separately.
+ * Target row-group memory budget per table writer on each segment.  A
+ * partitioned data writer divides this across iceberg.max_open_files (with a
+ * 1 MiB floor per open file); a table's data and delete writers are budgeted
+ * separately.
  */
 #define ICEBERG_MAX_ROW_GROUP_BYTES	(64 * 1024 * 1024)
 
@@ -57,6 +60,7 @@ typedef struct IcebergWrittenFile
 	int64		file_size;
 	int64		record_count;
 	int			content;		/* META_CONTENT_* */
+	char	   *partition_json; /* NULL when unpartitioned */
 } IcebergWrittenFile;
 
 /*
@@ -78,19 +82,21 @@ typedef struct IcebergWriteDest
 
 /*
  * The file index map: the files of the scan an UPDATE or DELETE reads, as the
- * plan lists them, which a changed row's ctid names by position.  Every
- * segment is handed the same list.
+ * plan lists them, which a changed row's ctid names by position, and the
+ * partition of each.  Every segment is handed the same list.
  */
 typedef struct IcebergFileIndex
 {
 	Oid			relid;
 	int			nest_level;
 	char	  **paths;
+	char	  **partitions;		/* each file's partition_json, NULL if none */
 	int			npaths;
 } IcebergFileIndex;
 
 /* The next file's path, relative to the volume's base; in dest->context. */
-extern char *pg_iceberg_dest_next_file(IcebergWriteDest *dest, const char *suffix);
+extern char *pg_iceberg_dest_next_file(IcebergWriteDest *dest, const char *dir,
+									   const char *suffix);
 
 /* Flush a non-empty builder batch into writer (the batch is always consumed). */
 extern void pg_iceberg_flush_batch(DlArrowBuilder builder, FormatWriter *writer);
@@ -100,19 +106,21 @@ extern IcebergWrittenFile *pg_iceberg_make_written_file(IcebergWriteDest *dest,
 														const char *relative_path,
 														int64 file_size,
 														int64 record_count,
-														int content);
+														int content,
+														const char *partition_json);
 
-/* Data files: rows, rolled at iceberg.target_file_size. */
+/* Data files: rows, a file per partition, rolled at iceberg.target_file_size. */
 typedef struct IcebergDataWriter IcebergDataWriter;
 
 extern IcebergDataWriter *pg_iceberg_data_writer_open(IcebergWriteDest *dest,
 													  TupleDesc tupdesc,
-													  const int32 *field_ids);
+													  const int32 *field_ids,
+													  const IcebergPartitionSpec *spec);
 extern void pg_iceberg_data_writer_write(IcebergDataWriter *writer,
 										 TupleTableSlot *slot);
 extern List *pg_iceberg_data_writer_finish(IcebergDataWriter *writer);
 
-/* Position delete files: the rows deleted. */
+/* Position delete files: the rows deleted, a file per partition. */
 typedef struct IcebergDeleteWriter IcebergDeleteWriter;
 
 extern IcebergDeleteWriter *pg_iceberg_delete_writer_open(IcebergWriteDest *dest,

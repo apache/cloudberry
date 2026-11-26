@@ -38,6 +38,7 @@ OBJS = \
 	src/am_iceberg/pg_iceberg_tracker.o \
 	src/am_iceberg/pg_iceberg_dispatch.o \
 	src/am_iceberg/pg_iceberg_scan.o \
+	src/am_iceberg/pg_iceberg_partition.o \
 	src/iceberg_catalog_fdw/iceberg_catalog_fdw.o \
 	src/iceberg_catalog_fdw/iceberg_catalog_option.o \
 	src/iceberg_volume_fdw/iceberg_volume_fdw.o \
@@ -233,7 +234,7 @@ PG_CPPFLAGS = -I$(srcdir)/src $(ARROW_CPPFLAGS) $(AWS_SDK_CPPFLAGS) $(GRPC_CPPFL
 # what CI runs, against a cluster created with the library already preloaded --
 # pg_regress ignores it.  Note that "make check" exists in-tree only; under PGXS
 # pgxs.mk refuses the target outright.
-REGRESS = iceberg_am_ddl iceberg_am_reject iceberg_am_acl iceberg_am_builtin
+REGRESS = iceberg_am_ddl iceberg_am_reject iceberg_am_acl iceberg_am_builtin iceberg_am_partition
 REGRESS_OPTS = --temp-config=$(srcdir)/datalake_fdw.conf \
 	--inputdir=$(srcdir)/test/automation/sqlrepo/smoke/iceberg_am
 
@@ -391,7 +392,8 @@ installcheck-builtin-concurrent: installcheck-meta
 # Builtin tables end to end, against the agent and an S3 service.  Not part
 # of installcheck: it needs a cluster that registered the agent itself, where
 # everything else above needs one that registered the stub in its place.
-BUILTIN_AGENT_REGRESS = builtin_agent builtin_agent_rw builtin_agent_dml
+BUILTIN_AGENT_REGRESS = builtin_agent builtin_agent_rw builtin_agent_dml \
+	builtin_agent_partition
 BUILTIN_AGENT_INPUTDIR = $(srcdir)/test/automation/sqlrepo/smoke/builtin_agent
 
 installcheck-builtin-agent: submake $(REGRESS_PREP)

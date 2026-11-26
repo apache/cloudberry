@@ -33,11 +33,14 @@ import org.apache.iceberg.FileMetadata;
 import org.apache.iceberg.Metrics;
 import org.apache.iceberg.PartitionField;
 import org.apache.iceberg.PartitionSpec;
+import org.apache.iceberg.SingleValueParser;
 import org.apache.iceberg.StructLike;
 import org.apache.iceberg.Table;
+import org.apache.iceberg.types.Type;
+import org.apache.iceberg.types.Types;
 
+import java.math.BigDecimal;
 import java.nio.ByteBuffer;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -49,8 +52,14 @@ import java.util.Set;
  * Between the contract's FileMeta and Iceberg's content files.
  *
  * A file's partition travels as partition_json: a JSON object from each
- * partition field's name to its value, which is what both sides can read
- * without knowing the other's types.  Empty is an unpartitioned file.
+ * partition field's name to its value in Iceberg's single-value JSON
+ * serialization (SingleValueParser) for the field's result type -- a date as
+ * "2017-11-16", a timestamp as "2017-11-16T22:31:08.000001", binary as hex,
+ * a decimal as "14.20", a bucket or a year as a number.  That is a form both
+ * sides can read without sharing code, and one that every result type has,
+ * which the partition strings of DataFiles.Builder are not: those cannot say
+ * a timestamp or a time at all, and read binary as the bytes of the text.
+ * Empty is an unpartitioned file.
  *
  * Its format and content are the contract's enums, in which no kind is the
  * zero value: a file reported without one is refused rather than taken for a
@@ -94,9 +103,9 @@ final class ContentFiles {
         if (file.getColumnStatsCount() > 0) {
             builder.withMetrics(metrics(file));
         }
-        List<String> values = partitionValues(file, spec);
-        if (values != null) {
-            builder.withPartitionValues(values);
+        StructLike partition = partition(file, spec);
+        if (partition != null) {
+            builder.withPartition(partition);
         }
         try {
             return builder.build();
@@ -123,16 +132,9 @@ final class ContentFiles {
         if (file.getColumnStatsCount() > 0) {
             builder.withMetrics(metrics(file));
         }
-        List<String> values = partitionValues(file, spec);
-        if (values != null) {
-            /*
-             * The delete file builder takes a partition only as a struct.
-             * DataFiles.Builder is the public way from strings to that struct,
-             * so it is borrowed for the conversion.
-             */
-            builder.withPartition(DataFiles.builder(spec).withPath(file.getPath())
-                    .withFileSizeInBytes(0).withRecordCount(0)
-                    .withPartitionValues(values).build().partition());
+        StructLike partition = partition(file, spec);
+        if (partition != null) {
+            builder.withPartition(partition);
         }
         try {
             return builder.build();
@@ -227,47 +229,34 @@ final class ContentFiles {
         }
         ObjectNode node = StructJson.mapper().createObjectNode();
         List<PartitionField> fields = spec.fields();
+        List<Types.NestedField> types = spec.partitionType().fields();
         Class<?>[] javaClasses = spec.javaClasses();
         for (int i = 0; i < fields.size(); i++) {
             Object value = partition.get(i, javaClasses[i]);
             String name = fields.get(i).name();
             if (value == null) {
                 node.putNull(name);
-            } else if (value instanceof Integer v) {
-                node.put(name, v);
-            } else if (value instanceof Long v) {
-                node.put(name, v);
-            } else if (value instanceof Boolean v) {
-                node.put(name, v);
-            } else if (value instanceof Float v) {
-                node.put(name, v);
-            } else if (value instanceof Double v) {
-                node.put(name, v);
             } else {
-                node.put(name, value.toString());
+                node.set(name, SingleValueParser.toJson(types.get(i).type(), value)
+                        .transform(StructJson::readTree));
             }
         }
         return node.toString();
     }
 
     /*
-     * The values in spec order, as the strings DataFiles.Builder parses; null
-     * for an unpartitioned spec.  A partitioned table needs every field.
+     * The file's partition, a value per field in spec order; null for an
+     * unpartitioned spec.  A partitioned table needs every field, and a value
+     * of the field's result type.
      */
-    private static List<String> partitionValues(FileMeta file, PartitionSpec spec) {
+    private static StructLike partition(FileMeta file, PartitionSpec spec) {
         String json = file.getPartitionJson();
         if (spec.isUnpartitioned()) {
             if (json.isBlank()) {
                 return null;
             }
-            JsonNode empty;
-            try {
-                empty = StructJson.mapper().readTree(json);
-            } catch (Exception error) {
-                throw AgentException.invalidArgument("the partition_json of \"" + file.getPath()
-                        + "\" is not JSON");
-            }
-            if (!empty.isObject() || empty.size() != 0) {
+            JsonNode empty = parsePartitionJson(json, file.getPath());
+            if (!empty.isObject() || empty.size() > 0) {
                 throw AgentException.invalidArgument("\"" + file.getPath()
                         + "\" has a partition but the table is not partitioned");
             }
@@ -277,36 +266,74 @@ final class ContentFiles {
             throw AgentException.invalidArgument("\"" + file.getPath()
                     + "\" has no partition_json but the table is partitioned");
         }
-        JsonNode node;
-        try {
-            node = StructJson.mapper().reader()
-                    .with(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
-                    .readTree(json);
-        } catch (Exception error) {
-            throw AgentException.invalidArgument("the partition_json of \"" + file.getPath()
-                    + "\" is not valid JSON: " + error.getMessage());
-        }
+        JsonNode node = parsePartitionJson(json, file.getPath());
         if (!node.isObject()) {
             throw AgentException.invalidArgument("the partition_json of \"" + file.getPath()
                     + "\" is not a JSON object");
         }
-        List<String> values = new ArrayList<>();
-        for (PartitionField field : spec.fields()) {
-            JsonNode value = node.get(field.name());
+        List<PartitionField> fields = spec.fields();
+        List<Types.NestedField> types = spec.partitionType().fields();
+        Object[] values = new Object[fields.size()];
+        for (int i = 0; i < fields.size(); i++) {
+            String name = fields.get(i).name();
+            JsonNode value = node.get(name);
             if (value == null) {
                 throw AgentException.invalidArgument("the partition_json of \"" + file.getPath()
-                        + "\" has no value for partition field \"" + field.name() + "\"");
+                        + "\" has no value for partition field \"" + name + "\"");
             }
-            values.add(value.isNull() ? null : value.asText());
+            try {
+                Type fieldType = types.get(i).type();
+                Object parsed = value.isNull() ? null : SingleValueParser.fromJson(fieldType, value);
+                if (parsed instanceof BigDecimal decimal && fieldType instanceof Types.DecimalType decType
+                        && decimal.precision() > decType.precision()) {
+                    throw AgentException.invalidArgument("the partition_json of \"" + file.getPath()
+                            + "\" has a decimal value for \"" + name + "\" whose precision ("
+                            + decimal.precision() + ") exceeds " + decType);
+                }
+                values[i] = parsed;
+            } catch (AgentException error) {
+                throw error;
+            } catch (RuntimeException error) {
+                throw AgentException.invalidArgument("the partition_json of \"" + file.getPath()
+                        + "\" has a value for \"" + name + "\" that is not a "
+                        + types.get(i).type() + ": " + error.getMessage());
+            }
         }
         for (Iterator<String> names = node.fieldNames(); names.hasNext(); ) {
             String name = names.next();
-            if (spec.fields().stream().noneMatch(f -> f.name().equals(name))) {
+            if (fields.stream().noneMatch(f -> f.name().equals(name))) {
                 throw AgentException.invalidArgument("the partition_json of \"" + file.getPath()
                         + "\" names \"" + name + "\", which is not a partition field");
             }
         }
-        return values;
+        return new Values(values);
+    }
+
+    private static JsonNode parsePartitionJson(String json, String path) {
+        try {
+            return StructJson.readStrictTree(json);
+        } catch (Exception error) {
+            throw AgentException.invalidArgument("the partition_json of \"" + path
+                    + "\" is not valid JSON: " + error.getMessage());
+        }
+    }
+
+    /* A partition as the builders take one: the values, in spec order. */
+    private record Values(Object[] values) implements StructLike {
+        @Override
+        public int size() {
+            return values.length;
+        }
+
+        @Override
+        public <T> T get(int pos, Class<T> javaClass) {
+            return javaClass.cast(values[pos]);
+        }
+
+        @Override
+        public <T> void set(int pos, T value) {
+            throw new UnsupportedOperationException("a reported partition is read only");
+        }
     }
 
     private static String requirePath(FileMeta file) {

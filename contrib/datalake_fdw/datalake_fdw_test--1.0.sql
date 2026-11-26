@@ -115,3 +115,10 @@ CREATE FUNCTION datalake_builtin_swap(tbl regclass, base text, next text)
 RETURNS void AS 'MODULE_PATHNAME' LANGUAGE C VOLATILE STRICT;
 
 REVOKE EXECUTE ON FUNCTION datalake_builtin_swap(regclass, text, text) FROM PUBLIC;
+
+-- One value through one of Iceberg's partition transforms -- "identity",
+-- "day", "bucket[16]", "truncate[4]", ... -- as the single-value JSON a
+-- partition field holds for it.  The value is given as text and read as the
+-- type named, modifier included, so a numeric's scale is the one declared.
+CREATE FUNCTION datalake_iceberg_transform(transform text, value text, type text)
+RETURNS text AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT;

@@ -82,10 +82,11 @@ extern bool builtin_catalog_serves(const IcebergTableInfo *info);
 /*
  * Create the table's first version through the metadata engine, under the
  * table's own directory of the volume, and record it as the HEAD.  Coordinator
- * only.
+ * only.  partition_spec_json is NULL for an unpartitioned table.
  */
 extern void builtin_catalog_create(Oid relid, const IcebergTableInfo *info,
-								   const char *schema_json);
+								   const char *schema_json,
+								   const char *partition_spec_json);
 
 /*
  * Forget the table: remove its HEAD.  Writes the removed HEAD into *removed

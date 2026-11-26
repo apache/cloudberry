@@ -68,10 +68,10 @@ extern TM_Result pg_iceberg_exec_update(Relation rel, ItemPointer otid,
 /*
  * The file index map of `relid` for the statement: the files of the scan an
  * UPDATE or DELETE reads, as the plan lists them, which the ctids of the rows
- * it changes index.  Set on each segment as the statement starts; String
- * nodes.
+ * it changes index, and the partition of each, "" when it has none.  Set on
+ * each segment as the statement starts; String nodes.
  */
-extern void pg_iceberg_modify_set_files(Oid relid, List *files);
+extern void pg_iceberg_modify_set_files(Oid relid, List *files, List *partitions);
 
 /*
  * The table's volume, mounted with the table owner's credentials.  A lake

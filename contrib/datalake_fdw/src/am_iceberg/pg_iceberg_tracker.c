@@ -172,6 +172,8 @@ pg_iceberg_tracker_add(Oid relid, const MetaDataFile *files, int nfiles)
 		tracked_file->file.file_size = files[i].file_size;
 		tracked_file->file.record_count = files[i].record_count;
 		tracked_file->file.content = files[i].content;
+		tracked_file->file.partition_json =
+			files[i].partition_json ? pstrdup(files[i].partition_json) : NULL;
 		tracked_file->level = level;
 		table->files = lappend(table->files, tracked_file);
 	}

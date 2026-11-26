@@ -62,3 +62,5 @@ pg_finfo_datalake_agent_channels
 datalake_agent_channels
 pg_finfo_datalake_builtin_swap
 datalake_builtin_swap
+pg_finfo_datalake_iceberg_transform
+datalake_iceberg_transform

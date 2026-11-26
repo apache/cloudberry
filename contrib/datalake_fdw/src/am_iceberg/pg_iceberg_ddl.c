@@ -33,6 +33,7 @@
 #include "am_iceberg/pg_iceberg_ddl.h"
 #include "am_iceberg/pg_iceberg_schema.h"
 #include "am_iceberg/pg_iceberg_options.h"
+#include "am_iceberg/pg_iceberg_partition.h"
 #include "am_iceberg/pg_iceberg_reject.h"
 #include "am_iceberg/pg_iceberg_tracker.h"
 #include "catalog/pg_class.h"
@@ -86,12 +87,23 @@ table_info_meta_ctx(const IcebergTableInfo *info)
 	return ctx;
 }
 
+/* The table's partition spec as Iceberg's JSON, or NULL when it has none. */
+static char *
+partition_spec_json_of(Relation rel, const IcebergTableInfo *info)
+{
+	IcebergPartitionSpec *spec = pg_iceberg_partition_spec(info->opts->partition_by,
+														   RelationGetDescr(rel));
+
+	return spec == NULL ? NULL : pg_iceberg_partition_spec_json(spec);
+}
+
 static void
 iceberg_post_create(Oid objectId)
 {
 	Relation	rel;
 	Oid			amoid;
 	IcebergTableInfo *info;
+	char	   *partition_spec_json = NULL;
 
 	amoid = pg_iceberg_am_oid();
 	if (!OidIsValid(amoid))
@@ -107,11 +119,19 @@ iceberg_post_create(Oid objectId)
 	info = pg_iceberg_get_table_info_rel(rel);
 	InsertLakeTableEntry(objectId, info);
 
+	/*
+	 * The partitioning is checked against the columns here, the first place
+	 * they are known, on the coordinator, before the engine is told of it.
+	 */
+	if (Gp_role == GP_ROLE_DISPATCH)
+		partition_spec_json = partition_spec_json_of(rel, info);
+
 	if (Gp_role == GP_ROLE_DISPATCH && builtin_catalog_serves(info))
 	{
 		/* The coordinator keeps the pointer; the engine is told where. */
 		builtin_catalog_create(objectId, info,
-							   pg_iceberg_schema_json(RelationGetDescr(rel)));
+							   pg_iceberg_schema_json(RelationGetDescr(rel)),
+							   partition_spec_json);
 		relation_close(rel, AccessShareLock);
 		pg_iceberg_free_table_info(info);
 		return;
@@ -126,6 +146,7 @@ iceberg_post_create(Oid objectId)
 		DlErrCode	rc;
 
 		def.schema_json = pg_iceberg_schema_json(RelationGetDescr(rel));
+		def.partition_spec_json = partition_spec_json;
 
 		rc = meta_engine_create_table(engine, &ctx, &def, &table_metadata);
 		relation_close(rel, AccessShareLock);

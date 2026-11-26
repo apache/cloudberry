@@ -365,11 +365,12 @@ builtin_catalog_version_ctx(const IcebergTableInfo *info, Oid userid,
 
 void
 builtin_catalog_create(Oid relid, const IcebergTableInfo *info,
-					   const char *schema_json)
+					   const char *schema_json, const char *partition_spec_json)
 {
 	IcebergVolumeOptions *volume;
 	MetaCtx		ctx;
-	MetaTableDef def = {.schema_json = schema_json};
+	MetaTableDef def = {.schema_json = schema_json,
+	.partition_spec_json = partition_spec_json};
 	MetaTable  *table = NULL;
 	DlErrCode	rc;
 	Relation	rel;

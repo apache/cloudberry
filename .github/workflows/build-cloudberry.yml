@@ -2025,7 +2025,7 @@ jobs:
           # restart without the stub, with a log of their own.
           if [[ -n "${DATALAKE_TEST_AGENT_ENDPOINT:-}" ]]; then
             builtin_log=build-logs/details/make-ic-datalake-fdw-builtin-agent.log
-            for case_name in builtin_agent builtin_agent_rw builtin_agent_dml; do
+            for case_name in builtin_agent builtin_agent_rw builtin_agent_dml builtin_agent_partition; do
               if grep -Eq "^ok [0-9]+[[:space:]]+- ${case_name}[[:space:]]" "${builtin_log}" 2>/dev/null; then
                 echo "ran and passed: ${case_name}"
               else

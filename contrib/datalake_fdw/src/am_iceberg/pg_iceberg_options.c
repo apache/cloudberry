@@ -58,6 +58,7 @@ typedef struct IcebergRelOptions
 	int			volume_off;
 	int			fileformat_off;
 	bool		purge_on_drop;
+	int			partition_by_off;
 } IcebergRelOptions;
 
 static relopt_kind iceberg_relopt_kind;
@@ -109,6 +110,15 @@ pg_iceberg_register_reloptions(void)
 	add_bool_reloption(iceberg_relopt_kind, "purge_on_drop",
 					   "delete the lake data when the table is dropped",
 					   false, AccessExclusiveLock);
+
+	/*
+	 * Iceberg's partitioning of the table, as a list of columns and
+	 * transforms; see pg_iceberg_partition.c.  Checked against the columns
+	 * when the table is created, where they are known.
+	 */
+	add_string_reloption(iceberg_relopt_kind, "partition_by",
+						 "the Iceberg partitioning of the table", "", NULL,
+						 AccessExclusiveLock);
 }
 
 bytea *
@@ -122,7 +132,9 @@ pg_iceberg_amoptions(Datum reloptions, char relkind, bool validate)
 		{"fileformat", RELOPT_TYPE_STRING,
 		 offsetof(IcebergRelOptions, fileformat_off)},
 		{"purge_on_drop", RELOPT_TYPE_BOOL,
-		 offsetof(IcebergRelOptions, purge_on_drop)}
+		 offsetof(IcebergRelOptions, purge_on_drop)},
+		{"partition_by", RELOPT_TYPE_STRING,
+		 offsetof(IcebergRelOptions, partition_by_off)}
 	};
 
 	Assert(iceberg_relopt_kind != 0);
@@ -304,6 +316,8 @@ pg_iceberg_get_table_info_rel(Relation rel)
 	info->opts->namespace = get_namespace_name(RelationGetNamespace(rel));
 	info->opts->table = pstrdup(RelationGetRelationName(rel));
 	info->opts->purge_on_drop = opts != NULL && opts->purge_on_drop;
+	info->opts->partition_by = opts != NULL
+		? iceberg_relopt_string(opts, opts->partition_by_off) : NULL;
 
 	info->catalog_srvid = catalog_server->serverid;
 	info->volume_srvid = volume_server->serverid;
@@ -353,6 +367,8 @@ pg_iceberg_free_table_info(IcebergTableInfo *info)
 			pfree(info->opts->namespace);
 		if (info->opts->table)
 			pfree(info->opts->table);
+		if (info->opts->partition_by)
+			pfree(info->opts->partition_by);
 		pfree(info->opts);
 	}
 

@@ -56,7 +56,8 @@ typedef struct MetaCtx {           /* table identity, server options, and creden
 	const MetaKv *credential_props; int n_credential_props;  /* empty in stub paths */
 } MetaCtx;
 
-typedef struct MetaTableDef { const char *schema_json; } MetaTableDef;
+/* partition_spec_json is NULL or empty for an unpartitioned table. */
+typedef struct MetaTableDef { const char *schema_json; const char *partition_spec_json; } MetaTableDef;
 /*
  * A snapshot id where there is none: a version without a snapshot.  0 is not
  * borrowed for it, as Iceberg's snapshot ids are random and 0 is one of them.
@@ -77,6 +78,7 @@ typedef struct MetaDataFile
 	int64_t		file_size;
 	int64_t		record_count;
 	int			content;		/* META_CONTENT_* */
+	const char *partition_json; /* NULL for an unpartitioned table */
 } MetaDataFile;
 
 /*
@@ -125,6 +127,7 @@ typedef struct MetaFragment
 	char	   *path;			/* absolute URI */
 	int64_t		file_size;
 	int64_t		record_count;
+	char	   *partition_json; /* NULL for an unpartitioned file */
 	/* The position delete files that apply, as indexes into the batch's. */
 	int			ndeletes;
 	int		   *deletes;

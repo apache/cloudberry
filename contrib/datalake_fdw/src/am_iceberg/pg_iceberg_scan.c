@@ -94,15 +94,16 @@
 
 /*
  * What the coordinator puts in a scan's custom_private: the version's files,
- * and for each the delete files that apply -- file i's are
+ * for each the delete files that apply -- file i's are
  * delete_indexes[delete_offsets[i] .. delete_offsets[i + 1]), positions in
- * delete_paths.  Flat lists of strings and integers, which every plan
- * serialization carries.
+ * delete_paths -- and each file's partition, "" when it has none.  Flat lists
+ * of strings and integers, which every plan serialization carries.
  */
 #define SCAN_PRIVATE_FILES			0
 #define SCAN_PRIVATE_DELETE_OFFSETS	1
 #define SCAN_PRIVATE_DELETE_INDEXES	2
 #define SCAN_PRIVATE_DELETE_PATHS	3
+#define SCAN_PRIVATE_PARTITIONS		4
 
 /* The rows of one of this segment's files that delete files removed. */
 typedef struct FileDeletes
@@ -463,6 +464,7 @@ typedef struct ListedTable
 	List	   *delete_offsets; /* Integer; see SCAN_PRIVATE_DELETE_OFFSETS */
 	List	   *delete_indexes; /* Integer */
 	List	   *delete_paths;	/* String */
+	List	   *partitions;		/* String: each file's partition_json, or "" */
 } ListedTable;
 
 /*
@@ -487,6 +489,7 @@ list_files(ListedTable *table)
 						info->catalog_name),
 				 errdetail("Only tables of a Builtin catalog can be read.")));
 	table->files = NIL;
+	table->partitions = NIL;
 	table->delete_offsets = list_make1_int(0);
 	table->delete_indexes = NIL;
 	table->delete_paths = NIL;
@@ -528,6 +531,9 @@ list_files(ListedTable *table)
 
 				table->files = lappend(table->files,
 									   makeString(pstrdup(fragment->path)));
+				table->partitions = lappend(table->partitions,
+											makeString(pstrdup(fragment->partition_json != NULL
+															   ? fragment->partition_json : "")));
 				for (d = 0; d < fragment->ndeletes; d++)
 					table->delete_indexes = lappend_int(table->delete_indexes,
 														first_path + fragment->deletes[d]);
@@ -622,8 +628,9 @@ fill_scan(CustomScan *cscan, void *arg)
 	 * Every scan of a table in the statement gets the same lists: an UPDATE
 	 * or DELETE looks a ctid's file up in whichever scan it finds.
 	 */
-	cscan->custom_private = list_make4(table->files, table->delete_offsets,
-									   table->delete_indexes, table->delete_paths);
+	cscan->custom_private = list_make5(table->files, table->delete_offsets,
+									   table->delete_indexes, table->delete_paths,
+									   table->partitions);
 }
 
 /*
@@ -706,6 +713,7 @@ typedef struct FindFiles
 	List	   *rtable;
 	Oid			relid;
 	List	   *files;
+	List	   *partitions;
 	bool		found;
 } FindFiles;
 
@@ -718,6 +726,8 @@ find_files(CustomScan *cscan, void *arg)
 		rt_fetch(cscan->scan.scanrelid, find->rtable)->relid == find->relid)
 	{
 		find->files = (List *) list_nth(cscan->custom_private, SCAN_PRIVATE_FILES);
+		find->partitions = (List *) list_nth(cscan->custom_private,
+											 SCAN_PRIVATE_PARTITIONS);
 		find->found = true;
 	}
 }
@@ -799,7 +809,7 @@ iceberg_ExecutorStart(QueryDesc *queryDesc, int eflags)
 			find.rtable = planned->rtable;
 			find.relid = lfirst_oid(lc);
 			walk_statement(planned, find_files, NULL, &find);
-			pg_iceberg_modify_set_files(find.relid, find.files);
+			pg_iceberg_modify_set_files(find.relid, find.files, find.partitions);
 		}
 	}
 

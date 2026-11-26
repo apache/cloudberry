@@ -64,6 +64,9 @@ typedef struct IcebergTableOptions
 	 * false so dropping a reference cannot destroy data another reader expects.
 	 */
 	bool		purge_on_drop;
+
+	/* The partition_by option as written; NULL or empty when unpartitioned. */
+	char	   *partition_by;
 } IcebergTableOptions;
 
 typedef struct IcebergTableInfo

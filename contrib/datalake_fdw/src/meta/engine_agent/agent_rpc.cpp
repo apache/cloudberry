@@ -1360,7 +1360,8 @@ AgentRpcLoadTable(AgentCall *call, const AgentTableRef *ref, AgentTable *out)
 
 extern "C" DlErrCode
 AgentRpcCreateTable(AgentCall *call, const AgentTableRef *ref,
-					const char *schema_json, AgentTable *out)
+					const char *schema_json, const char *partition_spec_json,
+					AgentTable *out)
 {
 	const char *operation = "CreateTable";
 
@@ -1377,11 +1378,14 @@ AgentRpcCreateTable(AgentCall *call, const AgentTableRef *ref,
 			return rc;
 
 		/*
-		 * The schema goes as Iceberg's JSON text, which the agent parses as
-		 * Iceberg does.  An empty schema creates a zero-column schema.
+		 * The schema and the partition spec go as Iceberg's JSON text, which
+		 * the agent parses as Iceberg does.  An empty schema creates a
+		 * zero-column schema; no spec creates an unpartitioned table.
 		 */
 		if (schema_json != nullptr && schema_json[0] != '\0')
 			request.mutable_schema()->set_json(schema_json);
+		if (partition_spec_json != nullptr && partition_spec_json[0] != '\0')
+			request.mutable_partition_spec()->set_json(partition_spec_json);
 
 		/*
 		 * Where a table not yet created goes travels in a field of its own,
@@ -1515,6 +1519,8 @@ fill_files(const char *operation, const AgentDataFile *files, int nfiles,
 		file->set_record_count(files[i].record_count);
 		file->set_content(files[i].content == 0 ? v1::FILE_CONTENT_DATA :
 						  v1::FILE_CONTENT_POSITION_DELETES);
+		if (files[i].partition_json != nullptr)
+			file->set_partition_json(files[i].partition_json);
 	}
 	return DL_OK;
 }
@@ -1741,13 +1747,15 @@ AgentRpcGetFragment(AgentCall *call, const AgentTableRef *ref,
 					}
 
 					AgentFragment out = {nullptr, fragment.file_size(),
-										 fragment.record_count(), 0, nullptr};
+										 fragment.record_count(), nullptr, 0, nullptr};
 
 					/* Pushed first, so that a failure below still frees it. */
 					planned.push_back(out);
 					AgentFragment &kept = planned.back();
 
 					kept.path = malloc_string(fragment.data_file_path());
+					if (!fragment.partition_json().empty())
+						kept.partition_json = malloc_string(fragment.partition_json());
 					if (fragment.delete_indexes_size() > 0)
 					{
 						kept.deletes = static_cast<int *>(
@@ -1810,6 +1818,7 @@ AgentRpcGetFragment(AgentCall *call, const AgentTableRef *ref,
 	for (AgentFragment &fragment : planned)
 	{
 		std::free(fragment.path);
+		std::free(fragment.partition_json);
 		std::free(fragment.deletes);
 	}
 	for (char *path : delete_paths)
@@ -1825,6 +1834,7 @@ AgentRpcFreePlan(AgentPlan *plan)
 	for (int i = 0; i < plan->nfragments; i++)
 	{
 		std::free(plan->fragments[i].path);
+		std::free(plan->fragments[i].partition_json);
 		std::free(plan->fragments[i].deletes);
 	}
 	for (int i = 0; i < plan->ndelete_paths; i++)

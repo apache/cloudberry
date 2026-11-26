@@ -79,6 +79,7 @@
 
 #include "am_iceberg/pg_iceberg_dispatch.h"
 #include "am_iceberg/pg_iceberg_modify.h"
+#include "am_iceberg/pg_iceberg_partition.h"
 #include "am_iceberg/pg_iceberg_scan.h"
 #include "am_iceberg/pg_iceberg_schema.h"
 #include "am_iceberg/pg_iceberg_tracker.h"
@@ -103,6 +104,7 @@ typedef struct IcebergModifyDesc
 	IcebergWriteDest dest;
 	TupleDesc	tupdesc;
 	int32	   *field_ids;
+	IcebergPartitionSpec *spec; /* NULL when unpartitioned */
 
 	IcebergDataWriter *data;	/* opened by the first row added */
 	IcebergDeleteWriter *deletes;	/* opened by the first row removed */
@@ -189,10 +191,11 @@ pg_iceberg_open_volume(const IcebergTableInfo *info, Oid owner, char **base)
 }
 
 char *
-pg_iceberg_dest_next_file(IcebergWriteDest *dest, const char *suffix)
+pg_iceberg_dest_next_file(IcebergWriteDest *dest, const char *dir,
+						  const char *suffix)
 {
 	MemoryContext oldcontext = MemoryContextSwitchTo(dest->context);
-	char	   *path = psprintf("%s/%05d-%s-%05d%s.parquet", dest->dir,
+	char	   *path = psprintf("%s/%05d-%s-%05d%s.parquet", dir,
 								Max(GpIdentity.segindex, 0), dest->run,
 								++dest->nfiles_opened, suffix);
 
@@ -216,7 +219,8 @@ pg_iceberg_flush_batch(DlArrowBuilder builder, FormatWriter *writer)
 
 IcebergWrittenFile *
 pg_iceberg_make_written_file(IcebergWriteDest *dest, const char *relative_path,
-							 int64 file_size, int64 record_count, int content)
+							 int64 file_size, int64 record_count, int content,
+							 const char *partition_json)
 {
 	MemoryContext oldcontext = MemoryContextSwitchTo(dest->context);
 	IcebergWrittenFile *file = palloc(sizeof(IcebergWrittenFile));
@@ -225,6 +229,8 @@ pg_iceberg_make_written_file(IcebergWriteDest *dest, const char *relative_path,
 	file->file_size = file_size;
 	file->record_count = record_count;
 	file->content = content;
+	file->partition_json = (partition_json != NULL && partition_json[0] != '\0')
+		? pstrdup(partition_json) : NULL;
 	MemoryContextSwitchTo(oldcontext);
 	return file;
 }
@@ -270,7 +276,7 @@ ensure_modify_context(void)
 }
 
 void
-pg_iceberg_modify_set_files(Oid relid, List *files)
+pg_iceberg_modify_set_files(Oid relid, List *files, List *partitions)
 {
 	int			level = GetCurrentTransactionNestLevel();
 	IcebergFileIndex *index = NULL;
@@ -299,9 +305,14 @@ pg_iceberg_modify_set_files(Oid relid, List *files)
 	}
 	index->npaths = list_length(files);
 	index->paths = palloc(Max(index->npaths, 1) * sizeof(char *));
+	index->partitions = palloc0(Max(index->npaths, 1) * sizeof(char *));
 	foreach(lc, files)
 	{
+		const char *partition = strVal(list_nth(partitions, i));
+
 		index->paths[i] = pstrdup(strVal(lfirst(lc)));
+		if (partition[0] != '\0')
+			index->partitions[i] = pstrdup(partition);
 		i++;
 	}
 	MemoryContextSwitchTo(oldcontext);
@@ -349,6 +360,7 @@ modify_desc_for(Relation rel)
 	desc->nest_level = level;
 	desc->tupdesc = CreateTupleDescCopy(RelationGetDescr(rel));
 	desc->field_ids = pg_iceberg_field_ids(desc->tupdesc);
+	desc->spec = pg_iceberg_partition_spec(info->opts->partition_by, desc->tupdesc);
 	desc->dest.dir = psprintf("%s/data", builtin_catalog_table_dir(desc->relid, info));
 	desc->dest.context = modify_context;
 	desc->dest.row_context = row_context;
@@ -372,7 +384,7 @@ pg_iceberg_exec_insert(Relation rel, TupleTableSlot *slot)
 	desc = modify_desc_for(rel);
 	if (desc->data == NULL)
 		desc->data = pg_iceberg_data_writer_open(&desc->dest, desc->tupdesc,
-												 desc->field_ids);
+												 desc->field_ids, desc->spec);
 	pg_iceberg_data_writer_write(desc->data, slot);
 }
 
@@ -444,7 +456,8 @@ pg_iceberg_exec_update(Relation rel, ItemPointer otid, TupleTableSlot *slot,
 
 /*
  * Finish the writers of every table the statement wrote, and say which files
- * they wrote: relid, then each file's path, size, row count and content.
+ * they wrote: relid, then each file's path, size, row count, content and
+ * partition.
  */
 static bool
 finish_modify_descs(List *descs, StringInfo payload)
@@ -488,6 +501,7 @@ finish_modify_descs(List *descs, StringInfo payload)
 			pq_sendint64(payload, file->file_size);
 			pq_sendint64(payload, file->record_count);
 			pq_sendint32(payload, file->content);
+			pq_sendstring(payload, file->partition_json ? file->partition_json : "");
 		}
 	}
 	return ntables > 0;
@@ -566,10 +580,14 @@ collect_files(const char *data, int len)
 		{
 			IcebergWrittenFile *file = palloc(sizeof(IcebergWrittenFile));
 
+			const char *partition;
+
 			file->path = pstrdup(pq_getmsgstring(&msg));
 			file->file_size = pq_getmsgint64(&msg);
 			file->record_count = pq_getmsgint64(&msg);
 			file->content = pq_getmsgint(&msg, 4);
+			partition = pq_getmsgstring(&msg);
+			file->partition_json = partition[0] == '\0' ? NULL : pstrdup(partition);
 			pending->files = lappend(pending->files, file);
 		}
 	}
@@ -661,6 +679,7 @@ track_pending(PlannedStmt *planned)
 			files[n].file_size = file->file_size;
 			files[n].record_count = file->record_count;
 			files[n].content = file->content;
+			files[n].partition_json = file->partition_json;
 			n++;
 		}
 		pg_iceberg_tracker_add(pending->relid, files, n);

@@ -25,7 +25,8 @@
  * and a position in it.  The rows are kept until the statement is done, a row
  * deleted twice -- a join that matched it twice -- kept once, and then written
  * sorted by data file and position, as Iceberg asks and a reader may rely on
- * to merge rather than look up.
+ * to merge rather than look up: a file per partition, because a delete file
+ * applies to the data files of its own partition.
  *
  * They are kept as bitmaps: the positions of a data file in chunks of
  * DELETE_CHUNK_ROWS, a bit each, a chunk an entry of a hash table keyed by the
@@ -122,9 +123,17 @@ pg_iceberg_delete_writer_delete(IcebergDeleteWriter *w, int file, int64 pos)
 	return true;
 }
 
+static int
+compare_strings(const char *a, const char *b)
+{
+	if (a == NULL || b == NULL)
+		return (a == NULL) - (b == NULL);
+	return strcmp(a, b);
+}
+
 /*
- * By data file path, then chunk: the order of the positions the chunks hold,
- * as each chunk holds its positions in order.
+ * By partition, then data file path, then chunk: the order of the positions
+ * the chunks hold, as each chunk holds its positions in order.
  */
 static int
 compare_deleted(const void *a, const void *b, void *arg)
@@ -136,7 +145,10 @@ compare_deleted(const void *a, const void *b, void *arg)
 
 	if (x->key.file != y->key.file)
 	{
-		c = strcmp(files->paths[x->key.file], files->paths[y->key.file]);
+		c = compare_strings(files->partitions[x->key.file],
+							files->partitions[y->key.file]);
+		if (c == 0)
+			c = strcmp(files->paths[x->key.file], files->paths[y->key.file]);
 		if (c != 0)
 			return c;
 	}
@@ -144,11 +156,12 @@ compare_deleted(const void *a, const void *b, void *arg)
 }
 
 /*
- * The position delete file: the positions chunks[0..n) hold, the chunks
- * already in Iceberg's order.
+ * One position delete file: the positions chunks[0..n) hold, which all name
+ * data files of one partition, the chunks already in Iceberg's order.
  */
 static void
-write_delete_file(IcebergDeleteWriter *w, DeletedChunk *const *chunks, long n)
+write_delete_file(IcebergDeleteWriter *w, DeletedChunk *const *chunks, long n,
+				  const char *partition)
 {
 	const FormatRoutine *routine = GetFormatRoutine("parquet");
 	static const int32 field_ids[2] = {ICEBERG_DELETE_FILE_PATH_ID,
@@ -181,7 +194,7 @@ write_delete_file(IcebergDeleteWriter *w, DeletedChunk *const *chunks, long n)
 	TupleDescAttr(tupdesc, 0)->attnotnull = true;
 	TupleDescAttr(tupdesc, 1)->attnotnull = true;
 	MemoryContextSwitchTo(oldcontext);
-	relative = pg_iceberg_dest_next_file(dest, "-deletes");
+	relative = pg_iceberg_dest_next_file(dest, dest->dir, "-deletes");
 
 	rc = dl_arrow_builder_open(tupdesc, &builder);
 	if (rc != DL_OK)
@@ -239,7 +252,8 @@ write_delete_file(IcebergDeleteWriter *w, DeletedChunk *const *chunks, long n)
 	dl_arrow_builder_close(&builder);
 
 	file = pg_iceberg_make_written_file(dest, relative, meta.file_size, nrows,
-										META_CONTENT_POSITION_DELETES);
+										META_CONTENT_POSITION_DELETES,
+										partition);
 	oldcontext = MemoryContextSwitchTo(dest->context);
 	w->written = lappend(w->written, file);
 	MemoryContextSwitchTo(oldcontext);
@@ -253,6 +267,8 @@ pg_iceberg_delete_writer_finish(IcebergDeleteWriter *w)
 	HASH_SEQ_STATUS status;
 	long		nchunks = hash_get_num_entries(w->deleted);
 	long		n = 0;
+	long		first = 0;
+	long		i;
 
 	if (nchunks == 0)
 		return NIL;
@@ -265,7 +281,18 @@ pg_iceberg_delete_writer_finish(IcebergDeleteWriter *w)
 		chunks[n++] = chunk;
 	qsort_arg(chunks, n, sizeof(DeletedChunk *), compare_deleted,
 			  (void *) w->files);
-	write_delete_file(w, chunks, n);
+
+	for (i = 1; i <= n; i++)
+	{
+		if (i == n ||
+			compare_strings(w->files->partitions[chunks[i]->key.file],
+							w->files->partitions[chunks[first]->key.file]) != 0)
+		{
+			write_delete_file(w, chunks + first, i - first,
+							  w->files->partitions[chunks[first]->key.file]);
+			first = i;
+		}
+	}
 	pfree(chunks);
 	return w->written;
 }

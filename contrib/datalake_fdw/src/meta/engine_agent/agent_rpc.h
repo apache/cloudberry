@@ -104,7 +104,9 @@ typedef struct AgentTable
 extern DlErrCode AgentRpcLoadTable(AgentCall *call, const AgentTableRef *ref,
 								   AgentTable *out);
 extern DlErrCode AgentRpcCreateTable(AgentCall *call, const AgentTableRef *ref,
-									 const char *schema_json, AgentTable *out);
+									 const char *schema_json,
+									 const char *partition_spec_json,
+									 AgentTable *out);
 extern DlErrCode AgentRpcDropTable(AgentCall *call, const AgentTableRef *ref,
 								   bool purge, const char *expected_table_uuid);
 extern DlErrCode AgentRpcTableExists(AgentCall *call, const AgentTableRef *ref,
@@ -113,7 +115,8 @@ extern DlErrCode AgentRpcTableExists(AgentCall *call, const AgentTableRef *ref,
 /*
  * A file a write produced, for AgentRpcAppend and AgentRpcUpdate: the
  * caller's strings, only read.  content is Iceberg's: 0 for a data file, 1
- * for a position delete file.
+ * for a position delete file.  partition_json is the file's partition, NULL
+ * or empty for an unpartitioned table.
  */
 typedef struct AgentDataFile
 {
@@ -121,6 +124,7 @@ typedef struct AgentDataFile
 	int64_t		file_size;
 	int64_t		record_count;
 	int			content;
+	const char *partition_json;
 } AgentDataFile;
 
 /*
@@ -156,6 +160,7 @@ typedef struct AgentFragment
 	char	   *path;
 	int64_t		file_size;
 	int64_t		record_count;
+	char	   *partition_json;
 	int			ndeletes;
 	int		   *deletes;
 } AgentFragment;

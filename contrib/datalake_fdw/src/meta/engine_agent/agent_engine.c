@@ -386,6 +386,7 @@ agent_create_table(const MetaCtx *ctx, const MetaTableDef *def, MetaTable **out)
 
 	agent_call_enter(&start);
 	rc = AgentRpcCreateTable(&call, &ref, def != NULL ? def->schema_json : NULL,
+							 def != NULL ? def->partition_spec_json : NULL,
 							 &table);
 	agent_call_leave(&call, &start);
 
@@ -457,6 +458,7 @@ agent_data_files(const MetaDataFile *files, int nfiles)
 		out[i].file_size = files[i].file_size;
 		out[i].record_count = files[i].record_count;
 		out[i].content = files[i].content;
+		out[i].partition_json = files[i].partition_json;
 	}
 	return out;
 }
@@ -610,6 +612,8 @@ agent_get_fragment(const MetaCtx *ctx, const char *metadata_location,
 				to->path = pstrdup(from->path);
 				to->file_size = from->file_size;
 				to->record_count = from->record_count;
+				if (from->partition_json != NULL)
+					to->partition_json = pstrdup(from->partition_json);
 				to->ndeletes = from->ndeletes;
 				if (from->ndeletes > 0)
 				{

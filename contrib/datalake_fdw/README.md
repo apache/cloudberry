@@ -207,6 +207,16 @@ iceberg_catalog_fdw OPTIONS (type 'builtin')`) can be written with `INSERT`,
   owner's user mapping for the volume, not the querying user's: whoever is
   granted the table can use it without being given the volume, and the
   volume's keys are never lent to anyone else.
+* **Partitioning.**  `WITH (partition_by = '...')` partitions a table the
+  way Iceberg does, hidden behind the columns: a list of columns and
+  transforms of columns, `region, day(ts), bucket(16, id), truncate(4, name)`,
+  with `year`, `month`, `day` and `hour` of dates and timestamps,
+  `bucket(N, col)` and `truncate(N, col)`.  The table stays one table; each
+  row's partition picks the data file it goes in, under a directory of the
+  partition's own, and any Iceberg reader can prune by it.  The spec is
+  checked against the columns when the table is created and cannot be changed
+  afterwards.  The transforms are Iceberg's to the bit -- a bucket is the
+  spec's Murmur3 of the value, a day is a day in UTC.
 * **Numbers.**  `numeric(p,s)` is stored as an Iceberg `decimal(p,s)`, so it
   needs a declared precision of at most 38 and a scale from 0 to the
   precision; a `numeric` without one is refused when the table is created --
@@ -220,6 +230,7 @@ iceberg_catalog_fdw OPTIONS (type 'builtin')`) can be written with `INSERT`,
 |---|---|
 | `iceberg.target_file_size` | The size at which a segment starts a new data file, 128 MB by default.  A file closes at a row group boundary, so it may run over by up to one row group. |
 | `iceberg.batch_rows` | Rows per batch between the executor and a data file, 16384 by default. |
+| `iceberg.max_open_files` | The most data files a segment keeps open while writing one partitioned table, 16 by default.  Rows gather by partition and a full batch is written at a time, so rows arriving in any order still reach few files per partition; past the limit, the file written to least recently is finished.  The memory one file may hold is divided among the open ones. |
 
 Not done yet, and refused before anything is written: `MERGE`,
 `DELETE ... RETURNING`, `SELECT ... FOR UPDATE` or `FOR SHARE`, `UPDATE` or
@@ -361,11 +372,29 @@ package as the extension.
   file cleanup that does not exist yet.
 * The deletes of an `UPDATE` or `DELETE` conflict with any rows committed
   since the snapshot they were made against, wherever those rows are: the
-  check is not narrowed to the rows the statement read.
+  check is not narrowed to the partitions or the rows the statement read.
   Behind the pointer's lock nothing is committed in between, so this matters
   only for a writer the lock does not reach.
-* A scan reads every file of the version: the files' statistics are not used
-  to skip any yet, and every row is checked against the query's conditions.
+* A scan reads every file of the version: neither the files' statistics nor
+  their partitions are used to skip any yet, and every row is checked against
+  the query's conditions.
+* A partition spec cannot be changed once the table is created (no partition
+  evolution).  Writing a table with many more partitions than
+  `iceberg.max_open_files`, from rows in no particular order, ends files early
+  to stay within memory, so it leaves more, smaller files; inserting the rows
+  ordered by partition avoids that.
+* A `truncate` of an integer column takes a width of at most 2^30
+  (1073741824), and a value whose truncation would be less than the least
+  `int` or `bigint` is refused when it is written.  Past either, Java's
+  Iceberg computes the partition with an integer that wraps around and an
+  engine that does not would find the row in another partition.
+* Each partition a statement writes keeps a batch of its own until the
+  statement ends.  A partition key that is nearly unique per row -- an
+  identity partition on an id, say -- keeps one for nearly every row, and
+  once the rows gathered reach `iceberg.batch_rows` times
+  `iceberg.max_open_files`, each new row looks through every partition seen
+  so far and ends a file of a row or two, so such a write slows down as it
+  goes and leaves about a file per row.
 * A position delete file records no range of the data files it names, so a
   reader applies each one to every data file older than it, and a segment
   reads each one that applies to its files.  The rows skipped are right
@@ -396,8 +425,8 @@ package as the extension.
   the table back, and the client sends at most 64 MiB in a request.  A file
   takes its path and about 20 bytes more, so with paths of about 100
   characters that is some 550,000 files to one table in one transaction,
-  fewer with longer paths.  Past it the request fails, and with it the
-  transaction.
+  fewer with longer paths or partition values.  Past it the request fails,
+  and with it the transaction.
 * Before a scan starts, the coordinator reads the whole list of the
   version's files from the agent and puts it in the plan, which goes to the
   segments: a version of very many files costs coordinator memory and plan

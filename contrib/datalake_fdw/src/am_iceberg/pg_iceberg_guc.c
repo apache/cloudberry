@@ -37,6 +37,7 @@ char	   *iceberg_default_catalog;
 char	   *iceberg_default_volume;
 int			iceberg_batch_rows;
 int			iceberg_target_file_size;
+int			iceberg_max_open_files;
 
 void
 pg_iceberg_define_gucs(void)
@@ -107,6 +108,27 @@ pg_iceberg_define_gucs(void)
 							INT_MAX / 2,
 							PGC_USERSET,
 							GUC_UNIT_MB | GUC_GPDB_NEED_SYNC,
+							NULL,
+							NULL,
+							NULL);
+
+	/*
+	 * A partitioned table is written a file per partition, and each file
+	 * open holds a row group in memory.  This bounds how many a segment keeps
+	 * open for one table: past it, the one written to least recently is
+	 * finished, and its partition's next row starts a new file.  The row-group
+	 * target per file is divided by this count down to a 1 MB floor, and the
+	 * buffered rows across partitions are bounded by batch_rows * max_open_files.
+	 */
+	DefineCustomIntVariable("iceberg.max_open_files",
+							"Most data files a segment keeps open writing one partitioned table.",
+							NULL,
+							&iceberg_max_open_files,
+							16,
+							1,
+							1024,
+							PGC_USERSET,
+							GUC_GPDB_NEED_SYNC,
 							NULL,
 							NULL,
 							NULL);
