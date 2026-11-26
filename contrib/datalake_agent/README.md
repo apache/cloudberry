@@ -141,6 +141,24 @@ an invalid one is logged as `refusing to start: ...` and the agent exits 1.
 | `dlagent.metrics.host` | `127.0.0.1` | The metrics listener's address.  Must be a loopback address. |
 | `dlagent.metrics.port` | `9090` | The metrics listener's port. |
 
+## Storage credentials
+
+The keys a table's files are read and written with are not settings of the
+agent: each request carries its volume's in `StorageConfig.credentials`, from
+the user mapping it came from, and the agent keeps one S3 client per distinct
+set of keys, so a request never uses keys another request sent.  A request
+that carries no keys is served on the AWS SDK's default credentials chain,
+that is with whatever the agent's host grants -- environment variables, a
+shared credentials file, a web identity token, an instance profile.  That is
+what `datalake_fdw`'s own S3 client does for a volume with no user mapping
+(see "Where credentials come from" in `contrib/datalake_fdw/README.md`), and
+it is how an instance profile is meant to be used; there is no setting that
+turns it off, so the host's own grants are reachable by whoever can call the
+agent.  Where nothing yields a key, the call is answered `PERMISSION_DENIED`.
+On a host that is not on EC2, set `AWS_EC2_METADATA_DISABLED=true` in the
+agent's environment, as for the database, so that the chain does not wait
+for the instance metadata service to time out.
+
 ## Transport and security
 
 By default the agent listens on a Unix socket.  The socket's file mode is its

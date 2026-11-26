@@ -1631,16 +1631,20 @@ jobs:
           set -eo pipefail
 
           case "$(uname -m)" in
-            x86_64)  weed_arch=linux_amd64 ;;
-            aarch64) weed_arch=linux_arm64 ;;
+            x86_64)  weed_arch=linux_amd64
+                     weed_sha256=31fb804858885f9e7f18b6d3b1da09e824baac3e6a55b5a62c3c4c77e6ed6d7d ;;
+            aarch64) weed_arch=linux_arm64
+                     weed_sha256=ba5c9def9ff98f78becdf309a50a9f906922f6383a7c4c772d01ede3cc012e16 ;;
             *)       echo "::error::no SeaweedFS build for $(uname -m)"; exit 1 ;;
           esac
 
           # Pinned, and to the version the maintainers ran the same suite
           # against by hand: a service the tests assert against must not change
-          # underneath them.
+          # underneath them.  The release's sha256 for each build is checked
+          # before anything of the download is unpacked.
           curl -fsSL -o /tmp/seaweedfs.tar.gz \
             "https://github.com/seaweedfs/seaweedfs/releases/download/4.47/${weed_arch}.tar.gz"
+          echo "${weed_sha256}  /tmp/seaweedfs.tar.gz" | sha256sum -c -
           tar -C /usr/local/bin -xzf /tmp/seaweedfs.tar.gz weed
           rm -f /tmp/seaweedfs.tar.gz
 
@@ -2044,6 +2048,9 @@ jobs:
             agent_cases+=" meta_conformance_agent agent_plumbing"
             if [[ -n "${DATALAKE_TEST_AGENT_ENDPOINT:-}" ]]; then
               agent_cases+=" meta_conformance_agent_unimplemented agent_real_plumbing"
+              if [[ -n "${DATALAKE_TEST_S3_ENDPOINT:-}" ]]; then
+                agent_cases+=" agent_location"
+              fi
             fi
           else
             agent_cases+=" agent_without_grpc"

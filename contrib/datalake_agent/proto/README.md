@@ -173,8 +173,52 @@ From the wire back to the vtable:
 | `CatalogManagementService.*` | none: administration, not something a table operation calls; the agent serves it only when configured to |
 | `grpc.health.v1.Health.*` | none: the connection check before any of the above |
 
+## Tables by metadata location
+
+Until a catalog provider serves a request, the agent reaches a table only by
+the exact version a caller names: the Builtin catalog keeps the pointer to a
+table's current metadata file on the coordinator, and sends that file with
+each request.  The version travels the way datalake_fdw sends every option,
+as a request header under the fdw's name, beside the volume's endpoint; the
+volume's keys go in the request's `StorageConfig.credentials`:
+
+| Header | Meaning |
+|---|---|
+| `metadata_location` | the metadata file the request is about; `GetFragmentRequest.metadata_location` says the same where it is set |
+
+`CreateTable` says where a table not yet created goes in
+`CreateTableRequest.location` (a `table_location` header is still read, and
+must agree with it).
+
+- A request with neither names its table by name alone, which only a catalog
+  can resolve; it is answered `UNIMPLEMENTED`, naming the RPC.
+- `CreateTable` writes the table's first metadata file, exclusively: one that
+  is already there is `ALREADY_EXISTS`, unless it was written by an earlier
+  attempt with the same `operation_id`.
+- `TableExists` says whether the file is there.  `DropTable` checks the UUID;
+  with `purge` it deletes what that version reaches, and the metadata files
+  no version reaches that are left in the table's `metadata/` (a change
+  staged and never made current, versions that dropped out of the log), and
+  without it nothing: forgetting the table is the pointer holder's.
+- A version's files are on the storage its metadata file is on: S3 for an
+  S3 one, local for a local one.  One that names a file elsewhere is refused
+  with `INVALID_ARGUMENT` before that file is reached, and so is an S3
+  location with a `?` or a `#` in it, which S3 would read as another key.
+- `Append` and `Update` stage.  `staging_id` is the new metadata file, written
+  next to the base and not made current; the caller makes it current by
+  swapping its pointer from the base to it.  The file's name is derived from
+  the table UUID, the base and `operation_id`, so a retry returns the same
+  file, and a retry against a base that already holds the change returns the
+  base.  `CommitAppend`, `CommitUpdate` and `CommitFileGroups` need a catalog
+  and are answered `UNIMPLEMENTED`.
+
 ## Known limits
 
+- `GetFragment` refuses with `INVALID_ARGUMENT` a `filter` nested more than 64
+  levels deep, a single predicate being one, or made of more than 10,000
+  `FilterExpr` nodes, the literals of an `IN` not counted. A fragment's
+  residual sits one message level deeper in a `FragmentBatch` than the filter
+  does in its request, and has to stay within protobuf's limit of 100 levels.
 - `AppendResponse` and `UpdateResponse` carry `outcome` and
   `committed_metadata_location`, which only a commit can truthfully report.
   `Append` and `Update` stage and do not commit: the table changes at
