@@ -1232,6 +1232,7 @@ CREATE VIEW pg_stat_vacuum AS
             pg_stat_get_db_vacuum_failsafe_count(D.oid) AS vacuum_failsafe_count,
             pg_stat_get_db_vacuum_interrupt_count(D.oid) AS vacuum_interrupt_count,
             pg_stat_get_db_stat_reset_time(D.oid) AS stats_reset,
+            pg_stat_get_vacuum_stat_reset_time(D.oid) AS work_stats_reset,
             V.tuples_deleted,
             V.dead_pages,
             V.freeze_age_vacuum_count,

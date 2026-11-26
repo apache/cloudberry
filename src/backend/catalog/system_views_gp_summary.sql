@@ -105,6 +105,7 @@ SELECT
     sum(sdb.vacuum_failsafe_count)::bigint as vacuum_failsafe_count,
     sum(sdb.vacuum_interrupt_count)::bigint as vacuum_interrupt_count,
     max(sdb.stats_reset) as stats_reset,
+    max(sdb.work_stats_reset) AS work_stats_reset,
     sum(sdb.tuples_deleted)::bigint AS tuples_deleted,
     sum(sdb.dead_pages)::bigint AS dead_pages,
     sum(sdb.freeze_age_vacuum_count)::bigint AS freeze_age_vacuum_count,
