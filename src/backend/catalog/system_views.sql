@@ -1232,6 +1232,7 @@ CREATE VIEW pg_stat_vacuum AS
             pg_stat_get_db_vacuum_failsafe_count(D.oid) AS vacuum_failsafe_count,
             pg_stat_get_db_vacuum_interrupt_count(D.oid) AS vacuum_interrupt_count,
             pg_stat_get_db_stat_reset_time(D.oid) AS stats_reset,
+            pg_stat_get_vacuum_stat_reset_time(D.oid) AS work_stats_reset,
             V.tuples_deleted,
             V.dead_pages,
             V.freeze_age_vacuum_count,
@@ -1954,6 +1955,15 @@ $$
     UNION ALL
     SELECT pg_stat_reset_shared(target) FROM gp_dist_random('gp_id');
 $$ LANGUAGE SQL;
+
+-- Reset native VACUUM work on the coordinator and every primary segment.
+CREATE FUNCTION gp_stat_reset_vacuum_stats(relid oid DEFAULT NULL) RETURNS void AS
+$$
+    SELECT pg_stat_reset_vacuum_stats(relid) FROM gp_dist_random('gp_id');
+    SELECT pg_stat_reset_vacuum_stats(relid);
+$$ LANGUAGE SQL VOLATILE PARALLEL UNSAFE;
+
+REVOKE EXECUTE ON FUNCTION gp_stat_reset_vacuum_stats(oid) FROM public;
 
 CREATE FUNCTION gp_stat_reset_single_table_counters(tableoid oid) RETURNS VOID AS
 $$
