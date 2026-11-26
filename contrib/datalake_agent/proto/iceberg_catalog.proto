@@ -291,7 +291,11 @@ message GetFragmentRequest {
   TableIdentifier table = 2;
   google.protobuf.Struct scan_options = 3;
   uint32 batch_size_hint = 4;
-  FilterExpr filter = 5;  // typed predicate; omitted means no server-side filtering
+  // A typed predicate; omitted means no server-side filtering.  Refused with
+  // INVALID_ARGUMENT when nested more than 64 levels deep (a single predicate
+  // is one level) or made of more than 10,000 FilterExpr nodes (the literals
+  // of an IN are not nodes).
+  FilterExpr filter = 5;
   // Required: the exact table version to plan, as LoadTable returned it.
   // Planning against whatever is current would scan a snapshot, and perhaps a
   // schema, other than the one the statement was planned for.  The scan reads

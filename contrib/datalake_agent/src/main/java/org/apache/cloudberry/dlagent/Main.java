@@ -28,6 +28,7 @@ import org.apache.cloudberry.dlagent.grpc.AgentServer;
 import org.apache.cloudberry.dlagent.grpc.VersionInfo;
 import org.apache.cloudberry.dlagent.grpc.service.CatalogManagementGrpcService;
 import org.apache.cloudberry.dlagent.grpc.service.IcebergCatalogGrpcService;
+import org.apache.cloudberry.dlagent.iceberg.FileIOCache;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.jul.Log4jBridgeHandler;
 import org.slf4j.Logger;
@@ -165,7 +166,8 @@ public final class Main {
         return new AgentServer(config, versionInfo,
                 injector.getInstance(IcebergCatalogGrpcService.class),
                 config.catalogManagementEnabled()
-                        ? injector.getInstance(CatalogManagementGrpcService.class) : null);
+                        ? injector.getInstance(CatalogManagementGrpcService.class) : null,
+                injector.getInstance(FileIOCache.class));
     }
 
     /**

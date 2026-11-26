@@ -261,6 +261,11 @@ META_AGENT_REGRESS += meta_conformance_agent_unimplemented
 ifneq ($(DATALAKE_TEST_AGENT_PID),)
 META_AGENT_REGRESS += agent_real_plumbing
 endif
+# The lifecycle by metadata location, which a real agent serves and the
+# test agent does not; it needs an S3 service for the tables it creates.
+ifneq ($(DATALAKE_TEST_S3_ENDPOINT),)
+META_AGENT_REGRESS += agent_location
+endif
 endif
 else
 META_AGENT_REGRESS = agent_without_grpc
