@@ -30,7 +30,11 @@
 #define STUB_ENGINE_H
 
 #include "common/dl_err.h"
+#include "meta/iceberg_meta_engine.h"
 
 extern DlErrCode RegisterStubMetaEngine(void);
+
+/* The vtable itself, for tests that call it without registering it. */
+extern const IcebergMetaEngine *StubMetaEngine(void);
 
 #endif						/* STUB_ENGINE_H */
