@@ -60,6 +60,6 @@
  */
 
 /*							3yyymmddN */
-#define CATALOG_VERSION_NO	302612054
+#define CATALOG_VERSION_NO	302612055
 
 #endif
