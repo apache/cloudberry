@@ -266,7 +266,7 @@ typedef struct PgStat_TableXactStatus
  * ------------------------------------------------------------
  */
 
-#define PGSTAT_FILE_FORMAT_ID	0x01A5BCD0
+#define PGSTAT_FILE_FORMAT_ID	0x01A5BCD1
 
 typedef struct PgStat_ArchiverStats
 {
@@ -404,6 +404,7 @@ typedef struct PgStat_StatDBEntry
 
 	TimestampTz stat_reset_timestamp;
 	PgStat_VacuumStats vacuum_stats;
+	TimestampTz vacuum_stat_reset_timestamp;
 } PgStat_StatDBEntry;
 
 typedef struct PgStat_StatFuncEntry
@@ -614,6 +615,7 @@ extern void pgstat_force_next_flush(void);
 extern void pgstat_reset_counters(void);
 extern void pgstat_reset(PgStat_Kind kind, Oid dboid, Oid objoid);
 extern void pgstat_reset_of_kind(PgStat_Kind kind);
+extern void pgstat_reset_vacuum_counters(Oid dboid, Oid relid);
 
 /* stats accessors */
 extern void pgstat_clear_snapshot(void);

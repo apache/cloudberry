@@ -1921,6 +1921,25 @@ pg_stat_reset_single_table_counters(PG_FUNCTION_ARGS)
 	PG_RETURN_VOID();
 }
 
+/* Reset native VACUUM work, without affecting other cumulative statistics. */
+Datum
+pg_stat_reset_vacuum_stats(PG_FUNCTION_ARGS)
+{
+	if (PG_ARGISNULL(0))
+		pgstat_reset_vacuum_counters(MyDatabaseId, InvalidOid);
+	else
+	{
+		Oid			relid = PG_GETARG_OID(0);
+		Oid			dboid = IsSharedRelation(relid) ? InvalidOid : MyDatabaseId;
+
+		/* OID zero is a missing relation, not a request to reset a database. */
+		if (OidIsValid(relid))
+			pgstat_reset_vacuum_counters(dboid, relid);
+	}
+
+	PG_RETURN_VOID();
+}
+
 Datum
 pg_stat_reset_single_function_counters(PG_FUNCTION_ARGS)
 {
@@ -2325,4 +2344,14 @@ pg_stat_get_vacuum_database_stats(PG_FUNCTION_ARGS)
 
 	return pgstat_vacuum_stats_tuple(fcinfo, entry ? &entry->vacuum_stats : NULL,
 								   true);
+}
+
+Datum
+pg_stat_get_vacuum_stat_reset_time(PG_FUNCTION_ARGS)
+{
+	PgStat_StatDBEntry *entry = pgstat_fetch_stat_dbentry(PG_GETARG_OID(0));
+
+	if (!entry || entry->vacuum_stat_reset_timestamp == 0)
+		PG_RETURN_NULL();
+	PG_RETURN_TIMESTAMPTZ(entry->vacuum_stat_reset_timestamp);
 }
