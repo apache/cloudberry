@@ -31,6 +31,7 @@ OBJS = \
 	src/am_iceberg/pg_iceberg_options.o \
 	src/am_iceberg/pg_iceberg_guc.o \
 	src/am_iceberg/pg_iceberg_reject.o \
+	src/am_iceberg/pg_iceberg_schema.o \
 	src/iceberg_catalog_fdw/iceberg_catalog_fdw.o \
 	src/iceberg_catalog_fdw/iceberg_catalog_option.o \
 	src/iceberg_volume_fdw/iceberg_volume_fdw.o \
@@ -38,6 +39,7 @@ OBJS = \
 	src/meta/meta_engine_registry.o \
 	src/meta/meta_engine_init.o \
 	src/meta/engine_stub/stub_engine.o \
+	src/meta/engine_builtin/builtin_catalog.o \
 	src/meta/engine_agent/agent_engine.o \
 	src/format/format_registry.o \
 	src/format/arrow_support.o \
@@ -224,7 +226,7 @@ PG_CPPFLAGS = -I$(srcdir)/src $(ARROW_CPPFLAGS) $(AWS_SDK_CPPFLAGS) $(GRPC_CPPFL
 # what CI runs, against a cluster created with the library already preloaded --
 # pg_regress ignores it.  Note that "make check" exists in-tree only; under PGXS
 # pgxs.mk refuses the target outright.
-REGRESS = iceberg_am_ddl iceberg_am_reject iceberg_am_acl
+REGRESS = iceberg_am_ddl iceberg_am_reject iceberg_am_acl iceberg_am_builtin
 REGRESS_OPTS = --temp-config=$(srcdir)/datalake_fdw.conf \
 	--inputdir=$(srcdir)/test/automation/sqlrepo/smoke/iceberg_am
 
@@ -358,7 +360,30 @@ dltest-clean:
 # two runs creating the same extension in the same database race.  The
 # categories are chained through their prerequisites rather than listed side
 # by side, which is what keeps the order under a parallel make.
-installcheck: installcheck-meta
+installcheck: installcheck-builtin-concurrent
+
+# Two writers racing for one Builtin table's pointer: two sessions, one held
+# open across the other's statement, which only a script can drive here.
+installcheck-builtin-concurrent: installcheck-meta
+	bash $(srcdir)/test/automation/sqlrepo/smoke/iceberg_am/builtin_concurrent.sh
+
+.PHONY: installcheck-builtin-concurrent
+
+# Builtin tables end to end, against the agent and an S3 service.  Not part
+# of installcheck: it needs a cluster that registered the agent itself, where
+# everything else above needs one that registered the stub in its place.
+BUILTIN_AGENT_REGRESS = builtin_agent
+BUILTIN_AGENT_INPUTDIR = $(srcdir)/test/automation/sqlrepo/smoke/builtin_agent
+
+installcheck-builtin-agent: submake $(REGRESS_PREP)
+ifeq ($(HAVE_GRPC),yes)
+	$(pg_regress_installcheck) $(REGRESS_OPTS) \
+		--inputdir=$(BUILTIN_AGENT_INPUTDIR) $(BUILTIN_AGENT_REGRESS)
+else
+	@echo "NOTICE: built without gRPC, skipping the Builtin tests against the agent"
+endif
+
+.PHONY: installcheck-builtin-agent
 
 installcheck-format-parquet: submake $(REGRESS_PREP)
 	$(pg_regress_installcheck) $(REGRESS_OPTS) \

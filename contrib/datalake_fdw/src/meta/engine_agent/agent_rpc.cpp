@@ -59,6 +59,7 @@
 #include "iceberg_catalog.grpc.pb.h"
 
 #include "meta/engine_agent/agent_rpc.h"
+#include "meta/engine_stub/stub_location.h"
 
 namespace
 {
@@ -1070,6 +1071,22 @@ fill_request(const char *operation, const AgentTableRef *ref, Request *request)
 			dl_error_set(DL_ERR_INVALID_OPTION, operation, nullptr,
 						 "a catalog option has no value");
 			return DL_ERR_INVALID_OPTION;
+		}
+
+		/*
+		 * A version the regression suite's stub engine invented: the table
+		 * was created while the stub stood in for the agent, and nothing was
+		 * written for it.  Said so here, rather than sent on to fail as a
+		 * missing file.
+		 */
+		if (stub_engine_location(kv.value))
+		{
+			std::string message = std::string("table \"") + ref->namespace_name +
+				"." + ref->table + "\" was created by the test stub engine, "
+				"which wrote nothing for it";
+
+			dl_error_set(DL_ERR_NOT_SUPPORTED, operation, nullptr, message.c_str());
+			return DL_ERR_NOT_SUPPORTED;
 		}
 		header->set_key(kv.key);
 		header->add_values(kv.value);

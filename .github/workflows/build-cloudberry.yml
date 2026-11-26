@@ -1921,6 +1921,47 @@ jobs:
 
           exit $overall_status
 
+      # Builtin tables end to end need a cluster that registered the agent,
+      # and every case above needs one that registered the stub in its place.
+      # So this runs last, on the same cluster restarted without the stub.
+      - name: "Run Tests: Builtin tables against the agent"
+        if: success() && matrix.test == 'ic-datalake-fdw' && env.DATALAKE_TEST_AGENT_ENDPOINT != ''
+        env:
+          SRC_DIR: ${{ github.workspace }}
+          BUILD_DESTINATION: /usr/local/cloudberry-db
+        shell: bash {0}
+        run: |
+          set -o pipefail
+
+          # "su -" drops the job environment; see the step above.
+          EXTRA_TEST_ENV=""
+          for v in DATALAKE_TEST_S3_ENDPOINT DATALAKE_TEST_S3_BUCKET \
+                   DATALAKE_TEST_S3_ACCESS_KEY DATALAKE_TEST_S3_SECRET_KEY \
+                   DATALAKE_TEST_S3_REGION DATALAKE_TEST_S3_PATH_STYLE \
+                   DATALAKE_TEST_AGENT_ENDPOINT; do
+            EXTRA_TEST_ENV+="${v}='${!v}' "
+          done
+
+          # The setting is hidden from SHOW ALL, which gpconfig validates
+          # against, hence --skipvalidation.
+          if ! su - gpadmin -c "source ${BUILD_DESTINATION}/cloudberry-env.sh && \
+               source ${SRC_DIR}/gpAux/gpdemo/gpdemo-env.sh && \
+               gpconfig -r datalake_fdw.meta_engine_for_testing --skipvalidation && \
+               gpstop -ar"; then
+            echo "::error::could not restart the cluster without the stub engine"
+            exit 1
+          fi
+
+          su - gpadmin -c "cd ${SRC_DIR} && \
+               ${EXTRA_TEST_ENV}\
+               MAKE_NAME='ic-datalake-fdw-builtin-agent' \
+               MAKE_TARGET='installcheck-builtin-agent' \
+               MAKE_DIRECTORY='-C contrib/datalake_fdw' \
+               PGOPTIONS='' \
+               SRC_DIR='${SRC_DIR}' \
+               ${SRC_DIR}/devops/build/automation/cloudberry/scripts/test-cloudberry.sh" \
+               2>&1 | tee build-logs/details/make-ic-datalake-fdw-builtin-agent.log
+
       # A green job is only evidence if the cases it is green about ran.  The
       # s3 half of this suite is reached through environment variables, and a
       # variable that failed to arrive makes the Makefile skip those cases and
@@ -1979,6 +2020,18 @@ jobs:
               status=1
             fi
           done
+
+          # The Builtin tables against the agent: their own run, after the
+          # restart without the stub, with a log of their own.
+          if [[ -n "${DATALAKE_TEST_AGENT_ENDPOINT:-}" ]]; then
+            builtin_log=build-logs/details/make-ic-datalake-fdw-builtin-agent.log
+            if grep -Eq "^ok [0-9]+[[:space:]]+- builtin_agent[[:space:]]" "${builtin_log}" 2>/dev/null; then
+              echo "ran and passed: builtin_agent"
+            else
+              echo "::error::builtin_agent did not run or did not pass"
+              status=1
+            fi
+          fi
 
           # The suite asserts that a wrong secret does not come back in an
           # error.  It cannot assert what went to a server-side log, and a

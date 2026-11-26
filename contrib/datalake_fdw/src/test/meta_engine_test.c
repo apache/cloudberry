@@ -41,6 +41,7 @@
 #include "common/dl_err.h"
 #include "common/dl_option_util.h"
 #include "meta/engine_agent/agent_engine.h"
+#include "meta/engine_builtin/builtin_catalog.h"
 #include "meta/engine_stub/stub_engine.h"
 #include "meta/iceberg_meta_engine.h"
 
@@ -48,6 +49,7 @@ PG_FUNCTION_INFO_V1(datalake_meta_call);
 PG_FUNCTION_INFO_V1(datalake_agent_rpc_calls);
 PG_FUNCTION_INFO_V1(datalake_agent_rpc_explain);
 PG_FUNCTION_INFO_V1(datalake_agent_channels);
+PG_FUNCTION_INFO_V1(datalake_builtin_swap);
 
 static const IcebergMetaEngine *
 engine_by_name(const char *name)
@@ -286,4 +288,18 @@ Datum
 datalake_agent_channels(PG_FUNCTION_ARGS)
 {
 	PG_RETURN_INT32(agent_channel_count());
+}
+
+/*
+ * datalake_builtin_swap(table, base, next) -- move a Builtin table's HEAD from
+ * base to next, the way a write's commit will.  Nothing is staged and no file
+ * is checked: this exercises the pointer and its locking, not the versions.
+ */
+Datum
+datalake_builtin_swap(PG_FUNCTION_ARGS)
+{
+	builtin_catalog_swap(PG_GETARG_OID(0),
+						 text_to_cstring(PG_GETARG_TEXT_PP(1)),
+						 text_to_cstring(PG_GETARG_TEXT_PP(2)));
+	PG_RETURN_VOID();
 }

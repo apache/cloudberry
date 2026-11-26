@@ -108,3 +108,10 @@ REVOKE EXECUTE ON FUNCTION datalake_meta_call(text, text, text, text, text,
 REVOKE EXECUTE ON FUNCTION datalake_agent_rpc_calls() FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION datalake_agent_rpc_explain(bigint) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION datalake_agent_channels() FROM PUBLIC;
+
+-- The Builtin catalog's pointer swap, which a write commits with.  Its rows
+-- are on the coordinator, and it refuses to run anywhere else.
+CREATE FUNCTION datalake_builtin_swap(tbl regclass, base text, next text)
+RETURNS void AS 'MODULE_PATHNAME' LANGUAGE C VOLATILE STRICT;
+
+REVOKE EXECUTE ON FUNCTION datalake_builtin_swap(regclass, text, text) FROM PUBLIC;

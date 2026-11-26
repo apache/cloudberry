@@ -78,6 +78,9 @@ happens to exist on each host separately will produce a table whose files
 exist in several places and nowhere in full.  Nothing checks this; it is
 yours to arrange.
 
+Tables of a Builtin catalog need an S3 volume: `CREATE TABLE` of one on a
+`file://` volume is refused, before anything is written to it.
+
 ## Building with S3 support
 
 S3 needs the AWS SDK for C++.  No distribution packages it, so unless you are
@@ -269,3 +272,16 @@ package as the extension.
   locally, that overhead stays flat as the object grows -- 7.9 MiB for a 2 MB
   file, 14.8 MiB for a 149 MB one -- so it is a per-process constant, not a
   cost per byte.
+* A database that holds lake tables cannot serve as a template.  `CREATE
+  DATABASE ... TEMPLATE` fails with the default strategy, because a lake
+  table has no local files to copy.  With `STRATEGY file_copy` it succeeds,
+  but the copy gets each Builtin table's pointer and not its files, which stay
+  the database's that created the table: the copy refuses to use the table,
+  and dropping it there removes the pointer and leaves the files alone.
+* `DROP TABLE` of a table with `purge_on_drop` deletes the table's files once
+  the drop has committed, and what is still to be deleted is kept only in the
+  memory of the backend that ran it.  A backend that exits between the commit
+  and the purge, or a storage error part-way through it (reported as a
+  warning), leaves the files that were not deleted in the volume, and nothing
+  records them to try again.  Nothing references them any more; removing them
+  is the job of an orphan file cleanup that does not exist yet.

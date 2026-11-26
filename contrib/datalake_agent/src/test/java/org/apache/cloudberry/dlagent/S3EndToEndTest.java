@@ -55,6 +55,13 @@ import org.apache.cloudberry.dlagent.proto.TableIdentifier;
 import org.apache.cloudberry.dlagent.proto.TypedValue;
 import org.apache.cloudberry.dlagent.proto.UpdateRequest;
 import org.apache.cloudberry.dlagent.proto.UpdateResponse;
+import org.apache.iceberg.BaseTable;
+import org.apache.iceberg.FileScanTask;
+import org.apache.iceberg.StaticTableOperations;
+import org.apache.iceberg.Table;
+import org.apache.iceberg.aws.s3.S3FileIO;
+import org.apache.iceberg.io.CloseableIterable;
+import org.apache.iceberg.types.Types;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
@@ -76,6 +83,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
@@ -354,9 +362,54 @@ class S3EndToEndTest {
         assertEquals(0, metadataFiles("t1"), "a purge removes every version in the log");
     }
 
-    /* Last, so that the log it reads holds everything the run did. */
+    /*
+     * A Builtin table, as another engine sees it.  Cloudberry keeps only the
+     * pointer; everything else is in the files, so an engine that is given the
+     * current metadata file -- Spark loading a path -- reads the table with
+     * nothing but Iceberg's own classes and its S3 FileIO: no catalog, and
+     * nothing of the agent's.
+     */
     @Test
     @Order(2)
+    void anotherEngineOpensTheTableByItsMetadataFile() throws Exception {
+        CreateTableResponse created = create("t3");
+        AppendRequest.Builder append = AppendRequest.newBuilder().setTable(TABLE)
+                .setStorage(keys(SECRET_KEY)).addAllHeaders(storage("metadata_location", created.getMetadataLocation()))
+                .setOperationId("insert-1").setExpectedTableUuid(created.getTableUuid());
+        for (int i = 0; i < 3; i++) {
+            append.addDataFiles(data("t3", "f" + i + ".parquet", 4096, 100));
+        }
+        // The version a commit would make the HEAD.
+        String head = stub.append(append.build()).getStagingId();
+
+        try (S3FileIO io = new S3FileIO()) {
+            io.initialize(Map.of("s3.endpoint", ENDPOINT, "client.region", REGION,
+                    "s3.path-style-access", PATH_STYLE,
+                    "s3.access-key-id", ACCESS_KEY, "s3.secret-access-key", SECRET_KEY));
+            Table table = new BaseTable(new StaticTableOperations(head, io), "by-path");
+
+            assertEquals(created.getTableUuid(), table.uuid().toString());
+            assertEquals(location("t3"), table.location());
+            assertEquals(Types.LongType.get(), table.schema().findField("id").type());
+            assertEquals(2, ((BaseTable) table).operations().current().formatVersion());
+            List<String> files = new ArrayList<>();
+            try (CloseableIterable<FileScanTask> tasks = table.newScan().planFiles()) {
+                tasks.forEach(task -> files.add(task.file().location()));
+            }
+            files.sort(null);
+            assertEquals(List.of(location("t3") + "/data/f0.parquet", location("t3") + "/data/f1.parquet",
+                    location("t3") + "/data/f2.parquet"), files);
+        }
+
+        stub.dropTable(DropTableRequest.newBuilder().setTable(TABLE)
+                .setStorage(keys(SECRET_KEY)).addAllHeaders(storage("metadata_location", head)).setPurge(true)
+                .setExpectedTableUuid(created.getTableUuid()).build());
+        assertEquals(0, metadataFiles("t3"));
+    }
+
+    /* Last, so that the log it reads holds everything the run did. */
+    @Test
+    @Order(3)
     void wrongCredentialsArePermissionDeniedAndNeverLogged() throws Exception {
         String wrongSecret = "WRONGSECRET" + UUID.randomUUID().toString().replace("-", "");
         List<Header> headers = new ArrayList<>(storage("metadata_location",
