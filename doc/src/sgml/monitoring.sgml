@@ -4889,6 +4889,15 @@ SELECT pid, wait_event_type, wait_event FROM pg_stat_activity WHERE wait_event i
    and <structfield>dbname</structfield>. Table statistics include materialized
    views and TOAST relations. Relations without statistics have zero counters.
   </para>
+  <para>
+   These are nontransactional measurements of work performed, rather than
+   counts of committed changes. AO publishes the delta of each completed
+   phase before its worker can be replaced. If the distributed compaction
+   transaction subsequently aborts, the relation counters and database totals
+   retain work reported by workers that completed the phase. A retry can
+   therefore count the same tuples and segments again. A worker interrupted
+   before it reports its phase does not contribute that phase's work.
+  </para>
   <table id="pg-stat-vacuum-work-counters">
    <title>VACUUM Work Counters</title>
    <tgroup cols="2"><thead><row><entry>Columns</entry><entry>Meaning</entry></row></thead>
@@ -4932,7 +4941,7 @@ SELECT pid, wait_event_type, wait_event FROM pg_stat_activity WHERE wait_event i
       <structfield>pages_deleted</structfield></entry><entry>
       Cumulative table pages scanned and removed by vacuum; AO uses
       heap-equivalent pages, rounded up per scanned segment or per completed
-      vacuum's released space. The index-only pages_deleted counter counts
+      phase's released space. The index-only pages_deleted counter counts
       newly deleted pages, excluding already empty or deleted pages.
      </entry></row>
      <row><entry><structfield>tuples_frozen</structfield></entry><entry>
