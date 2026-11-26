@@ -48,8 +48,8 @@ The files use proto3 `optional` fields, so protoc has to be 3.15 or later, or
 3.12 to 3.14 given `--experimental_allow_proto3_optional`; Rocky 9 ships 3.14,
 and later versions accept the flag and ignore it.
 
-The `datalake proto` workflow runs the C++ and the Java gRPC generators on
-every change to these files, with warnings fatal.
+The `proto` job of the `datalake agent` workflow runs the C++ and the Java
+gRPC generators on every change to these files, with warnings fatal.
 
 ## Compatibility
 
@@ -98,7 +98,8 @@ The contract described by these files is version **1.0.0**.  Versions are
 A failed call ends with a `google.rpc.Status` whose details hold one
 `ErrorDetail`. A client branches on `business_code` (`BusinessErrorCode`);
 `code` repeats the gRPC status name, for logs. Nothing in it is a stack trace:
-that stays in the server's log, where `correlation_id` finds it.
+that stays on the server, which logs it, if at all, under the same
+`correlation_id`.
 
 Errors come in two kinds, and `ErrorDetail.retryable` says which. A retryable
 one -- the server unavailable or overloaded, the call timed out -- may go away
