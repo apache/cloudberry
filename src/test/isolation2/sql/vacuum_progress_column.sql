@@ -23,9 +23,13 @@ CREATE INDEX on vacuum_progress_ao_column(j);
 2: INSERT INTO vacuum_progress_ao_column SELECT 0, i FROM generate_series(1, 100000) i;
 -- Abort so that segno 2 has dead tuples after its logical EOF
 2: ABORT;
+-- Flush in each writer: the statistics reader cannot publish another backend's
+-- pending counters, and closing a session does not wait for backend exit.
+2: SELECT pg_stat_force_next_flush();
 2q:
 -- Abort so that segno 1 has logical EOF = 0.
 1: ABORT;
+1: SELECT pg_stat_force_next_flush();
 
 -- Force both aborted inserts' statistics to the coordinator before checking
 -- them. Session 1 stays connected for the later VACUUM steps, so waiting for
@@ -176,6 +180,9 @@ select relid::regclass as relname, phase, heap_blks_total, heap_blks_scanned, he
 -- Compaction time survives replacement of the QE gang before post-cleanup.
 SELECT bool_and(total_vacuum_time > 0 AND vacuum_count = 0) AS phase_time_survives
   FROM gp_stat_all_tables WHERE relname = 'vacuum_progress_ao_column' AND gp_segment_id > -1;
+-- Committed compaction work is visible before the replacement worker finishes.
+SELECT bool_and(tuples_deleted > 0 AND pages_scanned > 0 AND compacted_segments > 0 AND tuples_moved > 0) AS phase_work_saved FROM gp_stat_vacuum_tables WHERE relname = 'vacuum_progress_ao_column' AND gp_segment_id > -1;
+
 -- now seg1's mirror is marked as down
 2: SELECT content, role, preferred_role, mode, status FROM gp_segment_configuration WHERE content > -1;
 
@@ -198,7 +205,9 @@ select relid::regclass as relname, phase, heap_blks_total, heap_blks_scanned, he
 2: SELECT pg_ctl_start(datadir, port) FROM gp_segment_configuration WHERE role = 'm' AND content = 1;
 2: SELECT wait_until_all_segments_synchronized();
 
--- Cleanup
-SELECT gp_inject_fault_infinite('all', 'reset', dbid) FROM gp_segment_configuration;
+-- Cleanup only this test's objects. Each injected fault was reset above.
+1q:
+2q:
+DROP TABLE vacuum_progress_ao_column;
 reset Debug_appendonly_print_compaction;
 reset default_table_access_method;
