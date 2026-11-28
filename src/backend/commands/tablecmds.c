@@ -959,6 +959,17 @@ DefineRelation(CreateStmt *stmt, char relkind, Oid ownerId,
 			 relkind == RELKIND_MATVIEW)
 		accessMethod = default_table_access_method;
 
+	/*
+	 * Cloudberry: a partitioned table has no storage, so by default it gets no
+	 * access method.  But if storage options are given without USING, they
+	 * can only be meaningful for (and validated by) the default table AM,
+	 * and the partitions inherit them only if the parent records that AM.
+	 * Keep upstream behavior for heap, which accepts no options here.
+	 */
+	else if (relkind == RELKIND_PARTITIONED_TABLE && stmt->options != NIL &&
+			 strcmp(default_table_access_method, DEFAULT_TABLE_ACCESS_METHOD) != 0)
+		accessMethod = default_table_access_method;
+
 	/* look up the access method, verify it is for a table */
 	if (accessMethod != NULL)
 	{
