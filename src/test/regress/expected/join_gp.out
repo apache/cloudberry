@@ -3880,16 +3880,29 @@ select count(*) from ck_i1 join ck_i2 using (x, y);
 -- Correlated columns: y is determined by x, so each table has only 300
 -- combinations of 10 rows each, and 30000 rows match. Without statistics on
 -- that, the columns are taken as independent, and the join estimated at 100
--- rows. Extended ndistinct statistics tell the number of combinations.
+-- rows. For columns with many values, at least 1% of the rows, ANALYZE
+-- keeps the hashes of their values in some sampled rows, which tell the
+-- number of combinations of any of them (gp_analyze_hash_sample); extended
+-- ndistinct statistics tell it for any columns.
 create table ck_c1 (x int, y int) distributed randomly;
 create table ck_c2 (x int, y int) distributed randomly;
 insert into ck_c1 select i % 300, (i % 300) * 7 % 300 from generate_series(1, 3000) i;
 insert into ck_c2 select i % 300, (i % 300) * 7 % 300 from generate_series(1, 3000) i;
+set gp_analyze_hash_sample = off;
 analyze ck_c1;
 analyze ck_c2;
 select ck_join_rows('explain select * from ck_c1 join ck_c2 using (x, y)') < 100 as underestimated;
  underestimated 
 ----------------
+ t
+(1 row)
+
+reset gp_analyze_hash_sample;
+analyze ck_c1;
+analyze ck_c2;
+select ck_join_rows('explain select * from ck_c1 join ck_c2 using (x, y)') between 5000 and 20000 as close_to_actual;
+ close_to_actual 
+-----------------
  t
 (1 row)
 
@@ -3930,35 +3943,32 @@ select count(*) from ck_sales s join ck_fake r on s.item = r.item and s.ord = r.
     25
 (1 row)
 
--- The same for independent columns with many values: their combinations are
--- almost all unique, and only 103 rows match, but the estimate is 20000; about
--- 100 without the combined estimate. eqjoinsel() estimates a single column z
--- with the same combinations the same.
+-- Independent columns with many values: their combinations are almost all
+-- unique, and only 103 rows match. The combined estimate would be 20000, as
+-- eqjoinsel() estimates a single column z with the same combinations. But
+-- extended ndistinct statistics show that the columns are independent in
+-- both tables: a value of x has 10 rows, with as many values of y as 10
+-- random ones would have. So the clauses are estimated as before, at about
+-- 100 rows.
 create table ck_a1 (x int, y int, z int) distributed randomly;
 create table ck_a2 (x int, y int, z int) distributed randomly;
 insert into ck_a1 select abs(hashint4(i)) % 2000, abs(hashint4(i + 7000000)) % 2000 from generate_series(1, 20000) i;
 insert into ck_a2 select abs(hashint4(i + 3000000)) % 2000, abs(hashint4(i + 9000000)) % 2000 from generate_series(1, 20000) i;
 update ck_a1 set z = x * 2000 + y;
 update ck_a2 set z = x * 2000 + y;
+create statistics ck_a1_stats (ndistinct) on x, y from ck_a1;
+create statistics ck_a2_stats (ndistinct) on x, y from ck_a2;
 analyze ck_a1;
 analyze ck_a2;
-select ck_join_rows('explain select * from ck_a1 join ck_a2 using (x, y)') > 5000 as overestimated;
- overestimated 
----------------
- t
-(1 row)
-
-select abs(ck_join_rows('explain select * from ck_a1 join ck_a2 using (x, y)') -
-           ck_join_rows('explain select * from ck_a1 join ck_a2 using (z)')) < 500 as same_as_single_column;
- same_as_single_column 
------------------------
- t
-(1 row)
-
-set gp_composite_key_join_selectivity = off;
 select ck_join_rows('explain select * from ck_a1 join ck_a2 using (x, y)') between 10 and 100 as close_to_actual;
  close_to_actual 
 -----------------
+ t
+(1 row)
+
+select ck_join_rows('explain select * from ck_a1 join ck_a2 using (z)') > 5000 as single_column_overestimated;
+ single_column_overestimated 
+-----------------------------
  t
 (1 row)
 
@@ -3968,6 +3978,100 @@ select count(*) from ck_a1 join ck_a2 using (x, y);
    103
 (1 row)
 
+-- Without the extended statistics, the hashes ANALYZE keeps for the columns
+-- with many values tell the same.
+drop statistics ck_a1_stats, ck_a2_stats;
+analyze ck_a1;
+analyze ck_a2;
+select ck_join_rows('explain select * from ck_a1 join ck_a2 using (x, y)') between 10 and 100 as close_to_actual;
+ close_to_actual 
+-----------------
+ t
+(1 row)
+
+-- But not if ck_a1 is joined to itself, or to a part of itself: then the
+-- two sides have the same combinations, independent or not, and 20116 rows
+-- match.
+select ck_join_rows('explain select * from ck_a1 a join ck_a1 b using (x, y)') > 3000 as close_to_actual;
+ close_to_actual 
+-----------------
+ t
+(1 row)
+
+select ck_join_rows('explain select * from ck_a1 a join (select * from ck_a1 where x < 1000) b using (x, y)') > 1500 as close_to_actual;
+ close_to_actual 
+-----------------
+ t
+(1 row)
+
+select count(*) from ck_a1 a join ck_a1 b using (x, y);
+ count 
+-------
+ 20116
+(1 row)
+
+-- The hashes of columns are combined only if ANALYZE kept them for the same
+-- rows, not after analyzing only one of them.
+analyze ck_a1 (x);
+select ck_join_rows('explain select * from ck_a1 join ck_a2 using (x, y)') > 5000 as overestimated;
+ overestimated 
+---------------
+ t
+(1 row)
+
+analyze ck_a1;
+-- A partitioned table keeps its own, even though its other statistics are
+-- merged from those of its partitions.
+create table ck_p1 (x int, y int) distributed randomly partition by range (x) (start (0) end (2000) every (500));
+create table ck_p2 (x int, y int) distributed randomly partition by range (x) (start (0) end (2000) every (500));
+insert into ck_p1 select x, y from ck_a1;
+insert into ck_p2 select x, y from ck_a2;
+analyze ck_p1;
+analyze ck_p2;
+select ck_join_rows('explain select * from ck_p1 join ck_p2 using (x, y)') between 10 and 100 as close_to_actual;
+ close_to_actual 
+-----------------
+ t
+(1 row)
+
+select count(*) from ck_p1 join ck_p2 using (x, y);
+ count 
+-------
+   103
+(1 row)
+
+drop table ck_p1, ck_p2;
+-- Without either, the number of combinations is the product of the numbers
+-- of distinct values, which says nothing about how the columns are
+-- correlated, and the combined estimate is used.
+set gp_analyze_hash_sample = off;
+analyze ck_a1;
+analyze ck_a2;
+select ck_join_rows('explain select * from ck_a1 join ck_a2 using (x, y)') > 5000 as overestimated;
+ overestimated 
+---------------
+ t
+(1 row)
+
+reset gp_analyze_hash_sample;
+-- Nor if one side has too few rows per value to tell. With extended
+-- statistics on both, ck_sales looks independent, 3 random items per order,
+-- but ck_returns has one row per order, which could be on a key or not; the
+-- join is still estimated as on a key.
+create statistics ck_sales_stats (ndistinct) on item, ord from ck_sales;
+create statistics ck_returns_stats (ndistinct) on item, ord from ck_returns;
+analyze ck_sales;
+analyze ck_returns;
+select ck_join_rows('explain select * from ck_sales s join ck_returns r on s.item = r.item and s.ord = r.ord') between 500 and 2000 as close_to_actual;
+ close_to_actual 
+-----------------
+ t
+(1 row)
+
+drop statistics ck_sales_stats, ck_returns_stats;
+analyze ck_sales;
+analyze ck_returns;
+set gp_composite_key_join_selectivity = off;
 -- A declared key tells them apart: with a primary key on ck_sales and a
 -- foreign key from ck_returns, the join is estimated from them, without
 -- gp_composite_key_join_selectivity, and ck_fake still by the product.

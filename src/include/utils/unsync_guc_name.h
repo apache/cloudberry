@@ -161,6 +161,7 @@
 		"geqo_threshold",
 		"gp_adjust_selectivity_for_outerjoins",
 		"gp_allow_non_uniform_partitioning_ddl",
+		"gp_analyze_hash_sample",
 		"gp_auth_time_override",
 		"gp_autostats_allow_nonowner",
 		"gp_autostats_lock_wait",
