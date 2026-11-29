@@ -69,6 +69,14 @@ select segfilecount from pg_appendonly where relid = 'aocs_copy'::regclass;
 reset gp_appendonly_insert_files_tuples_range;
 reset gp_appendonly_insert_files;
 
+-- Reject a bytea too short to contain the fixed AOCSVPInfo header.
+SELECT aocsvpinfo_decode(decode('00000000', 'hex'), 0, 0);
+
+-- Reject a declared entry count that cannot fit in this bytea. On little
+-- endian systems, the oversized index also reaches an unmapped address if
+-- the count is trusted.
+SELECT aocsvpinfo_decode(decode('00000000ffffff7f00000000', 'hex'), 2147483646, 0);
+
 -- start_ignore
 drop schema ao_segfile cascade;
 -- end_ignore
