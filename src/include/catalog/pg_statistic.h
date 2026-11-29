@@ -313,6 +313,17 @@ DECLARE_FOREIGN_KEY((starelid, staattnum), pg_attribute, (attrelid, attnum));
  */
 #define STATISTIC_KIND_FULLHLL  98
 
+/*
+ * GPDB: A "hash sample" slot stores hashes of the column's values in some of
+ * the rows ANALYZE sampled, the same rows for all the columns with such a
+ * slot, so that the planner can estimate the distinct combinations of any of
+ * them (see compute_hash_sample()). stanumbers holds a checksum of all those
+ * columns' hashes, then 24 bits of the hash of the value in each row, 0 for
+ * NULL: { checksum, hash1, hash2, ... }. Only columns with the same checksum
+ * have hashes of the same rows. staop and stavalues are unused.
+ */
+#define STATISTIC_KIND_HASH_SAMPLE  97
+
 #endif							/* EXPOSE_TO_CLIENT_CODE */
 
 #endif							/* PG_STATISTIC_H */
