@@ -1382,6 +1382,9 @@ drop table using_coerce_t4;
 -- relations on a composite key are estimated together. Multiplying their
 -- selectivities would estimate far fewer rows than the 3000 that match.
 --
+-- The hashes ANALYZE keeps for columns with many values are used below,
+-- with gp_analyze_hash_sample.
+set gp_analyze_hash_sample = on;
 create table ck_sales (item int, ord int, v int) distributed by (ord);
 create table ck_returns (item int, ord int, v int) distributed by (ord);
 insert into ck_sales select i % 1000, i / 3, i from generate_series(1, 30000) i;
@@ -1437,7 +1440,7 @@ set gp_analyze_hash_sample = off;
 analyze ck_c1;
 analyze ck_c2;
 select ck_join_rows('explain select * from ck_c1 join ck_c2 using (x, y)') < 100 as underestimated;
-reset gp_analyze_hash_sample;
+set gp_analyze_hash_sample = on;
 analyze ck_c1;
 analyze ck_c2;
 select ck_join_rows('explain select * from ck_c1 join ck_c2 using (x, y)') between 5000 and 20000 as close_to_actual;
@@ -1513,7 +1516,7 @@ set gp_analyze_hash_sample = off;
 analyze ck_a1;
 analyze ck_a2;
 select ck_join_rows('explain select * from ck_a1 join ck_a2 using (x, y)') > 5000 as overestimated;
-reset gp_analyze_hash_sample;
+set gp_analyze_hash_sample = on;
 -- Nor if one side has too few rows per value to tell. With extended
 -- statistics on both, ck_sales looks independent, 3 random items per order,
 -- but ck_returns has one row per order, which could be on a key or not; the
@@ -1535,6 +1538,7 @@ alter table ck_returns add foreign key (item, ord) references ck_sales (item, or
 select ck_join_rows('explain select * from ck_sales s join ck_returns r on s.item = r.item and s.ord = r.ord') between 500 and 2000 as close_to_actual;
 select ck_join_rows('explain select * from ck_sales s join ck_fake r on s.item = r.item and s.ord = r.ord') < 100 as close_to_actual;
 reset gp_composite_key_join_selectivity;
+reset gp_analyze_hash_sample;
 reset optimizer;
 drop function ck_join_rows(text);
 drop table ck_sales, ck_returns, ck_x, ck_i1, ck_i2, ck_c1, ck_c2, ck_fake, ck_a1, ck_a2;

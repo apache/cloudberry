@@ -3807,6 +3807,9 @@ drop table using_coerce_t4;
 -- relations on a composite key are estimated together. Multiplying their
 -- selectivities would estimate far fewer rows than the 3000 that match.
 --
+-- The hashes ANALYZE keeps for columns with many values are used below,
+-- with gp_analyze_hash_sample.
+set gp_analyze_hash_sample = on;
 create table ck_sales (item int, ord int, v int) distributed by (ord);
 create table ck_returns (item int, ord int, v int) distributed by (ord);
 insert into ck_sales select i % 1000, i / 3, i from generate_series(1, 30000) i;
@@ -3897,7 +3900,7 @@ select ck_join_rows('explain select * from ck_c1 join ck_c2 using (x, y)') < 100
  t
 (1 row)
 
-reset gp_analyze_hash_sample;
+set gp_analyze_hash_sample = on;
 analyze ck_c1;
 analyze ck_c2;
 select ck_join_rows('explain select * from ck_c1 join ck_c2 using (x, y)') between 5000 and 20000 as close_to_actual;
@@ -4053,7 +4056,7 @@ select ck_join_rows('explain select * from ck_a1 join ck_a2 using (x, y)') > 500
  t
 (1 row)
 
-reset gp_analyze_hash_sample;
+set gp_analyze_hash_sample = on;
 -- Nor if one side has too few rows per value to tell. With extended
 -- statistics on both, ck_sales looks independent, 3 random items per order,
 -- but ck_returns has one row per order, which could be on a key or not; the
@@ -4091,6 +4094,7 @@ select ck_join_rows('explain select * from ck_sales s join ck_fake r on s.item =
 (1 row)
 
 reset gp_composite_key_join_selectivity;
+reset gp_analyze_hash_sample;
 reset optimizer;
 drop function ck_join_rows(text);
 drop table ck_sales, ck_returns, ck_x, ck_i1, ck_i2, ck_c1, ck_c2, ck_fake, ck_a1, ck_a2;
