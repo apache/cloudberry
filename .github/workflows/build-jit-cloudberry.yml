@@ -211,6 +211,7 @@ jobs:
 
     env:
       BUILD_DESTINATION: /usr/local/cloudberry-db
+      MAKE_NAME: ic-jit-opt-${{ matrix.optimizer }}
 
     steps:
       - name: Download the build tree and the installation
@@ -261,47 +262,171 @@ jobs:
 
           echo "SRC_DIR=${GITHUB_WORKSPACE}" | tee -a "$GITHUB_ENV"
 
+
+      # "bash {0}", not "bash": GitHub runs plain "bash" with -e, and a failed
+      # make then ends the step before the failure is reported.
       - name: Run installcheck-jit with optimizer=${{ matrix.optimizer }}
-        shell: bash
+        shell: bash {0}
         env:
           OPTIMIZER: ${{ matrix.optimizer }}
         run: |
           set -o pipefail
           scripts="${SRC_DIR}/devops/build/automation/cloudberry/scripts"
-          name="ic-jit-opt-${OPTIMIZER}"
 
           if ! su - gpadmin -c "cd ${SRC_DIR} && SRC_DIR=${SRC_DIR} ${scripts}/create-cloudberry-demo-cluster.sh" \
-               2>&1 | tee "build-logs/details/${name}-cluster.log"; then
+               2>&1 | tee "build-logs/details/${MAKE_NAME}-cluster.log"; then
             echo "::error::Demo cluster creation failed"
             exit 1
           fi
 
           su - gpadmin -c "cd ${SRC_DIR} && \
-               MAKE_NAME=${name} \
+               MAKE_NAME=${MAKE_NAME} \
                MAKE_TARGET=installcheck-jit \
                MAKE_DIRECTORY='-C src/test/regress' \
                PGOPTIONS='-c optimizer=${OPTIMIZER}' \
                SRC_DIR=${SRC_DIR} \
                ${scripts}/test-cloudberry.sh" \
-               2>&1 | tee "build-logs/details/make-${name}.log"
+               2>&1 | tee "build-logs/details/make-${MAKE_NAME}.log"
           status=$?
 
-          verdict=$(grep -E -o '(All [0-9]+ tests passed|[0-9]+ of [0-9]+ tests failed)' "build-logs/details/make-${name}.log" | tail -n 1)
-          echo "- ${{ matrix.image }}, installcheck-jit, optimizer=${OPTIMIZER}: ${verdict:-no result}" | tee -a "$GITHUB_STEP_SUMMARY"
-
-          if [ "${status}" -eq 0 ] && grep -q -E '^All [1-9][0-9]* tests passed$' <<< "${verdict}"; then
+          # A run that passed has to have run something.
+          if [ "${status}" -eq 0 ] &&
+             grep -q -E '^# All [1-9][0-9]* tests passed\.?$|^All [1-9][0-9]* tests passed' \
+               "build-logs/details/make-${MAKE_NAME}.log"; then
             exit 0
           fi
 
-          grep -E '^not ok [0-9]+' "build-logs/details/make-${name}.log" | sed 's/^/  - /' | tee -a "$GITHUB_STEP_SUMMARY"
-          if [ -f src/test/regress/regression.diffs ]; then
-            cp src/test/regress/regression.diffs "build-logs/${name}.diffs"
-            head -n 500 "build-logs/${name}.diffs"
-          fi
           find gpAux/gpdemo/datadirs -type d -name log -print0 2>/dev/null |
-            tar -czf "build-logs/${name}-server-logs.tar.gz" --null -T - || true
+            tar -czf "build-logs/${MAKE_NAME}-server-logs.tar.gz" --null -T - || true
           echo "::error::installcheck-jit failed with optimizer=${OPTIMIZER}"
           exit 1
+
+      - name: Parse Test Results
+        if: always()
+        shell: bash {0}
+        run: |
+          set -o pipefail
+          log="build-logs/details/make-${MAKE_NAME}.log"
+          results="test_results.${MAKE_NAME}.txt"
+
+          if [ ! -f "${log}" ]; then
+            echo "::error::Log file not found: ${log}"
+            printf '%s\n' STATUS=missing_log TOTAL_TESTS=0 FAILED_TESTS=0 \
+              PASSED_TESTS=0 IGNORED_TESTS=0 > "${results}"
+            exit 1
+          fi
+
+          "${SRC_DIR}"/devops/build/automation/cloudberry/scripts/parse-test-results.sh "${log}"
+          status_code=$?
+
+          case ${status_code} in
+            0|1)
+              mv test_results.txt "${results}"
+              # parse-results.pl takes failed names only from the old
+              # "... FAILED" lines; pg_regress now prints TAP lines such as
+              # "not ok 280   + DML_over_joins   100720 ms".
+              if ! grep -q '^FAILED_TEST_NAMES=' "${results}"; then
+                names=$(sed -n -E 's/^not ok +[0-9]+ +[+-] +([^ ]+) +[0-9]+ ms *$/\1/p' "${log}" | paste -s -d, -)
+                if [ -n "${names}" ]; then
+                  echo "FAILED_TEST_NAMES=${names}" >> "${results}"
+                fi
+              fi
+              ;;
+            *)
+              echo "::warning::Could not parse test results"
+              printf '%s\n' STATUS=parse_error TOTAL_TESTS=0 FAILED_TESTS=0 \
+                PASSED_TESTS=0 IGNORED_TESTS=0 > "${results}"
+              ;;
+          esac
+          cat "${results}"
+          [ "${status_code}" -eq 0 ]
+
+      - name: Check and Display Regression Diffs
+        if: always()
+        shell: bash {0}
+        run: |
+          diffs=src/test/regress/regression.diffs
+          if [ -f "${diffs}" ]; then
+            echo "Found regression.diffs at: ${diffs}"
+            cp "${diffs}" "build-logs/${MAKE_NAME}.diffs"
+            cat "${diffs}"
+          else
+            echo "No regression.diffs file found."
+          fi
+
+      - name: Generate Test Job Summary
+        if: always()
+        shell: bash {0}
+        run: |
+          results="test_results.${MAKE_NAME}.txt"
+          diffs=src/test/regress/regression.diffs
+          {
+            echo "## ${{ matrix.image }}: installcheck-jit, optimizer=${{ matrix.optimizer }}"
+
+            if [[ "${{ job.status }}" == "cancelled" ]]; then
+              echo "🚫 Test execution was cancelled"
+              exit 0
+            fi
+
+            if [[ ! -f "${results}" ]]; then
+              echo "⚠️ No results file found"
+              exit 0
+            fi
+
+            # Read result fields as data, not shell commands.
+            STATUS='' TOTAL_TESTS='' PASSED_TESTS='' FAILED_TESTS='' IGNORED_TESTS=''
+            FAILED_TEST_NAMES='' IGNORED_TEST_NAMES=''
+            while IFS='=' read -r key value; do
+              case "$key" in
+                STATUS|TOTAL_TESTS|PASSED_TESTS|FAILED_TESTS|IGNORED_TESTS|FAILED_TEST_NAMES|IGNORED_TEST_NAMES)
+                  printf -v "$key" '%s' "$value" ;;
+              esac
+            done < "${results}"
+
+            case "${STATUS:-unknown}" in
+              passed)      echo "✅ All tests passed" ;;
+              failed)      echo "❌ Some tests failed" ;;
+              parse_error) echo "⚠️ Could not parse test results" ;;
+              missing_log) echo "⚠️ Test log file missing" ;;
+              *)           echo "⚠️ Unknown status: ${STATUS:-unknown}" ;;
+            esac
+
+            echo ""
+            echo "| Metric | Count |"
+            echo "|--------|-------|"
+            echo "| Total Tests | ${TOTAL_TESTS:-0} |"
+            echo "| Passed Tests | ${PASSED_TESTS:-0} |"
+            echo "| Failed Tests | ${FAILED_TESTS:-0} |"
+            echo "| Ignored Tests | ${IGNORED_TESTS:-0} |"
+
+            if [[ -n "${FAILED_TEST_NAMES}" && "${FAILED_TESTS:-0}" != "0" ]]; then
+              echo ""
+              echo "#### Failed Tests"
+              tr ',' '\n' <<< "${FAILED_TEST_NAMES}" | sed '/^$/d' | while read -r t; do echo "* \`${t}\`"; done
+            fi
+
+            if [[ -n "${IGNORED_TEST_NAMES}" && "${IGNORED_TESTS:-0}" != "0" ]]; then
+              echo ""
+              echo "#### Ignored Tests"
+              tr ',' '\n' <<< "${IGNORED_TEST_NAMES}" | sed '/^$/d' | while read -r t; do echo "* \`${t}\`"; done
+            fi
+
+            # The summary is capped at 1 MiB per step; the full file is in
+            # the log of the step above and in the uploaded artifact.
+            if [[ -f "${diffs}" ]]; then
+              lines=$(wc -l < "${diffs}" | tr -d ' ')
+              echo ""
+              echo "<details><summary>regression.diffs (${lines} lines)</summary>"
+              echo ""
+              echo '````diff'
+              head -n 500 "${diffs}"
+              if [[ "${lines}" -gt 500 ]]; then
+                echo "... truncated; see the \"Check and Display Regression Diffs\" step"
+              fi
+              echo '````'
+              echo "</details>"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY" || true
 
       - name: Upload logs
         if: always()
@@ -310,4 +435,8 @@ jobs:
           name: jit-logs-${{ matrix.image }}-opt-${{ matrix.optimizer }}
           path: |
             build-logs/
+            test_results*.txt
+            src/test/regress/regression.out
+            src/test/regress/regression.diffs
+            src/test/regress/results/
           retention-days: ${{ env.LOG_RETENTION_DAYS }}
