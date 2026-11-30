@@ -285,7 +285,7 @@ bool		gp_enable_dqa_pruning = true;
 bool		gp_enable_agg_pushdown = false;
 bool		gp_dynamic_partition_pruning = true;
 bool		gp_composite_key_join_selectivity = true;
-bool		gp_analyze_hash_sample = false;
+bool		gp_analyze_hash_sample = true;
 bool		gp_log_dynamic_partition_pruning = false;
 bool		gp_cte_sharing = false;
 bool		gp_enable_relsize_collection = false;
@@ -1831,7 +1831,7 @@ struct config_bool ConfigureNamesBool_gp[] =
 			GUC_NOT_IN_SAMPLE
 		},
 		&gp_analyze_hash_sample,
-		false,
+		true,
 		NULL, NULL, NULL
 	},
 

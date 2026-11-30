@@ -203,6 +203,8 @@ static int	acquire_inherited_sample_rows(Relation onerel, int elevel,
 										  double *totalrows, double *totaldeadrows);
 /* GPDB: rows of the sample whose hashes ANALYZE keeps, see compute_hash_sample() */
 #define HASH_SAMPLE_ROWS	3000
+/* GPDB: and of tables with at least this many rows only */
+#define HASH_SAMPLE_MIN_TABLE_ROWS	20000
 
 static void compute_hash_sample(Relation onerel, int attr_cnt,
 								VacAttrStats **vacattrstats,
@@ -1063,7 +1065,7 @@ do_analyze_rel(Relation onerel, VacuumParams *params,
 								totalrows);
 		else if (gp_analyze_hash_sample && inh && Gp_role == GP_ROLE_DISPATCH &&
 				 onerel->rd_rel->relkind == RELKIND_PARTITIONED_TABLE &&
-				 totalrows >= 2)
+				 totalrows >= HASH_SAMPLE_MIN_TABLE_ROWS)
 		{
 			HeapTuple  *hrows = palloc(HASH_SAMPLE_ROWS * sizeof(HeapTuple));
 			double		htotalrows;
@@ -1457,13 +1459,15 @@ compare_hash_sample_rows(const void *a, const void *b)
  * all the columns, in all the rows. The planner combines only columns with
  * the same checksum, which ANALYZE stored together, for the same rows: not
  * after an ANALYZE of only some of them. The rows are ordered by their
- * values, so that a table of no more rows than that keeps the same ones in
- * the same order, and the same checksum, however it's analyzed.
+ * values, so that the same rows have the same checksum in whatever order
+ * they were sampled.
  *
- * Not for partitions: the planner seldom joins a partition by itself, and
- * their last slot is taken by hyperloglog counters. A partitioned table has
- * its own sample, even if its other statistics are merged from those of its
- * partitions (see do_analyze_rel()).
+ * Not for tables of fewer than HASH_SAMPLE_MIN_TABLE_ROWS rows, whose joins
+ * cost little however they're estimated. Nor for partitions: the planner
+ * seldom joins a partition by itself, and their last slot is taken by
+ * hyperloglog counters. A partitioned table has its own sample, even if its
+ * other statistics are merged from those of its partitions (see
+ * do_analyze_rel()).
  */
 static void
 compute_hash_sample(Relation onerel, int attr_cnt, VacAttrStats **vacattrstats,
@@ -1478,7 +1482,8 @@ compute_hash_sample(Relation onerel, int attr_cnt, VacAttrStats **vacattrstats,
 	int			j;
 
 	if (!gp_analyze_hash_sample || Gp_role == GP_ROLE_EXECUTE ||
-		onerel->rd_rel->relispartition || numrows < 2 || totalrows < 2)
+		onerel->rd_rel->relispartition || numrows < 2 ||
+		totalrows < HASH_SAMPLE_MIN_TABLE_ROWS)
 		return;
 
 	/* The columns with the most distinct values */
