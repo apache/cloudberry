@@ -2453,9 +2453,9 @@ def impl(context, query, dbname, host, port):
     cmd.run(validateAfter=True)
     context.stdout_message = cmd.get_stdout()
 
-@when('The user runs psql "{psql_cmd}" against database "{dbname}" when utility mode is set to {utility_mode}')
-@then('The user runs psql "{psql_cmd}" against database "{dbname}" when utility mode is set to {utility_mode}')
-@given('The user runs psql "{psql_cmd}" against database "{dbname}" when utility mode is set to {utility_mode}')
+@when('The user runs psql "{psql_cmd}" against database "{dbname}" when utility mode is set to "{utility_mode}"')
+@then('The user runs psql "{psql_cmd}" against database "{dbname}" when utility mode is set to "{utility_mode}"')
+@given('The user runs psql "{psql_cmd}" against database "{dbname}" when utility mode is set to "{utility_mode}"')
 def impl(context, psql_cmd, dbname, utility_mode):
     if utility_mode == "True":
         cmd = "PGOPTIONS=\'-c gp_role=utility\' psql -d \'{}\' {};".format(dbname, psql_cmd)
