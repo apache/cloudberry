@@ -60,7 +60,10 @@ insert into gpsd_foo values(2, chr(1000));
 insert into gpsd_foo values(3, chr(105));
 insert into gpsd_foo values(4, 'a \ and a "');
 insert into gpsd_foo values(5, 'z''world''');
+-- with the hashes ANALYZE keeps for columns with many values
+set gp_analyze_hash_sample = on;
 analyze gpsd_foo;
+reset gp_analyze_hash_sample;
 -- start_ignore
 -- end_ignore
 \c regression
