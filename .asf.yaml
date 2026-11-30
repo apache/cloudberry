@@ -102,22 +102,43 @@ github:
           - rat-check
           - Build Apache Cloudberry RPM
           - RPM Install Test Apache Cloudberry
+          - ic-cbdb-parallel
+          - ic-contrib
+          - ic-datalake-fdw
+          - ic-diskquota
+          - ic-expandshrink
+          - ic-fixme
           - ic-good-opt-off
           - ic-good-opt-on
+          - ic-gpcontrib
+          - ic-isolation2
+          - ic-isolation2-crash
+          - ic-isolation2-hot-standby
+          - ic-orca-parallel
+          - ic-parallel-retrieve-cursor
+          - ic-pl-modules
+          - ic-recovery
+          - ic-singlenode
+          - ic-tap
+          - ic-walrep
           - pax-ic-good-opt-off
           - pax-ic-good-opt-on
           - pax-ic-isolation2-opt-off
           - pax-ic-isolation2-opt-on
-          - ic-expandshrink
-          - ic-singlenode
-          - ic-resgroup-v2
-          - ic-contrib
-          - ic-gpcontrib
-          - ic-fixme
-          - ic-isolation2
-          - ic-isolation2-crash
-          - ic-parallel-retrieve-cursor
           - Generate Apache Cloudberry Build Report
+          - Build Apache Cloudberry
+          - ic-contrib-extra
+          - ic-gp-distribution-policy
+          - pax-unit-test
+          - Build Apache Cloudberry DEB
+          - DEB Install Test Apache Cloudberry
+          - ic-deb-contrib
+          - ic-deb-good-opt-off
+          - ic-deb-good-opt-on
+          - ic-deb-gpcontrib
+          - pax-ic-deb-good-opt-off
+          - pax-ic-deb-good-opt-on
+          - SQLancer
 
       # Pull request review requirements
       required_pull_request_reviews:
@@ -137,6 +158,52 @@ github:
 
     # Branch protection for REL_2_STABLE release branch
     REL_2_STABLE:
+      # Require status checks to pass before merging
+      required_status_checks:
+        # Require branches to be up to date before merging
+        strict: true
+
+        # Required status checks that must pass (exact job names, as on
+        # main above)
+        contexts:
+          - rat-check
+          - Build Apache Cloudberry RPM
+          - RPM Install Test Apache Cloudberry
+          - ic-cbdb-parallel
+          - ic-contrib
+          - ic-diskquota
+          - ic-expandshrink
+          - ic-fixme
+          - ic-good-opt-off
+          - ic-good-opt-on
+          - ic-gpcontrib
+          - ic-isolation2
+          - ic-isolation2-crash
+          - ic-isolation2-hot-standby
+          - ic-orca-parallel
+          - ic-parallel-retrieve-cursor
+          - ic-pl-modules
+          - ic-recovery
+          - ic-singlenode
+          - ic-tap
+          - pax-ic-good-opt-off
+          - pax-ic-good-opt-on
+          - pax-ic-isolation2-opt-off
+          - pax-ic-isolation2-opt-on
+          - Generate Apache Cloudberry Build Report
+          - Build Apache Cloudberry
+          - Build Apache Cloudberry DEB
+          - DEB Install Test Apache Cloudberry
+          - ic-deb-contrib
+          - ic-deb-good-opt-off
+          - ic-deb-good-opt-on
+          - ic-deb-gpcontrib
+          - pax-ic-deb-good-opt-off
+          - pax-ic-deb-good-opt-on
+          - Build Baseline RPM
+          - Build Current RPM
+          - Binary Swap Test
+
       # Pull request review requirements
       required_pull_request_reviews:
         # Require new reviews when new commits are pushed
