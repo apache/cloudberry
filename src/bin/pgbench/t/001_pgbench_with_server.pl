@@ -1361,7 +1361,10 @@ $node->safe_psql('postgres',
 
 # Serialization error and retry
 
-local $ENV{PGOPTIONS} = "-c default_transaction_isolation=repeatable\\ read";
+# Cloudberry: keep gp_role=utility, or the utility-mode node rejects the
+# connection.
+local $ENV{PGOPTIONS} =
+  "-c gp_role=utility -c default_transaction_isolation=repeatable\\ read";
 
 # Check that we have a serialization error and the same random value of the
 # delta variable in the next try
@@ -1446,7 +1449,8 @@ SELECT pg_advisory_unlock_all();
 
 $node->safe_psql('postgres', 'DELETE FROM first_client_table;');
 
-local $ENV{PGOPTIONS} = "-c default_transaction_isolation=read\\ committed";
+local $ENV{PGOPTIONS} =
+  "-c gp_role=utility -c default_transaction_isolation=read\\ committed";
 
 # Deadlock error and retry
 
