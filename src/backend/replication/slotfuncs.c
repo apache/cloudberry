@@ -26,6 +26,9 @@
 #include "utils/pg_lsn.h"
 #include "utils/resowner.h"
 
+/* Cloudberry */
+#include "cdb/cdbreplication.h"
+
 static void
 warn_slot_only_created_on_segment(const char *name) {
 	ereport(WARNING,
@@ -952,4 +955,18 @@ Datum
 pg_copy_physical_replication_slot_b(PG_FUNCTION_ARGS)
 {
 	return copy_replication_slot(fcinfo, false);
+}
+
+/*
+ * Cloudberry: cluster-wide slot creation needs create_logical_replication_slot(),
+ * and a static function can only be called from its own file.
+ */
+void
+CdbCreateLogicalReplicationSlot(char *name, char *plugin,
+								bool temporary, bool two_phase,
+								XLogRecPtr restart_lsn,
+								bool find_startpoint)
+{
+	create_logical_replication_slot(name, plugin, temporary, two_phase,
+									restart_lsn, find_startpoint);
 }
