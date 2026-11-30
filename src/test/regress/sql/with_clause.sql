@@ -539,6 +539,17 @@ with c as (select 1 as x)
 select x, random() >= 0 as r from c
 union all
 select x, random() >= 0 from c, gp_dist_random('gp_id');
+-- a LIMIT that can stop early: inlined, as a shared CTE would be computed
+-- whole first
+explain (costs off)
+with c as (select a, b from cte_auto)
+select * from c c1 join c c2 using (a) limit 5;
+-- but not below an ORDER BY, which needs all the rows anyway: shared
+explain (costs off)
+with c as (select a, b from cte_auto)
+select * from c c1 join c c2 using (a) order by a limit 5;
+with c as (select a, b from cte_auto)
+select * from c c1 join c c2 using (a) order by a limit 5;
 reset gp_cte_sharing;
 reset optimizer;
 drop table cte_auto;

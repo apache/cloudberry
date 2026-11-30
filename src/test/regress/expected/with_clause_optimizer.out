@@ -2583,6 +2583,58 @@ select x, random() >= 0 from c, gp_dist_random('gp_id');
  1 | t
 (4 rows)
 
+-- a LIMIT that can stop early: inlined, as a shared CTE would be computed
+-- whole first
+explain (costs off)
+with c as (select a, b from cte_auto)
+select * from c c1 join c c2 using (a) limit 5;
+                             QUERY PLAN                              
+---------------------------------------------------------------------
+ Limit
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Limit
+               ->  Hash Join
+                     Hash Cond: (cte_auto.a = c2.a)
+                     ->  Seq Scan on cte_auto
+                     ->  Hash
+                           ->  Subquery Scan on c2
+                                 ->  Seq Scan on cte_auto cte_auto_1
+ Optimizer: Postgres query optimizer
+(10 rows)
+
+-- but not below an ORDER BY, which needs all the rows anyway: shared
+explain (costs off)
+with c as (select a, b from cte_auto)
+select * from c c1 join c c2 using (a) order by a limit 5;
+                                 QUERY PLAN                                 
+----------------------------------------------------------------------------
+ Limit
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         Merge Key: share0_ref2.a
+         ->  Limit
+               ->  Sort
+                     Sort Key: share0_ref2.a
+                     ->  Hash Join
+                           Hash Cond: (share0_ref2.a = c2.a)
+                           ->  Shared Scan (share slice:id 1:0)
+                           ->  Hash
+                                 ->  Subquery Scan on c2
+                                       ->  Shared Scan (share slice:id 1:0)
+                                             ->  Seq Scan on cte_auto
+ Optimizer: Postgres query optimizer
+(14 rows)
+
+with c as (select a, b from cte_auto)
+select * from c c1 join c c2 using (a) order by a limit 5;
+ a | b | b 
+---+---+---
+ 1 | 1 | 1
+ 2 | 2 | 2
+ 3 | 3 | 3
+ 4 | 4 | 4
+ 5 | 5 | 5
+(5 rows)
+
 reset gp_cte_sharing;
 reset optimizer;
 drop table cte_auto;

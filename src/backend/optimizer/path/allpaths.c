@@ -3370,6 +3370,26 @@ set_tablefunc_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
 }
 
 /*
+ * Can the query stop before computing all of its rows? With a LIMIT, or as
+ * a cursor planned for fast start, only some rows are fetched
+ * (root->tuple_fraction > 0); but an ORDER BY, grouping, aggregates,
+ * DISTINCT or window functions need all the rows below them anyway.
+ */
+static bool
+query_can_stop_early(PlannerInfo *root)
+{
+	Query	   *parse = root->parse;
+
+	if (root->tuple_fraction <= 0.0)
+		return false;
+	if (parse->sortClause || parse->groupClause || parse->groupingSets ||
+		parse->hasAggs || parse->havingQual || parse->distinctClause ||
+		parse->hasWindowFuncs || parse->setOperations)
+		return false;
+	return true;
+}
+
+/*
  * Would push_down_restrict() push any of the quals of this CTE reference
  * into the CTE query? Unlike push_down_restrict(), this doesn't change
  * anything.
@@ -3581,8 +3601,13 @@ set_cte_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
 			 * copy. So share only the references that have no quals that could
 			 * be pushed down; the others are planned as separate subqueries
 			 * with their quals pushed down, as without sharing.
+			 *
+			 * Nor if the query can stop early, at a LIMIT: an inlined CTE
+			 * stops with it, but a shared one is computed whole before any
+			 * reference reads it.
 			 */
 			if (!is_shared && root->config->cte_sharing_auto &&
+				!query_can_stop_early(root) &&
 				cte->cterefcount > 1 && !contain_volatile_function &&
 				!cte->cterecursive && subquery->commandType == CMD_SELECT)
 			{
