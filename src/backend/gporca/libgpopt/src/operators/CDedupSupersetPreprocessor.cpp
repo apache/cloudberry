@@ -165,7 +165,9 @@ CDedupSupersetPreprocessor::ChildExprFullSuperset(CMemoryPool *mp,
 	ULONG *pul = eqcrmaps->Find(&tdikey);
 	if (!pul)
 	{
-		// new find superset, register it
+		// new find superset, register it; the entry holds a reference of
+		// its own, as tdikey releases the one we have
+		tdimid->AddRef();
 		eqcrmaps->Insert(GPOS_NEW(mp) TableDescIdent(tdimid, ulidx_subany,
 													 pop_ident->Pcr()->Id()),
 						 GPOS_NEW(mp) ULONG(ul));

@@ -69,7 +69,10 @@ CPhysicalCTEProducer::CPhysicalCTEProducer(CMemoryPool *mp, ULONG id,
 				unused_inc++;
 			}
 		}
-		
+
+		// Cloudberry: the kept columns were copied into m_pdrgpcr, so drop
+		// the reference the caller passed in.
+		colref_array->Release();
 	} else {
 		m_pdrgpcr = colref_array;
 		m_pcrs = GPOS_NEW(mp) CColRefSet(mp, m_pdrgpcr);

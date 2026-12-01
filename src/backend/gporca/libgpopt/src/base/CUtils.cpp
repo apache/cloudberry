@@ -3894,6 +3894,8 @@ CUtils::PdrgpcrCopy(CMemoryPool *mp, CColRefArray *colref_array,
 			{
 				(const_cast<CColRefArray *>(crarray))
 					->Append(new_colref);
+				// the map already has this key
+				GPOS_DELETE(producer_cid);
 			}
 		}
 	}
