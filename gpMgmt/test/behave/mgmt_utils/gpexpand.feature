@@ -517,9 +517,11 @@ Feature: expand the cluster by adding more segments
         Then the number of segments have been saved
         When the user runs gpexpand with the latest gpexpand_inputfile with additional parameters "--silent"
         Then verify that the cluster has 3 new segments
+        And verify that segments have no dependency entries of "gp_matview_aux" objects
         When the user runs gpexpand to redistribute
         Then the numsegments of table "public.test_matview" is 4
         And distribution information from table "public.test_matview" and "public.test_matview_base" in "gptest" are the same
+        And the user runs psql with "-c 'DROP MATERIALIZED VIEW public.test_matview'" against database "gptest"
 
     @gpexpand_verify_partition_table
     Scenario: Verify should succeed when expand partition table
@@ -606,6 +608,8 @@ Feature: expand the cluster by adding more segments
         And the user runs psql with "-c 'create table t(a int)'" against database "gptest"
         And create event trigger function
 		And the user runs psql with "-c 'create event trigger log_alter on ddl_command_end execute function notcie_ddl()'" against database "gptest"
+        And the user runs psql with "-c 'create role evt_owner superuser'" against database "gptest"
+        And the user runs psql with "-c 'alter event trigger log_alter owner to evt_owner'" against database "gptest"
         And there are no gpexpand_inputfiles
         And the cluster is setup for an expansion on hosts "localhost"
         When the user runs gpexpand interview to add 1 new segment and 0 new host "ignored.host"
@@ -613,6 +617,9 @@ Feature: expand the cluster by adding more segments
         When the user runs gpexpand with the latest gpexpand_inputfile with additional parameters "--silent"
         Then verify that the cluster has 1 new segments
 		And the user runs psql with "-c 'alter table t add column b int'" against database "gptest"
+        And verify that segments have no dependency entries of "pg_event_trigger" objects
+        And the user runs psql with "-c 'drop function notcie_ddl() cascade'" against database "gptest"
+        And the user runs psql with "-c 'drop role evt_owner'" against database "gptest"
 
     @gpexpand_segment
     Scenario: expand a cluster and verify necessary catalog tables are copied to new segments
