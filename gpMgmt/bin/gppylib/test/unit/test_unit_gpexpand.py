@@ -10,6 +10,7 @@ from gppylib.gplog import *
 from gppylib.system.configurationInterface import GpConfigurationProvider
 from gppylib.system.environment import GpCoordinatorEnvironment
 from gppylib.db import dbconn
+from gppylib.gpcatalog import COORDINATOR_ONLY_TABLES_MAPPED, COORDINATOR_ONLY_TABLES_NON_MAPPED
 import io
 import sys
 
@@ -71,6 +72,46 @@ class GpExpand(GpTestCase):
         os.environ['COORDINATOR_DATA_DIRECTORY'] = self.previous_coordinator_data_directory
         sys.argv = self.old_sys_argv
         super(GpExpand, self).tearDown()
+
+    @patch('gpexpand.ExecuteSQLStatementsCommand')
+    @patch('gpexpand.Command')
+    @patch('gpexpand.SegmentStart')
+    @patch('gpexpand.catalog.getDatabaseList',
+           return_value=[['postgres'], ['template0'], ['template1'], ['gptest']])
+    def test_cleanup_new_segments_removes_dependencies_of_coordinator_only_objects(
+            self, m_dblist, m_segstart, m_command, m_execsql):
+        new_primary = Segment.initFromString("4|2|p|p|n|u|sdw3|sdw3|40002|/data/primary/gpseg2")
+        new_mirror = Segment.initFromString("5|2|m|m|n|u|sdw4|sdw4|50002|/data/mirror/gpseg2")
+        gp = object.__new__(self.subject.gpexpand)
+        gp.gparray = Mock()
+        gp.gparray.getExpansionSegDbList.return_value = [new_primary, new_mirror]
+        gp.dburl = Mock()
+        gp.newPrimaryCount = 1
+        gp.pool = Mock()
+        gp.logger = self.subject.logger
+        m_command.return_value.get_return_code.return_value = 0
+
+        with patch('gpexpand.dbconn.DbURL') as m_dburl:
+            gp.cleanup_new_segments()
+
+        # Every database except template0, on the new primary only
+        self.assertEqual(['postgres', 'template1', 'gptest'],
+                         [c[1]['dbname'] for c in m_dburl.call_args_list])
+        self.assertEqual({40002}, set(c[1]['port'] for c in m_dburl.call_args_list))
+        self.assertEqual(3, m_execsql.call_count)
+
+        statements = m_execsql.call_args[1]['sqlCommandList']
+        depend = [s for s in statements if 'pg_catalog.pg_depend ' in s]
+        shdepend = [s for s in statements if 'pg_catalog.pg_shdepend ' in s]
+        self.assertEqual(1, len(depend))
+        self.assertEqual(1, len(shdepend))
+        self.assertTrue(depend[0].startswith('delete from pg_catalog.pg_depend where classid in ('))
+        self.assertTrue(shdepend[0].startswith('delete from pg_catalog.pg_shdepend where classid in ('))
+        # pg_shdepend is shared by all databases, only touch the current one
+        self.assertIn('datname = current_database()', shdepend[0])
+        for tab in COORDINATOR_ONLY_TABLES_MAPPED + COORDINATOR_ONLY_TABLES_NON_MAPPED:
+            self.assertIn("'pg_catalog.%s'::regclass" % tab, depend[0])
+            self.assertIn("'pg_catalog.%s'::regclass" % tab, shdepend[0])
 
     def test_stop_new_primary_segments_uses_configured_shutdown_mode(self):
         segment_template = self.subject.SegmentTemplate.__new__(self.subject.SegmentTemplate)

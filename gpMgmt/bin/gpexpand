@@ -1474,7 +1474,21 @@ class gpexpand:
         """
         delete_statements = ["delete from pg_catalog.%s" % tab for tab in COORDINATOR_ONLY_TABLES_MAPPED]
         truncate_statements = ["truncate pg_catalog.%s" % tab for tab in COORDINATOR_ONLY_TABLES_NON_MAPPED]
-        statements = delete_statements + truncate_statements
+        """
+        The new segments are copies of the coordinator, so they also have the
+        pg_depend and pg_shdepend entries of the objects in those tables, such
+        as gp_matview_aux -> pg_class or the owner of an event trigger. Remove
+        them too, otherwise dropping the referenced object on a new segment
+        looks up an object that no longer exists there and fails.
+        """
+        classids = ", ".join("'pg_catalog.%s'::regclass" % tab
+                             for tab in COORDINATOR_ONLY_TABLES_MAPPED + COORDINATOR_ONLY_TABLES_NON_MAPPED)
+        depend_statements = [
+            "delete from pg_catalog.pg_depend where classid in (%s)" % classids,
+            "delete from pg_catalog.pg_shdepend where classid in (%s) and dbid = "
+            "(select oid from pg_catalog.pg_database where datname = current_database())" % classids,
+        ]
+        statements = delete_statements + truncate_statements + depend_statements
         """
           Connect to each database in the new segments, and clean up the catalog tables.
         """
