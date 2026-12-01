@@ -422,13 +422,13 @@ CExpressionTest::EresUnittest_BitmapGet()
 	pexprBitmapTableGet->OsPrint(oss);
 
 	CWStringConst strExpectedDebugPrint(GPOS_WSZ_LIT(
-		"+--CLogicalBitmapTableGet , Table Name: (\"MyTable\"), Columns: [\"ColRef_0001\" (1), \"ColRef_0002\" (2), \"ColRef_0003\" (3)]\n"
+		"+--CLogicalBitmapTableGet , Table Name: (\"MyTable\"), Columns: [\"ColRef_0001\" (1,Used), \"ColRef_0002\" (2,Used), \"ColRef_0003\" (3,Used)]\n"
 		"   |--CScalarCmp (=)\n"
-		"   |  |--CScalarIdent \"ColRef_0000\" (0)\n"
+		"   |  |--CScalarIdent \"ColRef_0000\" (0,Used)\n"
 		"   |  +--CScalarConst (20)\n"
 		"   +--CScalarBitmapIndexProbe   Bitmap Index Name: (\"T_a\")\n"
 		"      +--CScalarCmp (=)\n"
-		"         |--CScalarIdent \"ColRef_0000\" (0)\n"
+		"         |--CScalarIdent \"ColRef_0000\" (0,Used)\n"
 		"         +--CScalarConst (20)\n"));
 
 	GPOS_UNITTEST_ASSERT(str.Equals(&strExpectedDebugPrint));
@@ -454,7 +454,7 @@ CExpressionTest::EresUnittest_BitmapGet()
 		// clang-format off
 		"+--CScalarBitmapIndexProbe   Bitmap Index Name: (\"T_a\")\n"
 		"   +--CScalarCmp (=)\n"
-		"      |--CScalarIdent \"ColRef_0000\" (0)\n"
+		"      |--CScalarIdent \"ColRef_0000\" (0,Used)\n"
 		"      +--CScalarConst (20)\n"
 		// clang-format on
 		));
