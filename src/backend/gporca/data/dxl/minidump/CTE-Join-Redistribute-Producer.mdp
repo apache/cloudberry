@@ -440,7 +440,7 @@ with v as (select * from t1) select * from v v1, v v2 where v1.b=v2.b;
               <dxl:Ident ColId="19" ColName="b" TypeMdid="0.23.1.0"/>
             </dxl:ProjElem>
           </dxl:ProjList>
-          <dxl:CTEProducer CTEId="0" Columns="0,1">
+          <dxl:CTEProducer CTEId="0" Columns="0,1" ColIdxMap="0,1">
             <dxl:Properties>
               <dxl:Cost StartupCost="0" TotalCost="431.030910" Rows="1000.000000" Width="1"/>
             </dxl:Properties>
