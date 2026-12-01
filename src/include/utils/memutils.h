@@ -122,9 +122,9 @@ extern bool MemoryContextIsEmpty(MemoryContext context);
 /* Statistics */
 extern Size MemoryContextGetCurrentUsage(MemoryContext context);
 extern Size MemoryContextGetPeakUsage(MemoryContext context);
-extern bool MemoryContextStartPeakUsageTracking(MemoryContext context);
+extern void MemoryContextStartMemTracking(MemoryContext context);
 extern Size MemoryContextSetPeakUsage(MemoryContext context, Size nbytes);
-extern void MemoryContextReparentPeakUsage(MemoryContext cxt, MemoryContext new_parent);
+extern void MemoryContextRebindMemTrackers(MemoryContext cxt, MemoryContext new_parent);
 
 #define MemoryContextDelete(context)    (MemoryContextDeleteImpl(context, __FILE__, PG_FUNCNAME_MACRO, __LINE__))
 extern void MemoryContextDeleteImpl(MemoryContext context, const char* sfile, const char *func, int sline);
@@ -156,23 +156,29 @@ extern void HandleLogMemoryContextInterrupt(void);
 extern void ProcessLogMemoryContextInterrupt(void);
 
 static inline void
-IncMcxtTrackerGroupCurrentUsage(MemoryContextPeakTrackerGroup g, Size mem_diff)
+IncMemAllocForTracker(MemoryContext cxt, Size mem_diff)
 {
-	while (g)
+	MemCxtSubtreeAllocTracker *t;
+
+	t = cxt->memTracker;
+	while (t)
 	{
-		g->currentUsage += mem_diff;
-		g->peakUsage = Max(g->peakUsage, g->currentUsage);
-		g = g->parentGroup;
+		t->currentUsage += mem_diff;
+		t->peakUsage = Max(t->peakUsage, t->currentUsage);
+		t = t->parent;
 	}
 }
 
 static inline void
-DecMcxtTrackerGroupCurrentUsage(MemoryContextPeakTrackerGroup g, Size mem_diff)
+DecMemAllocForTracker(MemoryContext cxt, Size mem_diff)
 {
-	while (g)
+	MemCxtSubtreeAllocTracker *t;
+
+	t = cxt->memTracker;
+	while (t)
 	{
-		g->currentUsage -= mem_diff;
-		g = g->parentGroup;
+		t->currentUsage -= mem_diff;
+		t = t->parent;
 	}
 }
 
