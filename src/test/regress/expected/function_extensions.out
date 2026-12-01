@@ -328,6 +328,18 @@ select * from srf_testtab, srf_on_all_segments() where srf_on_all_segments = srf
  foo 0 | foo 0
 (2 rows)
 
+-- A correlated subquery over a UNION ALL of coordinator and segment functions
+-- must be rejected during planning, before a segment Motion can be rescanned.
+CREATE VIEW srf_exec_location_union AS
+SELECT * FROM srf_on_coordinator() x UNION ALL SELECT * FROM srf_on_all_segments() x;
+CREATE VIEW
+\set VERBOSITY sqlstate
+EXPLAIN (COSTS OFF) SELECT outer_t.t, (SELECT count(*) FROM srf_exec_location_union WHERE x = outer_t.t) FROM srf_testtab AS outer_t;
+ERROR:  0A000
+\set VERBOSITY default
+DROP VIEW srf_exec_location_union;
+DROP VIEW
+
 -- And with EXEUCTE ON ANY.
 create function test_srf () returns setof text as $$
 begin

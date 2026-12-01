@@ -3282,7 +3282,9 @@ create_functionscan_path(PlannerInfo *root, RelOptInfo *rel,
 				 * rescanned for each outer row.
 				 */
 				if (contain_outer_params || root->is_correlated_subplan)
-					elog(ERROR, "cannot execute EXECUTE ON ALL SEGMENTS function in a subquery with arguments from outer query");
+					ereport(ERROR,
+							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+							 errmsg("cannot execute EXECUTE ON ALL SEGMENTS function in a subquery with arguments from outer query")));
 				CdbPathLocus_MakeStrewn(&pathnode->locus,
 										getgpsegmentCount(),
 										0);
