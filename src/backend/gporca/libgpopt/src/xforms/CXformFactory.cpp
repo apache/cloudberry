@@ -144,11 +144,8 @@ CXformFactory::Instantiate()
 	Add(GPOS_NEW(m_mp) CXformExpandNAryJoinMinCard(m_mp));
 	Add(GPOS_NEW(m_mp) CXformExpandNAryJoinDP(m_mp));
 	Add(GPOS_NEW(m_mp) CXformGet2TableScan(m_mp));
-	Add(GPOS_NEW(m_mp) CXformGet2ParallelTableScan(m_mp));
 	Add(GPOS_NEW(m_mp) CXformIndexGet2IndexScan(m_mp));
 	Add(GPOS_NEW(m_mp) CXformDynamicGet2DynamicTableScan(m_mp));
-	Add(GPOS_NEW(m_mp) CXformDynamicGet2AppendTableScan(m_mp));
-	Add(GPOS_NEW(m_mp) CXformDynamicGet2ParallelAppendTableScan(m_mp));
 	Add(GPOS_NEW(m_mp) CXformDynamicIndexGet2DynamicIndexScan(m_mp));
 	Add(GPOS_NEW(m_mp) CXformImplementSequence(m_mp));
 	Add(GPOS_NEW(m_mp) CXformImplementConstTableGet(m_mp));
@@ -246,13 +243,11 @@ CXformFactory::Instantiate()
 	Add(GPOS_NEW(m_mp) CXformPushGbWithHavingBelowJoin(m_mp));
 	Add(GPOS_NEW(m_mp) CXformPushGbBelowUnion(m_mp));
 	Add(GPOS_NEW(m_mp) CXformPushGbBelowUnionAll(m_mp));
-	Add(GPOS_NEW(m_mp) CXformPushPartialAggBelowJoin(m_mp));
 	Add(GPOS_NEW(m_mp) CXformSplitGbAgg(m_mp));
 	Add(GPOS_NEW(m_mp) CXformSplitGbAggDedup(m_mp));
 	Add(GPOS_NEW(m_mp) CXformSplitDQA(m_mp));
 	Add(GPOS_NEW(m_mp) CXformSequenceProject2Apply(m_mp));
 	Add(GPOS_NEW(m_mp) CXformImplementSequenceProject(m_mp));
-	Add(GPOS_NEW(m_mp) CXformImplementHashSequenceProject(m_mp));
 	Add(GPOS_NEW(m_mp) CXformImplementAssert(m_mp));
 	Add(GPOS_NEW(m_mp) CXformCTEAnchor2Sequence(m_mp));
 	Add(GPOS_NEW(m_mp) CXformCTEAnchor2TrivialSelect(m_mp));
@@ -308,6 +303,12 @@ CXformFactory::Instantiate()
 	Add(GPOS_NEW(m_mp) CXformFullOuterJoin2HashJoin(m_mp));
 	Add(GPOS_NEW(m_mp) CXformFullJoinCommutativity(m_mp));
 	Add(GPOS_NEW(m_mp) CXformSplitWindowFunc(m_mp));
+	// Cloudberry: in the order of CXform::EXformId, see there
+	Add(GPOS_NEW(m_mp) CXformGet2ParallelTableScan(m_mp));
+	Add(GPOS_NEW(m_mp) CXformDynamicGet2AppendTableScan(m_mp));
+	Add(GPOS_NEW(m_mp) CXformDynamicGet2ParallelAppendTableScan(m_mp));
+	Add(GPOS_NEW(m_mp) CXformPushPartialAggBelowJoin(m_mp));
+	Add(GPOS_NEW(m_mp) CXformImplementHashSequenceProject(m_mp));
 
 	GPOS_ASSERT(nullptr != m_rgpxf[CXform::ExfSentinel - 1] &&
 				"Not all xforms have been instantiated");
