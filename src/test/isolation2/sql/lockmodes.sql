@@ -399,6 +399,9 @@ ALTER SYSTEM SET gp_enable_global_deadlock_detector TO on;
 -- 2. The firs part of test is with
 --    gp_enable_global_deadlock_detector on
 
+-- A sublink has a NULL testexpr; checking it must not crash parse analysis.
+1: SELECT 1 FROM t_lockmods WHERE EXISTS (SELECT 1) LIMIT 0 FOR NO KEY UPDATE;
+
 -- 2.1 test for heap tables
 
 -- 2.1.1 select for (update|share|no key update |key share) should hold ExclusiveLock on range tables
