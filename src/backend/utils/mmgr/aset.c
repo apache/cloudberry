@@ -482,7 +482,7 @@ AllocSetContextCreateInternal(MemoryContext parent,
 			((MemoryContext) set)->mem_allocated =
 				set->keeper->endptr - ((char *) set);
 
-			IncMcxtTrackerGroupCurrentUsage(((MemoryContext) set)->trackerGroup, set->header.mem_allocated);
+			IncMemAllocForTracker(((MemoryContext) set), set->header.mem_allocated);
 
 			return (MemoryContext) set;
 		}
@@ -583,7 +583,7 @@ AllocSetContextCreateInternal(MemoryContext parent,
 
 	((MemoryContext) set)->mem_allocated = firstBlockSize;
 
-	IncMcxtTrackerGroupCurrentUsage(((MemoryContext) set)->trackerGroup, firstBlockSize);
+	IncMemAllocForTracker(((MemoryContext) set), firstBlockSize);
 
 	return (MemoryContext) set;
 }
@@ -664,7 +664,8 @@ AllocSetReset(MemoryContext context)
 		block = next;
 	}
 
-	DecMcxtTrackerGroupCurrentUsage(context->trackerGroup, was_allocated - context->mem_allocated);
+	Assert(was_allocated >= context->mem_allocated);
+	DecMemAllocForTracker(context, was_allocated - context->mem_allocated);
 
 	Assert(context->mem_allocated == keepersize);
 
@@ -685,7 +686,6 @@ AllocSetDelete(MemoryContext context)
 	AllocSet	set = (AllocSet) context;
 	AllocBlock	block = set->blocks;
 	Size		keepersize PG_USED_FOR_ASSERTS_ONLY;
-	Size        was_allocated = context->mem_allocated;
 
 	Assert(AllocSetIsValid(set));
 
@@ -711,12 +711,6 @@ AllocSetDelete(MemoryContext context)
 		 */
 		if (!context->isReset)
 			MemoryContextResetOnly(context);
-
-		/*
-		 * MemoryContextResetOnly may decrement from trackerGroup, released
-		 * memory size, so use context mem_allocated
-		 */
-		DecMcxtTrackerGroupCurrentUsage(context->trackerGroup, context->mem_allocated);
 
 		/*
 		 * If the freelist is full, just discard what's already in it.  See
@@ -764,12 +758,6 @@ AllocSetDelete(MemoryContext context)
 	}
 
 	Assert(context->mem_allocated == keepersize);
-
-	/*
-	 * MemoryContextResetOnly (ASetReset) wasn't called so we must decrement
-	 * from usageGrop all size of allocated memory.
-	 */
-	DecMcxtTrackerGroupCurrentUsage(context->trackerGroup, was_allocated);
 
 	/* Finally, free the context header, including the keeper block */
 	gp_free(set);
@@ -829,7 +817,7 @@ AllocSetAlloc(MemoryContext context, Size size)
 			return NULL;
 
 		context->mem_allocated += blksize;
-		IncMcxtTrackerGroupCurrentUsage(context->trackerGroup, blksize);
+		IncMemAllocForTracker(context, blksize);
 
 		block->aset = set;
 		block->freeptr = block->endptr = ((char *) block) + blksize;
@@ -1043,7 +1031,7 @@ AllocSetAlloc(MemoryContext context, Size size)
 			return NULL;
 
 		context->mem_allocated += blksize;
-		IncMcxtTrackerGroupCurrentUsage(context->trackerGroup, blksize);
+		IncMemAllocForTracker(context, blksize);
 
 		block->aset = set;
 		block->freeptr = ((char *) block) + ALLOC_BLOCKHDRSZ;
@@ -1154,7 +1142,7 @@ AllocSetFree(void *pointer)
 			block->next->prev = block->prev;
 
 		set->header.mem_allocated -= block->endptr - ((char *) block);
-		DecMcxtTrackerGroupCurrentUsage(set->header.trackerGroup, block->endptr - ((char *) block));
+		DecMemAllocForTracker(((MemoryContext) set), block->endptr - ((char *) block));
 
 #ifdef CLOBBER_FREED_MEMORY
 		wipe_mem(block, block->freeptr - ((char *) block));
@@ -1313,8 +1301,8 @@ AllocSetRealloc(void *pointer, Size size)
 		/* updated separately, not to underflow when (oldblksize > blksize) */
 		set->header.mem_allocated -= oldblksize;
 		set->header.mem_allocated += blksize;
-		DecMcxtTrackerGroupCurrentUsage(set->header.trackerGroup, oldblksize);
-		IncMcxtTrackerGroupCurrentUsage(set->header.trackerGroup, blksize);
+		DecMemAllocForTracker(((MemoryContext) set), oldblksize);
+		IncMemAllocForTracker(((MemoryContext) set), blksize);
 
 		block->freeptr = block->endptr = ((char *) block) + blksize;
 

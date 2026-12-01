@@ -178,11 +178,8 @@ static void MemoryContextStatsPrint(MemoryContext context, void *passthru,
 static pg_noinline void add_size_error(Size s1, Size s2) pg_attribute_noreturn();
 static pg_noinline void mul_size_error(Size s1, Size s2) pg_attribute_noreturn();
 
-static Size rebindContextTreeGroupRecurse(
-										  MemoryContext context,
-										  MemoryContextPeakTrackerGroup newGroup,
-										  bool isRootCxt,
-										  bool calcMemUsage);
+static Size rebindMemTrackers(MemoryContext context,
+							  MemCxtSubtreeAllocTracker *new_parent);
 
 
 /*
@@ -201,15 +198,15 @@ static Size rebindContextTreeGroupRecurse(
 #define AssertNotInCriticalSection(context)
 #endif
 
-#define IsTrackerGroupOwner(cxt) (cxt && cxt->trackerGroup ? cxt->trackerGroup->owner == cxt : false)
+#define IsCxtTrackerOwner(cxt) (cxt && cxt->memTracker ? cxt->memTracker->owner == cxt : false)
 
-#define ValidateMemoryContextTrackerGroupOwner(context) \
+#define MemoryContextIsValidTrackerOwner(context) \
 do { \
 	AssertArg(MemoryContextIsValid(context)); \
-	if (!IsTrackerGroupOwner(context)) \
+	if (!IsCxtTrackerOwner(context)) \
 		ereport(ERROR, \
 				(errcode(ERRCODE_INTERNAL_ERROR), \
-				 errmsg("given context is not an tracker group owner") \
+				 errmsg("given context is not tracked with memory usage as root of subtree") \
 				 )); \
 } while (0)
 
@@ -449,9 +446,6 @@ MemoryContextResetChildren(MemoryContext context)
 void
 MemoryContextDeleteImpl(MemoryContext context, const char* sfile, const char *func, int sline)
 {
-	bool        isGroupOwner = false;
-	MemoryContextPeakTrackerGroup group;
-
 	Assert(MemoryContextIsValid(context));
 	/* We had better not be deleting TopMemoryContext ... */
 	Assert(context != TopMemoryContext);
@@ -481,8 +475,6 @@ MemoryContextDeleteImpl(MemoryContext context, const char* sfile, const char *fu
 	 * to the context tree.  Better a leak than a crash.
 	 */
 	MemoryContextSetParent(context, NULL);
-	group = context->trackerGroup;
-	isGroupOwner = IsTrackerGroupOwner(context);
 
 	/*
 	 * Also reset the context's ident pointer, in case it points into the
@@ -491,10 +483,13 @@ MemoryContextDeleteImpl(MemoryContext context, const char* sfile, const char *fu
 	 */
 	context->ident = NULL;
 
-	context->methods->delete_context(context);
+	Assert(context->firstchild == NULL);
+	DecMemAllocForTracker(context, context->mem_allocated);
+	if (IsCxtTrackerOwner(context))
+		pfree(context->memTracker);
+	context->memTracker = NULL;
 
-	if (isGroupOwner)
-		pfree(group);
+	context->methods->delete_context(context);
 
 	VALGRIND_DESTROY_MEMPOOL(context);
 }
@@ -612,11 +607,7 @@ MemoryContextSetParent(MemoryContext context, MemoryContext new_parent)
 	if (new_parent == context->parent)
 		return;
 
-	/*
-	 * Reparent peak tracker group to prevent dangling pointer dereferences
-	 * under different conditions.
-	 */
-	MemoryContextReparentPeakUsage(context, new_parent);
+	MemoryContextRebindMemTrackers(context, new_parent);
 
 	/* Delink from existing parent, if any */
 	if (context->parent)
@@ -1207,7 +1198,7 @@ MemoryContextCreate(MemoryContext node,
 	node->name = name;
 	node->ident = NULL;
 	node->reset_cbs = NULL;
-	node->trackerGroup = NULL;
+	node->memTracker = NULL;
 
 	/* OK to link node into context tree */
 	if (parent)
@@ -1218,7 +1209,7 @@ MemoryContextCreate(MemoryContext node,
 		parent->firstchild = node;
 		/* inherit allowInCritSection flag from parent */
 		node->allowInCritSection = parent->allowInCritSection;
-		node->trackerGroup = parent->trackerGroup;
+		node->memTracker= parent->memTracker;
 	}
 	else
 	{
@@ -2048,81 +2039,47 @@ pchomp(const char *in)
 	return pnstrdup(in, n);
 }
 
-
-static MemoryContextPeakTrackerGroup
-initNewPeakTrackerGroup(MemoryContext context, MemoryContext parent)
-{
-	MemoryContextPeakTrackerGroup g;
-	MemoryContext groupHolderCxt = parent ? parent : TopMemoryContext;
-
-	/*
-	 * If context->trackerGroup points into the context's memory, it'll become
-	 * a danging pointer (for ex during MemorycontextDelete for the owner
-	 * context of trackerGroup Reset method may be performed firstly and right
-	 * after that trackerGroup points to freed memory, but the owner context
-	 * Delete method doesn't finished an accounting). So move trackerGroup
-	 * outside of the current context.
-	 */
-	g = MemoryContextAlloc(groupHolderCxt, sizeof(MemoryContextPeakTrackerGroupData));
-	memset(g, 0, sizeof(MemoryContextPeakTrackerGroupData));
-
-	g->owner = context;
-	g->parentGroup = NULL;
-	if (parent)
-		g->parentGroup = parent->trackerGroup;
-
-	return g;
-}
-
 /*
- * MemoryContextStartPeakUsageTracking
- * 		Init trackerGroup for peak usage memoery tracking if given context is reset.
- *		Return true if context is not a trackerGroup owner, otherwise false.
+ * MemoryContextStartMemTracking
+ * 		Idempotent init tracker for memory using when given context is reset and
+ * 		before setting child contexts
  */
-bool
-MemoryContextStartPeakUsageTracking(MemoryContext context)
+void
+MemoryContextStartMemTracking(MemoryContext context)
 {
-	MemoryContextPeakTrackerGroup group = NULL;
+	MemCxtSubtreeAllocTracker *tracker = NULL;
 
 	AssertArg(MemoryContextIsValid(context));
 
-	/* context already group owner - nothing to do */
-	if (context->trackerGroup && context->trackerGroup->owner == context)
-		return false;
+	/* preserve idempotentance of call */
+	if (IsCxtTrackerOwner(context))
+		return;
 
-	if (!context->isReset)
+	if (!context->isReset || context->firstchild != NULL)
 		ereport(ERROR,
 				(errcode(ERRCODE_INTERNAL_ERROR),
-				 errmsg("peak usage tracking allowed for newly created contexts")
+				 errmsg("memory tracking is allowed for newly created contexts without children")
 				 ));
 
-	/*
-	 * Context may belongs to group (after creation it belongs to parent
-	 * group), usage info for old group must be updated.
-	 */
-	DecMcxtTrackerGroupCurrentUsage(context->trackerGroup, context->mem_allocated);
-
-	group = initNewPeakTrackerGroup(context, context->parent);
-
-	/* update peak usage for new group (and it's parents) */
-	IncMcxtTrackerGroupCurrentUsage(group, context->mem_allocated);
-
-	context->trackerGroup = group;
-
-	return true;
+	tracker = MemoryContextAllocZero(TopMemoryContext, sizeof(MemCxtSubtreeAllocTracker));
+	tracker->parent = context->memTracker;
+	tracker->currentUsage = tracker->peakUsage = context->mem_allocated;
+	tracker->owner = context;
+	context->memTracker = tracker;
 }
+
 
 /*
  * MemoryContextGetPeakUsage
- *		Return peak number of bytes occupied by contexts within the trackerGroup
- *		Context must be an owner of trackerGroup
+ *      Return peak number of bytes occupied by context and all its descendants.
+ *      Context has to own tracker
  */
 Size
 MemoryContextGetPeakUsage(MemoryContext context)
 {
-	ValidateMemoryContextTrackerGroupOwner(context);
+	MemoryContextIsValidTrackerOwner(context);
 
-	return context->trackerGroup->peakUsage;
+	return context->memTracker->peakUsage;
 }
 
 /*
@@ -2139,10 +2096,10 @@ MemoryContextSetPeakUsage(MemoryContext context, Size nbytes)
 {
 	Size oldPeak = 0;
 
-	ValidateMemoryContextTrackerGroupOwner(context);
+	MemoryContextIsValidTrackerOwner(context);
 
-	oldPeak = context->trackerGroup->peakUsage;
-	context->trackerGroup->peakUsage = Max(context->trackerGroup->currentUsage, nbytes);
+	oldPeak = context->memTracker->peakUsage;
+	context->memTracker->peakUsage = Max(context->memTracker->currentUsage, nbytes);
 	/* TODO FIXME: should we propagate the diff oldPeak with new peak value to parents? */
 
 	return oldPeak;
@@ -2150,93 +2107,62 @@ MemoryContextSetPeakUsage(MemoryContext context, Size nbytes)
 
 /*
  * MemoryContextGetCurrentUsage
- *		Return current number of bytes occupied by contexts within the trackerGroup
- *		Context must be an owner of trackerGroup
+ *      Return current number of bytes occupied by context and all its descendants.
+ *      Context has to own tracker
  */
 Size
 MemoryContextGetCurrentUsage(MemoryContext context)
 {
-	ValidateMemoryContextTrackerGroupOwner(context);
+	MemoryContextIsValidTrackerOwner(context);
 
-	return context->trackerGroup->currentUsage;
+	return context->memTracker->currentUsage;
 }
 
 
 /*
- * MemoryContextReparentPeakUsage
- *		Performs context tracker group reparenting to a new parent. It's done
- *		for correct calculation of peak usage and also to keep valid references
- *		to trackerGroup within conetxts.
+ * MemoryContextRebindMemTrackers
+ *		Performs reparenting of memory tracker to a new parent. It's done for
+ *		correct calculation for memory and peak usage and also to keep valid
+ *		references to holding tracker within conetxts.
  */
 void
-MemoryContextReparentPeakUsage(MemoryContext cxt, MemoryContext new_parent)
+MemoryContextRebindMemTrackers(MemoryContext cxt, MemoryContext new_parent)
 {
-	MemoryContextPeakTrackerGroup newGroup = NULL;
-	MemoryContextPeakTrackerGroup prevCxtGroup = cxt->trackerGroup;
-	MemoryContextPeakTrackerGroup newParentGroup = new_parent ? new_parent->trackerGroup : NULL;
-	bool		cxtGroupOwner = IsTrackerGroupOwner(cxt);
-	Size		curAllocated = 0;
+	MemoryContext old_parent = cxt->parent;
+	Size		totalAllocSz;
 
-	/* both contexts belongs to the same peak tracker group (nulls too) */
-	if (cxt->trackerGroup == newParentGroup)
+	AssertArg(MemoryContextIsValid(cxt));
+
+	/*
+	 * both contexts track their memory consumption in the same memtracker
+	 * object or both track nothing (nulls too)
+	 */
+	if (new_parent && cxt->memTracker == new_parent->memTracker)
 		return;
 
-	if (cxtGroupOwner)
-		newGroup = initNewPeakTrackerGroup(cxt, new_parent);
-	else
-		newGroup = newParentGroup;
-
-	curAllocated = rebindContextTreeGroupRecurse(cxt, newGroup, true, true);
-
-	DecMcxtTrackerGroupCurrentUsage(prevCxtGroup, curAllocated);
-	IncMcxtTrackerGroupCurrentUsage(newGroup, curAllocated);
-
-	if (cxtGroupOwner)
-		pfree(prevCxtGroup);
+	totalAllocSz =
+		rebindMemTrackers(cxt, new_parent ? new_parent->memTracker : NULL);
+	if (old_parent)
+		DecMemAllocForTracker(old_parent, totalAllocSz);
+	if (new_parent)
+		IncMemAllocForTracker(new_parent, totalAllocSz);
 }
 
 static Size
-rebindContextTreeGroupRecurse(MemoryContext context,
-							  MemoryContextPeakTrackerGroup newGroup,
-							  bool isRootCxt,
-							  bool calcMemUsage)
+rebindMemTrackers(MemoryContext context, MemCxtSubtreeAllocTracker *new_tracker)
 {
-	Size		total = 0;
-	bool		isGroupOwner = IsTrackerGroupOwner(context);
+	Size		total;
 
-	if (isGroupOwner)
+	if (IsCxtTrackerOwner(context))
 	{
-		if (calcMemUsage)
-			total += context->trackerGroup->currentUsage;
-
-		/*
-		 * if context is an owner of top most group so all caclulcations are
-		 * done and we want only rebind child context links
-		 */
-		if (isRootCxt)
-		{
-			context->trackerGroup = newGroup;
-			calcMemUsage = false;
-		}
-		else
-		{
-			/*
-			 * founded subgroup - we only need to change the parent link (no
-			 * need to recurse)
-			 */
-			context->trackerGroup->parentGroup = newGroup;
-			return total;
-		}
-	}
-	else
-	{
-		if (calcMemUsage)
-			total += context->mem_allocated;
-		context->trackerGroup = newGroup;
+		context->memTracker->parent = new_tracker;
+		return context->memTracker->currentUsage;
 	}
 
+	context->memTracker = new_tracker;
+	total = context->mem_allocated;
 	for (MemoryContext child = context->firstchild; child != NULL; child = child->nextchild)
-		total += rebindContextTreeGroupRecurse(child, newGroup, false, calcMemUsage);
+		total += rebindMemTrackers(child, new_tracker);
 
 	return total;
 }

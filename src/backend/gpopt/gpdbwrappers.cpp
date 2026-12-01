@@ -2561,7 +2561,7 @@ gpdb::GPDBAllocSetContextCreate()
 		 * Declare it as accounting root so that we can call
 		 * MemoryContextGetCurrentUsage() on it.
 		 */
-		(void) MemoryContextStartPeakUsageTracking(cxt);
+		MemoryContextStartMemTracking(cxt);
 
 		return cxt;
 	}

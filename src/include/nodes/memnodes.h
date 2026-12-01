@@ -79,36 +79,27 @@ typedef struct MemoryContextMethods
 } MemoryContextMethods;
 
 /*
- * MemoryContextPeakTrackerGroupData is used to track peak usage of all memory
- * allocations and de-allocations performed within the MemoryContext belongs
- * to the same group based on context->mem_allocated.
+ * MemCxtSubtreeAllocTracker tracks allocated memory size for bound
+ * MemoryContext and all its descendants.
+ *
+ * parent: pointer to the memory tracker of the nearest parent MemoryContext.
+ * 
+ * owner: context owner for this tracker.
+ *
+ * currentUsage: currently allocated bytes in bound MemoryContext and all its
+ * descendants.
+ *
+ * peakUsage: max 'currentUsage' value ever held in the lifetime of this tracker.
  */
-typedef struct MemoryContextPeakTrackerGroupData *MemoryContextPeakTrackerGroup;	/* forward reference */
-
-/*
- * MemoryContextPeakTrackerGroupData fields
- *
- * owner: context owner of current peak tracker group (don't get confused
- * owner doesn't store the structure in self area, just pointer to it).
- *
- * parentGroup: the group that belongs to parent/ancestor context for context
- * owner of the child group (may be NULL). Usage info is propagated from child
- * to parent.
- *
- * currentUsage: tracks the current bytes allocated in all
- * of the MemoryContexts belongs to the same group.
- *
- * peakUsage: Maximum 'currentUsage' value ever held in the
- * lifetime of this group.
- */
-typedef struct MemoryContextPeakTrackerGroupData
+typedef struct MemCxtSubtreeAllocTracker
 {
 
-	MemoryContextPeakTrackerGroup parentGroup;
+	struct MemCxtSubtreeAllocTracker *parent;
 	MemoryContext owner;
 	Size		currentUsage;
 	Size		peakUsage;
-} MemoryContextPeakTrackerGroupData;
+} MemCxtSubtreeAllocTracker;
+
 
 typedef struct MemoryContextData
 {
@@ -133,7 +124,8 @@ typedef struct MemoryContextData
 #endif
 
 	MemoryContextCallback *reset_cbs;	/* list of reset/delete callbacks */
-	MemoryContextPeakTrackerGroup trackerGroup;
+	MemCxtSubtreeAllocTracker *memTracker;	/* memory tracker for current
+											 * context */
 } MemoryContextData;
 
 /* utils/palloc.h contains typedef struct MemoryContextData *MemoryContext */

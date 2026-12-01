@@ -1,7 +1,7 @@
-/* src/test/modules/test_mcxt_peak_tracker/test_mcxt_peak_tracker--1.0.sql */
+/* src/test/modules/test_mcxt_mem_tracker/test_mcxt_mem_tracker--1.0.sql */
 
 -- complain if script is sourced in psql, rather than via CREATE EXTENSION
-\echo Use "CREATE EXTENSION test_mcxt_peak_tracker" to load this file. \quit
+\echo Use "CREATE EXTENSION test_mcxt_mem_tracker" to load this file. \quit
 
 CREATE FUNCTION check_peak_usage_propagation()
 RETURNS BOOLEAN
@@ -13,7 +13,7 @@ RETURNS BOOLEAN
 AS 'MODULE_PATHNAME'
 LANGUAGE C;
 
-CREATE FUNCTION check_reparent()
+CREATE FUNCTION check_rebind()
 RETURNS BOOLEAN
 AS 'MODULE_PATHNAME'
 LANGUAGE C;
