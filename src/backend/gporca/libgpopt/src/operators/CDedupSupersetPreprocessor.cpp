@@ -156,6 +156,15 @@ CDedupSupersetPreprocessor::ChildExprFullSuperset(CMemoryPool *mp,
 	}
 	CColRefSet *colrefsets = pexpr_child0->DeriveOutputColumns();
 
+	// Cloudberry: the subquery may return an outer reference, e.g.
+	// "a IN (SELECT outer.b FROM t)", which is not one of the child's output
+	// columns and so not a column of the table to dedup on
+	if (!colrefsets->FMember(pop_subany->Pcr()))
+	{
+		tdimid->Release();
+		return;
+	}
+
 	// The colref(in CScalarSubqueryAny) must in the output
 	(void) colrefsets->ExtractIndex(pop_subany->Pcr(), &ulidx_subany);
 	GPOS_ASSERT(ulidx_subany != gpos::ulong_max);
@@ -206,6 +215,15 @@ CDedupSupersetPreprocessor::ChildExprFullSimplySubset(
 	}
 
 	CColRefSet *colrefsets = pexpr_subchild0->DeriveOutputColumns();
+
+	// Cloudberry: the subquery may return an outer reference, e.g.
+	// "a IN (SELECT outer.b FROM t)", which is not one of the child's output
+	// columns and so not a column of the table to dedup on
+	if (!colrefsets->FMember(pop_subany->Pcr()))
+	{
+		tdimid->Release();
+		return;
+	}
 	// The colref(in CScalarSubqueryAny) must in the output
 	(void) colrefsets->ExtractIndex(pop_subany->Pcr(), &ulidx_subany);
 	GPOS_ASSERT(ulidx_subany != gpos::ulong_max);
