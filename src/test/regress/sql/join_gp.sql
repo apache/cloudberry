@@ -1536,6 +1536,18 @@ alter table ck_returns add foreign key (item, ord) references ck_sales (item, or
 select ck_join_rows('explain select * from ck_sales s join ck_returns r on s.item = r.item and s.ord = r.ord') between 500 and 2000 as close_to_actual;
 select ck_join_rows('explain select * from ck_sales s join ck_fake r on s.item = r.item and s.ord = r.ord') < 100 as close_to_actual;
 reset gp_composite_key_join_selectivity;
+-- Extended ndistinct statistics with expressions have items with negative
+-- numbers for them, which are skipped.
+create table ck_e1 (a int, b int, d int, c int) distributed randomly;
+create table ck_e2 (a int, b int, d int, c int) distributed randomly;
+insert into ck_e1 select i % 100, i % 50, i % 7, i from generate_series(1, 1000) i;
+insert into ck_e2 select * from ck_e1;
+create statistics ck_e1_stats (ndistinct) on a, b, d, (c + 1) from ck_e1;
+analyze ck_e1;
+analyze ck_e2;
+select ck_join_rows('explain select * from ck_e1 join ck_e2 using (b, d)') > 0 as planned;
+select ck_join_rows('explain select * from ck_e1 join ck_e2 using (a, b, d)') > 0 as planned;
+drop table ck_e1, ck_e2;
 reset optimizer;
 drop function ck_join_rows(text);
 drop table ck_sales, ck_returns, ck_x, ck_i1, ck_i2, ck_c1, ck_c2, ck_fake, ck_a1, ck_a2;

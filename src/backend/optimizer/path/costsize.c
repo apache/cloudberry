@@ -5949,6 +5949,7 @@ combination_ndistinct_ext(PlannerInfo *root, List *exprs, RelOptInfo *rel, doubl
 {
 	RangeTblEntry *rte;
 	Bitmapset  *attnums = NULL;
+	bool		found = false;
 	ListCell   *lc;
 
 	if (rel->statlist == NIL)
@@ -5964,11 +5965,17 @@ combination_ndistinct_ext(PlannerInfo *root, List *exprs, RelOptInfo *rel, doubl
 			((Var *) expr)->varno != rel->relid ||
 			((Var *) expr)->varlevelsup != 0 ||
 			((Var *) expr)->varattno <= 0)
+		{
+			bms_free(attnums);
 			return false;
+		}
 		attnums = bms_add_member(attnums, ((Var *) expr)->varattno);
 	}
 	if (bms_num_members(attnums) < 2)
+	{
+		bms_free(attnums);
 		return false;
+	}
 
 	rte = planner_rt_fetch(rel->relid, root);
 	foreach(lc, rel->statlist)
@@ -5982,25 +5989,40 @@ combination_ndistinct_ext(PlannerInfo *root, List *exprs, RelOptInfo *rel, doubl
 			!bms_is_subset(attnums, info->keys))
 			continue;
 
-		/* The statistics have an item for each combination of columns */
+		/*
+		 * The statistics have an item for each combination of columns and
+		 * expressions, which have negative numbers.
+		 */
 		stats = statext_ndistinct_load(info->statOid, rte->inh);
 		for (i = 0; i < stats->nitems; i++)
 		{
 			MVNDistinctItem *item = &stats->items[i];
-			Bitmapset  *item_attnums = NULL;
 			int			j;
 
+			if (item->nattributes != bms_num_members(attnums))
+				continue;
 			for (j = 0; j < item->nattributes; j++)
-				item_attnums = bms_add_member(item_attnums, item->attributes[j]);
-			if (bms_equal(item_attnums, attnums))
+			{
+				if (item->attributes[j] <= 0 ||
+					!bms_is_member(item->attributes[j], attnums))
+					break;
+			}
+			if (j == item->nattributes)
 			{
 				*result = item->ndistinct;
-				return true;
+				found = true;
+				break;
 			}
 		}
+		for (i = 0; i < stats->nitems; i++)
+			pfree(stats->items[i].attributes);
+		pfree(stats);
+		if (found)
+			break;
 	}
 
-	return false;
+	bms_free(attnums);
+	return found;
 }
 
 /* GPDB: at most this many columns are combined from their hash samples */
