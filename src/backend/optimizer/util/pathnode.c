@@ -3274,7 +3274,14 @@ create_functionscan_path(PlannerInfo *root, RelOptInfo *rel,
 				CdbPathLocus_MakeEntry(&pathnode->locus);
 				break;
 			case PROEXECLOCATION_ALL_SEGMENTS:
-				if (contain_outer_params)
+				/*
+				 * A correlated qual can be applied above an Append instead of
+				 * being pushed down to this FunctionScan.  In that case the
+				 * qual is absent from baserestrictinfo, but the segment-local
+				 * scan would still put a Motion inside a subplan that must be
+				 * rescanned for each outer row.
+				 */
+				if (contain_outer_params || root->is_correlated_subplan)
 					elog(ERROR, "cannot execute EXECUTE ON ALL SEGMENTS function in a subquery with arguments from outer query");
 				CdbPathLocus_MakeStrewn(&pathnode->locus,
 										getgpsegmentCount(),
