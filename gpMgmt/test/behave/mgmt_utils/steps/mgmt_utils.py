@@ -3349,6 +3349,24 @@ def impl(context, table_name):
         raise Exception("Table %s is not present on newly expanded segments" % table_name)
 
 
+@then('verify that segments have no dependency entries of "{catalog}" objects')
+def impl(context, catalog):
+    dbname = 'gptest'
+    query = """SELECT gp_segment_id, count(*) FROM (
+                   SELECT gp_segment_id FROM gp_dist_random('pg_depend')
+                    WHERE classid = 'pg_catalog.%s'::regclass
+                   UNION ALL
+                   SELECT gp_segment_id FROM gp_dist_random('pg_shdepend')
+                    WHERE classid = 'pg_catalog.%s'::regclass
+                      AND dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
+               ) d GROUP BY gp_segment_id""" % (catalog, catalog)
+    with closing(dbconn.connect(dbconn.DbURL(dbname=dbname), unsetSearchPath=False)) as conn:
+        rows = dbconn.query(conn, query).fetchall()
+
+    if rows:
+        raise Exception("Segments have dependency entries of %s objects: %s" % (catalog, rows))
+
+
 @given('the cluster is setup for an expansion on hosts "{hostnames}"')
 def impl(context, hostnames):
     hosts = hostnames.split(",")
