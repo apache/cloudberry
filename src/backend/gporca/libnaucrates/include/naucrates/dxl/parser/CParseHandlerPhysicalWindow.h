@@ -38,6 +38,9 @@ private:
 	// array of partition columns used by the window functions
 	ULongPtrArray *m_part_by_colid_array;
 
+	// whether the window is computed with hash aggregation
+	BOOL m_window_hash_agg;
+
 	// process the start of an element
 	void StartElement(
 		const XMLCh *const element_uri,			// URI of element's namespace

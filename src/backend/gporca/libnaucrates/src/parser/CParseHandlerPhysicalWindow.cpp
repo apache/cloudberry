@@ -38,7 +38,8 @@ CParseHandlerPhysicalWindow::CParseHandlerPhysicalWindow(
 	CMemoryPool *mp, CParseHandlerManager *parse_handler_mgr,
 	CParseHandlerBase *parse_handler_root)
 	: CParseHandlerPhysicalOp(mp, parse_handler_mgr, parse_handler_root),
-	  m_part_by_colid_array(nullptr)
+	  m_part_by_colid_array(nullptr),
+	  m_window_hash_agg(false)
 {
 }
 
@@ -72,6 +73,12 @@ CParseHandlerPhysicalWindow::StartElement(const XMLCh *const,  // element_uri,
 		m_parse_handler_mgr->GetDXLMemoryManager(), xml_str_part_by_cols,
 		EdxltokenPartKeys, EdxltokenPhysicalWindow);
 	GPOS_ASSERT(nullptr != m_part_by_colid_array);
+
+	// Cloudberry: optional, as minidumps from before a840049c146 have none
+	m_window_hash_agg = CDXLOperatorFactory::ExtractConvertAttrValueToBool(
+		m_parse_handler_mgr->GetDXLMemoryManager(), attrs,
+		EdxltokenWindowHashAgg, EdxltokenPhysicalWindow, true /*is_optional*/,
+		false /*default_value*/);
 
 	// parse handler for window key list
 	CParseHandlerBase *window_key_list_parse_handler =
@@ -155,7 +162,7 @@ CParseHandlerPhysicalWindow::EndElement(const XMLCh *const,	 // element_uri,
 	CDXLWindowKeyArray *window_key_array_dxlnode =
 		window_key_list_parse_handler->GetDxlWindowKeyArray();
 	CDXLPhysicalWindow *window_op_dxlnode = GPOS_NEW(m_mp) CDXLPhysicalWindow(
-		m_mp, m_part_by_colid_array, window_key_array_dxlnode, false);
+		m_mp, m_part_by_colid_array, window_key_array_dxlnode, m_window_hash_agg);
 	m_dxl_node = GPOS_NEW(m_mp) CDXLNode(m_mp, window_op_dxlnode);
 
 	// set statistics and physical properties
