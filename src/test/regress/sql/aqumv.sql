@@ -4,6 +4,9 @@
 set optimizer = off;
 create schema aqumv;
 set search_path to aqumv;
+set role pg_database_owner;
+select pg_catalog.ivm_visible_in_prestate(0::oid, '(0,1)'::tid, 0::oid, 0::integer);
+reset role;
 create table aqumv_t1(c1 int, c2 int, c3 int) distributed by (c1);
 insert into aqumv_t1 select i, i+1, i+2 from generate_series(1, 1000) i;
 insert into aqumv_t1 select * from aqumv_t1;

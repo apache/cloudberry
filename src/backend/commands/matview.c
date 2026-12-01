@@ -2238,10 +2238,15 @@ ivm_visible_in_prestate(PG_FUNCTION_ARGS)
 	MV_TriggerHashEntry *entry;
 	MV_TriggerTable		*table = NULL;
 
+	/* This function is also SQL-callable outside IVM trigger processing. */
+	if (mv_trigger_info == NULL)
+		PG_RETURN_BOOL(false);
+
 	entry = (MV_TriggerHashEntry *) hash_search(mv_trigger_info,
 											  (void *) &matviewOid,
 											  HASH_FIND, &found);
-	Assert (found && entry != NULL);
+	if (!found || entry == NULL)
+		PG_RETURN_BOOL(false);
 
 	foreach(lc, entry->tables)
 	{
@@ -2250,7 +2255,8 @@ ivm_visible_in_prestate(PG_FUNCTION_ARGS)
 			break;
 	}
 
-	Assert (table != NULL);
+	if (table == NULL)
+		PG_RETURN_BOOL(false);
 	if (table->rel == NULL && table->slot == NULL)
 	{
 		oldowner = CurrentResourceOwner;
