@@ -312,6 +312,7 @@ test: runaway_query
 
 test: distributed_transactions
 test: prepare_record_desc
+test: temp_table_bgwriter_flush
 
 # Test for tablespace
 test: concurrent_drop_truncate_tablespace
