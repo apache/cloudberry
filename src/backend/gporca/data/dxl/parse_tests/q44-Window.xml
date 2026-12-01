@@ -24,7 +24,7 @@
       </dxl:ProjList>
       <dxl:Filter/>
       <dxl:SortingColumnList/>
-      <dxl:Window PartitionColumns="3">
+      <dxl:Window PartitionColumns="3" IsWindowHashAgg="false">
         <dxl:Properties>
           <dxl:Cost StartupCost="978.80" TotalCost="1078.84" Rows="10004.00" Width="12"/>
         </dxl:Properties>
