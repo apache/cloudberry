@@ -49,7 +49,7 @@
                 <dxl:GroupingColumns/>
                 <dxl:ProjList>
                   <dxl:ProjElem ColId="7" Alias="min">
-                    <dxl:AggFunc AggMdid="0.2132.1.0" AggDistinct="false" AggStage="Normal" AggKind="n" AggArgTypes="">
+                    <dxl:AggFunc AggMdid="0.2132.1.0" AggDistinct="false" AggStar="false" AggStage="Normal" AggKind="n" AggArgTypes="">
                       <dxl:ValuesList ParamType="aggargs">
                         <dxl:Ident ColId="4" ColName="r1" TypeMdid="0.23.1.0"/>
                       </dxl:ValuesList>
