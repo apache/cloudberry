@@ -556,7 +556,7 @@ and ei.entity_id  = i.ad_id;
                     <dxl:Ident ColId="40" ColName="ad_id" TypeMdid="0.23.1.0"/>
                   </dxl:Comparison>
                 </dxl:HashCondList>
-                <dxl:CTEConsumer CTEId="0" Columns="29,30,31,32,33,34,35,36,37,38">
+                <dxl:CTEConsumer CTEId="0" Columns="29,30,31" ColIdxMap="0,1,2">
                   <dxl:Properties>
                     <dxl:Cost StartupCost="0" TotalCost="431.000130" Rows="1.000000" Width="54"/>
                   </dxl:Properties>
@@ -569,27 +569,6 @@ and ei.entity_id  = i.ad_id;
                     </dxl:ProjElem>
                     <dxl:ProjElem ColId="31" Alias="event_time">
                       <dxl:Ident ColId="31" ColName="event_time" TypeMdid="0.1114.1.0"/>
-                    </dxl:ProjElem>
-                    <dxl:ProjElem ColId="32" Alias="ctid">
-                      <dxl:Ident ColId="32" ColName="ctid" TypeMdid="0.27.1.0"/>
-                    </dxl:ProjElem>
-                    <dxl:ProjElem ColId="33" Alias="xmin">
-                      <dxl:Ident ColId="33" ColName="xmin" TypeMdid="0.28.1.0"/>
-                    </dxl:ProjElem>
-                    <dxl:ProjElem ColId="34" Alias="cmin">
-                      <dxl:Ident ColId="34" ColName="cmin" TypeMdid="0.29.1.0"/>
-                    </dxl:ProjElem>
-                    <dxl:ProjElem ColId="35" Alias="xmax">
-                      <dxl:Ident ColId="35" ColName="xmax" TypeMdid="0.28.1.0"/>
-                    </dxl:ProjElem>
-                    <dxl:ProjElem ColId="36" Alias="cmax">
-                      <dxl:Ident ColId="36" ColName="cmax" TypeMdid="0.29.1.0"/>
-                    </dxl:ProjElem>
-                    <dxl:ProjElem ColId="37" Alias="tableoid">
-                      <dxl:Ident ColId="37" ColName="tableoid" TypeMdid="0.26.1.0"/>
-                    </dxl:ProjElem>
-                    <dxl:ProjElem ColId="38" Alias="gp_segment_id">
-                      <dxl:Ident ColId="38" ColName="gp_segment_id" TypeMdid="0.23.1.0"/>
                     </dxl:ProjElem>
                   </dxl:ProjList>
                 </dxl:CTEConsumer>
@@ -676,7 +655,7 @@ and ei.entity_id  = i.ad_id;
                 </dxl:ProjList>
                 <dxl:Filter/>
                 <dxl:OneTimeFilter/>
-                <dxl:CTEConsumer CTEId="1" Columns="0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18">
+                <dxl:CTEConsumer CTEId="1" Columns="0,1,2,10,11" ColIdxMap="0,1,2,10,11">
                   <dxl:Properties>
                     <dxl:Cost StartupCost="0" TotalCost="431.000029" Rows="1.000000" Width="24"/>
                   </dxl:Properties>
@@ -690,53 +669,11 @@ and ei.entity_id  = i.ad_id;
                     <dxl:ProjElem ColId="2" Alias="event_time">
                       <dxl:Ident ColId="2" ColName="event_time" TypeMdid="0.1114.1.0"/>
                     </dxl:ProjElem>
-                    <dxl:ProjElem ColId="3" Alias="ctid">
-                      <dxl:Ident ColId="3" ColName="ctid" TypeMdid="0.27.1.0"/>
-                    </dxl:ProjElem>
-                    <dxl:ProjElem ColId="4" Alias="xmin">
-                      <dxl:Ident ColId="4" ColName="xmin" TypeMdid="0.28.1.0"/>
-                    </dxl:ProjElem>
-                    <dxl:ProjElem ColId="5" Alias="cmin">
-                      <dxl:Ident ColId="5" ColName="cmin" TypeMdid="0.29.1.0"/>
-                    </dxl:ProjElem>
-                    <dxl:ProjElem ColId="6" Alias="xmax">
-                      <dxl:Ident ColId="6" ColName="xmax" TypeMdid="0.28.1.0"/>
-                    </dxl:ProjElem>
-                    <dxl:ProjElem ColId="7" Alias="cmax">
-                      <dxl:Ident ColId="7" ColName="cmax" TypeMdid="0.29.1.0"/>
-                    </dxl:ProjElem>
-                    <dxl:ProjElem ColId="8" Alias="tableoid">
-                      <dxl:Ident ColId="8" ColName="tableoid" TypeMdid="0.26.1.0"/>
-                    </dxl:ProjElem>
-                    <dxl:ProjElem ColId="9" Alias="gp_segment_id">
-                      <dxl:Ident ColId="9" ColName="gp_segment_id" TypeMdid="0.23.1.0"/>
-                    </dxl:ProjElem>
                     <dxl:ProjElem ColId="10" Alias="user_id">
                       <dxl:Ident ColId="10" ColName="user_id" TypeMdid="0.23.1.0"/>
                     </dxl:ProjElem>
                     <dxl:ProjElem ColId="11" Alias="ad_id">
                       <dxl:Ident ColId="11" ColName="ad_id" TypeMdid="0.23.1.0"/>
-                    </dxl:ProjElem>
-                    <dxl:ProjElem ColId="12" Alias="ctid">
-                      <dxl:Ident ColId="12" ColName="ctid" TypeMdid="0.27.1.0"/>
-                    </dxl:ProjElem>
-                    <dxl:ProjElem ColId="13" Alias="xmin">
-                      <dxl:Ident ColId="13" ColName="xmin" TypeMdid="0.28.1.0"/>
-                    </dxl:ProjElem>
-                    <dxl:ProjElem ColId="14" Alias="cmin">
-                      <dxl:Ident ColId="14" ColName="cmin" TypeMdid="0.29.1.0"/>
-                    </dxl:ProjElem>
-                    <dxl:ProjElem ColId="15" Alias="xmax">
-                      <dxl:Ident ColId="15" ColName="xmax" TypeMdid="0.28.1.0"/>
-                    </dxl:ProjElem>
-                    <dxl:ProjElem ColId="16" Alias="cmax">
-                      <dxl:Ident ColId="16" ColName="cmax" TypeMdid="0.29.1.0"/>
-                    </dxl:ProjElem>
-                    <dxl:ProjElem ColId="17" Alias="tableoid">
-                      <dxl:Ident ColId="17" ColName="tableoid" TypeMdid="0.26.1.0"/>
-                    </dxl:ProjElem>
-                    <dxl:ProjElem ColId="18" Alias="gp_segment_id">
-                      <dxl:Ident ColId="18" ColName="gp_segment_id" TypeMdid="0.23.1.0"/>
                     </dxl:ProjElem>
                   </dxl:ProjList>
                 </dxl:CTEConsumer>
@@ -786,7 +723,7 @@ and ei.entity_id  = i.ad_id;
                       </dxl:IsDistinctFrom>
                     </dxl:Not>
                   </dxl:HashCondList>
-                  <dxl:CTEConsumer CTEId="0" Columns="48,49,50,51,52,53,54,55,56,57">
+                  <dxl:CTEConsumer CTEId="0" Columns="48,49,50" ColIdxMap="0,1,2">
                     <dxl:Properties>
                       <dxl:Cost StartupCost="0" TotalCost="431.000058" Rows="1.000000" Width="24"/>
                     </dxl:Properties>
@@ -799,27 +736,6 @@ and ei.entity_id  = i.ad_id;
                       </dxl:ProjElem>
                       <dxl:ProjElem ColId="50" Alias="event_time">
                         <dxl:Ident ColId="50" ColName="event_time" TypeMdid="0.1114.1.0"/>
-                      </dxl:ProjElem>
-                      <dxl:ProjElem ColId="51" Alias="ctid">
-                        <dxl:Ident ColId="51" ColName="ctid" TypeMdid="0.27.1.0"/>
-                      </dxl:ProjElem>
-                      <dxl:ProjElem ColId="52" Alias="xmin">
-                        <dxl:Ident ColId="52" ColName="xmin" TypeMdid="0.28.1.0"/>
-                      </dxl:ProjElem>
-                      <dxl:ProjElem ColId="53" Alias="cmin">
-                        <dxl:Ident ColId="53" ColName="cmin" TypeMdid="0.29.1.0"/>
-                      </dxl:ProjElem>
-                      <dxl:ProjElem ColId="54" Alias="xmax">
-                        <dxl:Ident ColId="54" ColName="xmax" TypeMdid="0.28.1.0"/>
-                      </dxl:ProjElem>
-                      <dxl:ProjElem ColId="55" Alias="cmax">
-                        <dxl:Ident ColId="55" ColName="cmax" TypeMdid="0.29.1.0"/>
-                      </dxl:ProjElem>
-                      <dxl:ProjElem ColId="56" Alias="tableoid">
-                        <dxl:Ident ColId="56" ColName="tableoid" TypeMdid="0.26.1.0"/>
-                      </dxl:ProjElem>
-                      <dxl:ProjElem ColId="57" Alias="gp_segment_id">
-                        <dxl:Ident ColId="57" ColName="gp_segment_id" TypeMdid="0.23.1.0"/>
                       </dxl:ProjElem>
                     </dxl:ProjList>
                   </dxl:CTEConsumer>
@@ -840,7 +756,7 @@ and ei.entity_id  = i.ad_id;
                       </dxl:ProjElem>
                     </dxl:ProjList>
                     <dxl:Filter/>
-                    <dxl:CTEConsumer CTEId="1" Columns="58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76">
+                    <dxl:CTEConsumer CTEId="1" Columns="58,59,60,68,69" ColIdxMap="0,1,2,10,11">
                       <dxl:Properties>
                         <dxl:Cost StartupCost="0" TotalCost="431.000019" Rows="1.000000" Width="16"/>
                       </dxl:Properties>
@@ -854,53 +770,11 @@ and ei.entity_id  = i.ad_id;
                         <dxl:ProjElem ColId="60" Alias="event_time">
                           <dxl:Ident ColId="60" ColName="event_time" TypeMdid="0.1114.1.0"/>
                         </dxl:ProjElem>
-                        <dxl:ProjElem ColId="61" Alias="ctid">
-                          <dxl:Ident ColId="61" ColName="ctid" TypeMdid="0.27.1.0"/>
-                        </dxl:ProjElem>
-                        <dxl:ProjElem ColId="62" Alias="xmin">
-                          <dxl:Ident ColId="62" ColName="xmin" TypeMdid="0.28.1.0"/>
-                        </dxl:ProjElem>
-                        <dxl:ProjElem ColId="63" Alias="cmin">
-                          <dxl:Ident ColId="63" ColName="cmin" TypeMdid="0.29.1.0"/>
-                        </dxl:ProjElem>
-                        <dxl:ProjElem ColId="64" Alias="xmax">
-                          <dxl:Ident ColId="64" ColName="xmax" TypeMdid="0.28.1.0"/>
-                        </dxl:ProjElem>
-                        <dxl:ProjElem ColId="65" Alias="cmax">
-                          <dxl:Ident ColId="65" ColName="cmax" TypeMdid="0.29.1.0"/>
-                        </dxl:ProjElem>
-                        <dxl:ProjElem ColId="66" Alias="tableoid">
-                          <dxl:Ident ColId="66" ColName="tableoid" TypeMdid="0.26.1.0"/>
-                        </dxl:ProjElem>
-                        <dxl:ProjElem ColId="67" Alias="gp_segment_id">
-                          <dxl:Ident ColId="67" ColName="gp_segment_id" TypeMdid="0.23.1.0"/>
-                        </dxl:ProjElem>
                         <dxl:ProjElem ColId="68" Alias="user_id">
                           <dxl:Ident ColId="68" ColName="user_id" TypeMdid="0.23.1.0"/>
                         </dxl:ProjElem>
                         <dxl:ProjElem ColId="69" Alias="ad_id">
                           <dxl:Ident ColId="69" ColName="ad_id" TypeMdid="0.23.1.0"/>
-                        </dxl:ProjElem>
-                        <dxl:ProjElem ColId="70" Alias="ctid">
-                          <dxl:Ident ColId="70" ColName="ctid" TypeMdid="0.27.1.0"/>
-                        </dxl:ProjElem>
-                        <dxl:ProjElem ColId="71" Alias="xmin">
-                          <dxl:Ident ColId="71" ColName="xmin" TypeMdid="0.28.1.0"/>
-                        </dxl:ProjElem>
-                        <dxl:ProjElem ColId="72" Alias="cmin">
-                          <dxl:Ident ColId="72" ColName="cmin" TypeMdid="0.29.1.0"/>
-                        </dxl:ProjElem>
-                        <dxl:ProjElem ColId="73" Alias="xmax">
-                          <dxl:Ident ColId="73" ColName="xmax" TypeMdid="0.28.1.0"/>
-                        </dxl:ProjElem>
-                        <dxl:ProjElem ColId="74" Alias="cmax">
-                          <dxl:Ident ColId="74" ColName="cmax" TypeMdid="0.29.1.0"/>
-                        </dxl:ProjElem>
-                        <dxl:ProjElem ColId="75" Alias="tableoid">
-                          <dxl:Ident ColId="75" ColName="tableoid" TypeMdid="0.26.1.0"/>
-                        </dxl:ProjElem>
-                        <dxl:ProjElem ColId="76" Alias="gp_segment_id">
-                          <dxl:Ident ColId="76" ColName="gp_segment_id" TypeMdid="0.23.1.0"/>
                         </dxl:ProjElem>
                       </dxl:ProjList>
                     </dxl:CTEConsumer>
