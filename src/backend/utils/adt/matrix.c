@@ -111,6 +111,12 @@ matrix_add(PG_FUNCTION_ARGS)
 		int       elsize;
 		Oid       returntype;
 		TupleDesc tupdesc;
+
+		/* The initial state cannot safely read NULL elements as packed data. */
+		if (ARR_HASNULL(n))
+			ereport(ERROR,
+					(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),
+					 errmsg("matrix_add: null array element not allowed in this context")));
 		
 		/* Determine what our return type should be */
 		(void) get_call_result_type(fcinfo, &returntype, &tupdesc);
