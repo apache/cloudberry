@@ -94,3 +94,4 @@ SELECT sparse_vector._upgrade_1_0_2();
 ALTER FUNCTION sparse_vector._upgrade_1_0_2() EXECUTE ON ALL SEGMENTS;
 SELECT sparse_vector._upgrade_1_0_2();
 DROP FUNCTION sparse_vector._upgrade_1_0_2();
+ALTER FUNCTION sparse_vector.float8arr_eq(float8[], float8[]) STRICT;

@@ -74,9 +74,9 @@ others.
 Version 1.0.2
 =============
 
-Upgrade with ALTER EXTENSION gp_sparse_vector UPDATE TO '1.0.2'. New
-installations use 1.0.2 by default. The published 1.0.1 installation script
-is unchanged; create new extensions using the default version.
+Upgrade with ALTER EXTENSION gp_sparse_vector UPDATE TO '1.0.2'. At the 1.0.2
+release, new installations used 1.0.2 by default. The published 1.0.1
+installation script remains available for compatibility.
 
 Version 1.0.2 corrects the commutator and negator links of the L2 comparison
 operators. In particular, <> now computes L2 inequality using svec_l2_ne;
@@ -111,3 +111,14 @@ The upgrade temporarily locks pg_depend against concurrent dependency
 creation and updates local catalogs on the coordinator and every primary
 segment. Its catalog-update GUC settings are local to the temporary helper
 function. The helper is removed before the upgrade transaction commits.
+
+Version 1.0.3
+=============
+
+New installations use 1.0.3 by default. Existing installations can upgrade
+with `ALTER EXTENSION gp_sparse_vector UPDATE TO '1.0.3'`.
+
+Version 1.0.3 marks `float8arr_eq(float8[], float8[])` STRICT. A whole-argument
+SQL NULL now returns SQL NULL without entering the C implementation. This
+also fixes the catalog property for extensions already installed at version
+1.0.2; the update path from 1.0.1 applies the same correction.

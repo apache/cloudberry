@@ -22,6 +22,9 @@ ORDER BY n;
 SELECT NULL::svec == '{1,1}:{3,4}'::svec AS null_same_norm,
        NULL::svec <> '{1,1}:{3,4}'::svec AS null_different_norm;
 
+-- NULL array arguments must short-circuit the C equality function.
+SELECT float8arr_eq(NULL::float8[], ARRAY[1]::float8[]) IS NULL AS null_array_equality;
+
 DROP TABLE if exists test;
 CREATE TABLE test (a int, b svec) DISTRIBUTED BY (a);
 

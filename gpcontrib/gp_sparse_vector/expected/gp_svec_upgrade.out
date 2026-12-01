@@ -1,5 +1,20 @@
 CREATE EXTENSION gp_sparse_vector;
 SET search_path = sparse_vector, public;
+SELECT e.extversion, p.proisstrict AS float8arr_eq_strict
+FROM pg_extension e
+JOIN pg_proc p ON p.oid = 'sparse_vector.float8arr_eq(float8[],float8[])'::regprocedure
+WHERE e.extname = 'gp_sparse_vector';
+ extversion | float8arr_eq_strict 
+------------+---------------------
+ 1.0.3      | t
+(1 row)
+
+SELECT float8arr_eq(NULL::float8[], ARRAY[1]::float8[]) IS NULL AS null_array_equality;
+ null_array_equality 
+---------------------
+ t
+(1 row)
+
 -- The strict backend cannot install the published 1.0.1 definitions. This
 -- fixture reconstructs the catalog state independently observed after a
 -- real CREATE EXTENSION VERSION '1.0.1' on the legacy operator backend.
@@ -47,6 +62,8 @@ SELECT public.svec_legacy_fixture();
 (3 rows)
 
 DROP FUNCTION public.svec_legacy_fixture();
+-- Reconstruct the non-STRICT catalog state of an installed 1.0.1 extension.
+ALTER FUNCTION float8arr_eq(float8[], float8[]) NOT STRICT;
 CREATE TABLE upgrade_data(id integer, v svec) DISTRIBUTED BY(id);
 INSERT INTO upgrade_data VALUES
     (1, '{1,1}:{3,4}'), (2, '{1,1}:{0,5}'), (3, '{1,1}:{0,6}');
@@ -122,6 +139,47 @@ SELECT extversion FROM pg_extension WHERE extname = 'gp_sparse_vector';
  extversion 
 ------------
  1.0.2
+(1 row)
+
+SELECT bool_and(proisstrict) AS float8arr_eq_strict_on_all_nodes
+FROM (SELECT proisstrict FROM pg_proc
+      WHERE oid = 'sparse_vector.float8arr_eq(float8[],float8[])'::regprocedure
+      UNION ALL
+      SELECT proisstrict FROM gp_dist_random('pg_proc')
+      WHERE oid = 'sparse_vector.float8arr_eq(float8[],float8[])'::regprocedure) AS functions;
+ float8arr_eq_strict_on_all_nodes 
+----------------------------------
+ t
+(1 row)
+
+SELECT float8arr_eq(NULL::float8[], ARRAY[1]::float8[]) IS NULL AS null_array_equality;
+ null_array_equality 
+---------------------
+ t
+(1 row)
+
+-- Reconstruct an existing 1.0.2 installation before testing its upgrade path.
+ALTER FUNCTION float8arr_eq(float8[], float8[]) NOT STRICT;
+ALTER EXTENSION gp_sparse_vector UPDATE TO '1.0.3';
+SELECT extversion FROM pg_extension WHERE extname = 'gp_sparse_vector';
+ extversion 
+------------
+ 1.0.3
+(1 row)
+SELECT bool_and(proisstrict) AS float8arr_eq_strict_on_all_nodes
+FROM (SELECT proisstrict FROM pg_proc
+      WHERE oid = 'sparse_vector.float8arr_eq(float8[],float8[])'::regprocedure
+      UNION ALL
+      SELECT proisstrict FROM gp_dist_random('pg_proc')
+      WHERE oid = 'sparse_vector.float8arr_eq(float8[],float8[])'::regprocedure) AS functions;
+ float8arr_eq_strict_on_all_nodes 
+----------------------------------
+ t
+(1 row)
+SELECT float8arr_eq(NULL::float8[], ARRAY[1]::float8[]) IS NULL AS null_array_equality;
+ null_array_equality 
+---------------------
+ t
 (1 row)
 
 EXECUTE upgrade_neq('{1,1}:{3,4}', '{1,1}:{0,5}');

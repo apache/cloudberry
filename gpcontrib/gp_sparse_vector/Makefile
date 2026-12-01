@@ -8,7 +8,8 @@ override CFLAGS+=-std=gnu99 -fsigned-char
 MODULE_big = gp_svec
 EXTENSION = gp_sparse_vector
 DATA = gp_sparse_vector--1.0.1.sql gp_sparse_vector--1.0.2.sql \
-       gp_sparse_vector--1.0.0--1.0.1.sql gp_sparse_vector--1.0.1--1.0.2.sql
+       gp_sparse_vector--1.0.3.sql gp_sparse_vector--1.0.0--1.0.1.sql \
+       gp_sparse_vector--1.0.1--1.0.2.sql gp_sparse_vector--1.0.2--1.0.3.sql
 REGRESS = gp_svec gp_svec_features gp_svec_upgrade
 
 OBJS = gp_sfv.o sparse_vector.o operators.o SparseData.o
