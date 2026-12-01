@@ -1482,6 +1482,8 @@ BufferAlloc(SMgrRelation smgr, char relpersistence, ForkNumber forkNum,
 	victim_buf_state |= BM_TAG_VALID | BUF_USAGECOUNT_ONE;
 	if (relpersistence == RELPERSISTENCE_PERMANENT || forkNum == INIT_FORKNUM)
 		victim_buf_state |= BM_PERMANENT;
+	else if (relpersistence == RELPERSISTENCE_TEMP)
+		victim_buf_state |= BM_TEMP;	/* GPDB: see FlushBuffer() */
 
 	UnlockBufHdr(victim_buf_hdr, victim_buf_state);
 
