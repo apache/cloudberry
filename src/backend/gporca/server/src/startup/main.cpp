@@ -15,6 +15,7 @@
 #include "gpos/test/CUnittest.h"
 #include "gpos/types.h"
 
+#include "gpopt/base/COptCtxt.h"
 #include "gpopt/engine/CEnumeratorConfig.h"
 #include "gpopt/engine/CStatisticsConfig.h"
 #include "gpopt/init.h"
@@ -390,8 +391,13 @@ PvExec(void *pv)
 namespace gpdb {
 	bool IsParallelModeOK(void)
 	{
-		// For unittest, we enable parallel mode by default
-		return true;
+		// Cloudberry: like the backend's gpdb::IsParallelModeOK(), allow
+		// parallel plans only when the optimizer config asks for them.
+		// Always saying yes planned every minidump with parallel scans
+		// that no captured plan has.
+		gpopt::COptCtxt *poctxt = gpopt::COptCtxt::PoctxtFromTLS();
+		return nullptr != poctxt &&
+			   poctxt->GetOptimizerConfig()->CreateParallelPlan();
 	}
 }
 
