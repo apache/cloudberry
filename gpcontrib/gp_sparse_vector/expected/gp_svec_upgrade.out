@@ -1,17 +1,33 @@
 CREATE EXTENSION gp_sparse_vector;
 SET search_path = sparse_vector, public;
-SELECT e.extversion, p.proisstrict AS float8arr_eq_strict
+SELECT e.extversion, bool_and(p.proisstrict) AS null_functions_strict
 FROM pg_extension e
-JOIN pg_proc p ON p.oid = 'sparse_vector.float8arr_eq(float8[],float8[])'::regprocedure
-WHERE e.extname = 'gp_sparse_vector';
- extversion | float8arr_eq_strict 
-------------+---------------------
- 1.0.3      | t
+JOIN pg_proc p ON p.oid IN (
+    'sparse_vector.float8arr_eq(float8[],float8[])'::regprocedure,
+    'sparse_vector.l2norm(float8[])'::regprocedure,
+    'sparse_vector.unnest(sparse_vector.svec)'::regprocedure)
+WHERE e.extname = 'gp_sparse_vector'
+GROUP BY e.extversion;
+ extversion | null_functions_strict 
+------------+-----------------------
+ 1.0.2      | t
 (1 row)
 
 SELECT float8arr_eq(NULL::float8[], ARRAY[1]::float8[]) IS NULL AS null_array_equality;
  null_array_equality 
 ---------------------
+ t
+(1 row)
+
+SELECT l2norm(NULL::float8[]) IS NULL AS null_l2norm;
+ null_l2norm 
+-------------
+ t
+(1 row)
+
+SELECT count(*) = 0 AS null_unnest_empty FROM unnest(NULL::svec);
+ null_unnest_empty 
+-------------------
  t
 (1 row)
 
@@ -63,7 +79,9 @@ SELECT public.svec_legacy_fixture();
 
 DROP FUNCTION public.svec_legacy_fixture();
 -- Reconstruct the non-STRICT catalog state of an installed 1.0.1 extension.
-ALTER FUNCTION float8arr_eq(float8[], float8[]) NOT STRICT;
+ALTER FUNCTION float8arr_eq(float8[], float8[]) CALLED ON NULL INPUT;
+ALTER FUNCTION l2norm(float8[]) CALLED ON NULL INPUT;
+ALTER FUNCTION unnest(svec) CALLED ON NULL INPUT;
 CREATE TABLE upgrade_data(id integer, v svec) DISTRIBUTED BY(id);
 INSERT INTO upgrade_data VALUES
     (1, '{1,1}:{3,4}'), (2, '{1,1}:{0,5}'), (3, '{1,1}:{0,6}');
@@ -141,14 +159,18 @@ SELECT extversion FROM pg_extension WHERE extname = 'gp_sparse_vector';
  1.0.2
 (1 row)
 
-SELECT bool_and(proisstrict) AS float8arr_eq_strict_on_all_nodes
+SELECT bool_and(proisstrict) AS null_functions_strict_on_all_nodes
 FROM (SELECT proisstrict FROM pg_proc
-      WHERE oid = 'sparse_vector.float8arr_eq(float8[],float8[])'::regprocedure
+      WHERE oid IN ('sparse_vector.float8arr_eq(float8[],float8[])'::regprocedure,
+                    'sparse_vector.l2norm(float8[])'::regprocedure,
+                    'sparse_vector.unnest(sparse_vector.svec)'::regprocedure)
       UNION ALL
       SELECT proisstrict FROM gp_dist_random('pg_proc')
-      WHERE oid = 'sparse_vector.float8arr_eq(float8[],float8[])'::regprocedure) AS functions;
- float8arr_eq_strict_on_all_nodes 
-----------------------------------
+      WHERE oid IN ('sparse_vector.float8arr_eq(float8[],float8[])'::regprocedure,
+                    'sparse_vector.l2norm(float8[])'::regprocedure,
+                    'sparse_vector.unnest(sparse_vector.svec)'::regprocedure)) AS functions;
+ null_functions_strict_on_all_nodes 
+------------------------------------
  t
 (1 row)
 
@@ -158,27 +180,59 @@ SELECT float8arr_eq(NULL::float8[], ARRAY[1]::float8[]) IS NULL AS null_array_eq
  t
 (1 row)
 
+SELECT l2norm(NULL::float8[]) IS NULL AS null_l2norm;
+ null_l2norm 
+-------------
+ t
+(1 row)
+
+SELECT count(*) = 0 AS null_unnest_empty FROM unnest(NULL::svec);
+ null_unnest_empty 
+-------------------
+ t
+(1 row)
+
 -- Reconstruct an existing 1.0.2 installation before testing its upgrade path.
-ALTER FUNCTION float8arr_eq(float8[], float8[]) NOT STRICT;
+ALTER FUNCTION float8arr_eq(float8[], float8[]) CALLED ON NULL INPUT;
+ALTER FUNCTION l2norm(float8[]) CALLED ON NULL INPUT;
+ALTER FUNCTION unnest(svec) CALLED ON NULL INPUT;
 ALTER EXTENSION gp_sparse_vector UPDATE TO '1.0.3';
 SELECT extversion FROM pg_extension WHERE extname = 'gp_sparse_vector';
  extversion 
 ------------
  1.0.3
 (1 row)
-SELECT bool_and(proisstrict) AS float8arr_eq_strict_on_all_nodes
+
+SELECT bool_and(proisstrict) AS null_functions_strict_on_all_nodes
 FROM (SELECT proisstrict FROM pg_proc
-      WHERE oid = 'sparse_vector.float8arr_eq(float8[],float8[])'::regprocedure
+      WHERE oid IN ('sparse_vector.float8arr_eq(float8[],float8[])'::regprocedure,
+                    'sparse_vector.l2norm(float8[])'::regprocedure,
+                    'sparse_vector.unnest(sparse_vector.svec)'::regprocedure)
       UNION ALL
       SELECT proisstrict FROM gp_dist_random('pg_proc')
-      WHERE oid = 'sparse_vector.float8arr_eq(float8[],float8[])'::regprocedure) AS functions;
- float8arr_eq_strict_on_all_nodes 
-----------------------------------
+      WHERE oid IN ('sparse_vector.float8arr_eq(float8[],float8[])'::regprocedure,
+                    'sparse_vector.l2norm(float8[])'::regprocedure,
+                    'sparse_vector.unnest(sparse_vector.svec)'::regprocedure)) AS functions;
+ null_functions_strict_on_all_nodes 
+------------------------------------
  t
 (1 row)
+
 SELECT float8arr_eq(NULL::float8[], ARRAY[1]::float8[]) IS NULL AS null_array_equality;
  null_array_equality 
 ---------------------
+ t
+(1 row)
+
+SELECT l2norm(NULL::float8[]) IS NULL AS null_l2norm;
+ null_l2norm 
+-------------
+ t
+(1 row)
+
+SELECT count(*) = 0 AS null_unnest_empty FROM unnest(NULL::svec);
+ null_unnest_empty 
+-------------------
  t
 (1 row)
 

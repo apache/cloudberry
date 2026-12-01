@@ -233,3 +233,7 @@ ALTER OPERATOR *|| (int4, sparse_vector.svec)
 
 ALTER OPERATOR CLASS svec_l2_ops USING btree SET SCHEMA sparse_vector;
 
+ALTER FUNCTION sparse_vector.float8arr_eq(float8[], float8[]) STRICT;
+ALTER FUNCTION sparse_vector.l2norm(float8[]) STRICT;
+ALTER FUNCTION sparse_vector.unnest(sparse_vector.svec) STRICT;
+

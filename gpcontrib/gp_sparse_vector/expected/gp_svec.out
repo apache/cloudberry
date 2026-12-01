@@ -44,6 +44,18 @@ SELECT float8arr_eq(NULL::float8[], ARRAY[1]::float8[]) IS NULL AS null_array_eq
  t
 (1 row)
 
+SELECT l2norm(NULL::float8[]) IS NULL AS null_l2norm;
+ null_l2norm 
+-------------
+ t
+(1 row)
+
+SELECT count(*) = 0 AS null_unnest_empty FROM unnest(NULL::svec);
+ null_unnest_empty 
+-------------------
+ t
+(1 row)
+
 DROP TABLE if exists test;
 NOTICE:  table "test" does not exist, skipping
 CREATE TABLE test (a int, b svec) DISTRIBUTED BY (a);

@@ -24,6 +24,8 @@ SELECT NULL::svec == '{1,1}:{3,4}'::svec AS null_same_norm,
 
 -- NULL array arguments must short-circuit the C equality function.
 SELECT float8arr_eq(NULL::float8[], ARRAY[1]::float8[]) IS NULL AS null_array_equality;
+SELECT l2norm(NULL::float8[]) IS NULL AS null_l2norm;
+SELECT count(*) = 0 AS null_unnest_empty FROM unnest(NULL::svec);
 
 DROP TABLE if exists test;
 CREATE TABLE test (a int, b svec) DISTRIBUTED BY (a);

@@ -1,11 +1,17 @@
 CREATE EXTENSION gp_sparse_vector;
 SET search_path = sparse_vector, public;
 
-SELECT e.extversion, p.proisstrict AS float8arr_eq_strict
+SELECT e.extversion, bool_and(p.proisstrict) AS null_functions_strict
 FROM pg_extension e
-JOIN pg_proc p ON p.oid = 'sparse_vector.float8arr_eq(float8[],float8[])'::regprocedure
-WHERE e.extname = 'gp_sparse_vector';
+JOIN pg_proc p ON p.oid IN (
+    'sparse_vector.float8arr_eq(float8[],float8[])'::regprocedure,
+    'sparse_vector.l2norm(float8[])'::regprocedure,
+    'sparse_vector.unnest(sparse_vector.svec)'::regprocedure)
+WHERE e.extname = 'gp_sparse_vector'
+GROUP BY e.extversion;
 SELECT float8arr_eq(NULL::float8[], ARRAY[1]::float8[]) IS NULL AS null_array_equality;
+SELECT l2norm(NULL::float8[]) IS NULL AS null_l2norm;
+SELECT count(*) = 0 AS null_unnest_empty FROM unnest(NULL::svec);
 
 -- The strict backend cannot install the published 1.0.1 definitions. This
 -- fixture reconstructs the catalog state independently observed after a
@@ -43,7 +49,9 @@ ALTER FUNCTION public.svec_legacy_fixture() EXECUTE ON ALL SEGMENTS;
 SELECT public.svec_legacy_fixture();
 DROP FUNCTION public.svec_legacy_fixture();
 -- Reconstruct the non-STRICT catalog state of an installed 1.0.1 extension.
-ALTER FUNCTION float8arr_eq(float8[], float8[]) NOT STRICT;
+ALTER FUNCTION float8arr_eq(float8[], float8[]) CALLED ON NULL INPUT;
+ALTER FUNCTION l2norm(float8[]) CALLED ON NULL INPUT;
+ALTER FUNCTION unnest(svec) CALLED ON NULL INPUT;
 
 CREATE TABLE upgrade_data(id integer, v svec) DISTRIBUTED BY(id);
 INSERT INTO upgrade_data VALUES
@@ -96,25 +104,39 @@ DROP VIEW upgrade_blocked_view;
 DROP INDEX upgrade_blocked_index;
 ALTER EXTENSION gp_sparse_vector UPDATE TO '1.0.2';
 SELECT extversion FROM pg_extension WHERE extname = 'gp_sparse_vector';
-SELECT bool_and(proisstrict) AS float8arr_eq_strict_on_all_nodes
+SELECT bool_and(proisstrict) AS null_functions_strict_on_all_nodes
 FROM (SELECT proisstrict FROM pg_proc
-      WHERE oid = 'sparse_vector.float8arr_eq(float8[],float8[])'::regprocedure
+      WHERE oid IN ('sparse_vector.float8arr_eq(float8[],float8[])'::regprocedure,
+                    'sparse_vector.l2norm(float8[])'::regprocedure,
+                    'sparse_vector.unnest(sparse_vector.svec)'::regprocedure)
       UNION ALL
       SELECT proisstrict FROM gp_dist_random('pg_proc')
-      WHERE oid = 'sparse_vector.float8arr_eq(float8[],float8[])'::regprocedure) AS functions;
+      WHERE oid IN ('sparse_vector.float8arr_eq(float8[],float8[])'::regprocedure,
+                    'sparse_vector.l2norm(float8[])'::regprocedure,
+                    'sparse_vector.unnest(sparse_vector.svec)'::regprocedure)) AS functions;
 SELECT float8arr_eq(NULL::float8[], ARRAY[1]::float8[]) IS NULL AS null_array_equality;
+SELECT l2norm(NULL::float8[]) IS NULL AS null_l2norm;
+SELECT count(*) = 0 AS null_unnest_empty FROM unnest(NULL::svec);
 
 -- Reconstruct an existing 1.0.2 installation before testing its upgrade path.
-ALTER FUNCTION float8arr_eq(float8[], float8[]) NOT STRICT;
+ALTER FUNCTION float8arr_eq(float8[], float8[]) CALLED ON NULL INPUT;
+ALTER FUNCTION l2norm(float8[]) CALLED ON NULL INPUT;
+ALTER FUNCTION unnest(svec) CALLED ON NULL INPUT;
 ALTER EXTENSION gp_sparse_vector UPDATE TO '1.0.3';
 SELECT extversion FROM pg_extension WHERE extname = 'gp_sparse_vector';
-SELECT bool_and(proisstrict) AS float8arr_eq_strict_on_all_nodes
+SELECT bool_and(proisstrict) AS null_functions_strict_on_all_nodes
 FROM (SELECT proisstrict FROM pg_proc
-      WHERE oid = 'sparse_vector.float8arr_eq(float8[],float8[])'::regprocedure
+      WHERE oid IN ('sparse_vector.float8arr_eq(float8[],float8[])'::regprocedure,
+                    'sparse_vector.l2norm(float8[])'::regprocedure,
+                    'sparse_vector.unnest(sparse_vector.svec)'::regprocedure)
       UNION ALL
       SELECT proisstrict FROM gp_dist_random('pg_proc')
-      WHERE oid = 'sparse_vector.float8arr_eq(float8[],float8[])'::regprocedure) AS functions;
+      WHERE oid IN ('sparse_vector.float8arr_eq(float8[],float8[])'::regprocedure,
+                    'sparse_vector.l2norm(float8[])'::regprocedure,
+                    'sparse_vector.unnest(sparse_vector.svec)'::regprocedure)) AS functions;
 SELECT float8arr_eq(NULL::float8[], ARRAY[1]::float8[]) IS NULL AS null_array_equality;
+SELECT l2norm(NULL::float8[]) IS NULL AS null_l2norm;
+SELECT count(*) = 0 AS null_unnest_empty FROM unnest(NULL::svec);
 EXECUTE upgrade_neq('{1,1}:{3,4}', '{1,1}:{0,5}');
 EXECUTE upgrade_neq('{1,1}:{3,4}', '{1,1}:{0,6}');
 SELECT count(*) = 4 AS object_oids_preserved
