@@ -518,8 +518,8 @@ with c as (select b, count(*) n from cte_auto group by b)
 select c1.n, c2.n from c c1, c c2 where c1.b = 1 and c2.b = 2;
 with c as (select b, count(*) n from cte_auto group by b)
 select c1.n, c2.n from c c1, c c2 where c1.b = 1 and c2.b = 2;
--- one reference filters, the other doesn't: the first is inlined, the second
--- reads a shared scan of the CTE that has no other consumer
+-- one reference filters, the other doesn't: the first is inlined, and so is
+-- the second, as no other reference would share it
 explain (costs off)
 with c as (select b, count(*) n from cte_auto group by b)
 select c1.b, c1.n, c2.n from c c1 join c c2 on c1.b = c2.b where c1.n > 99
@@ -527,6 +527,20 @@ order by 1;
 with c as (select b, count(*) n from cte_auto group by b)
 select c1.b, c1.n, c2.n from c c1 join c c2 on c1.b = c2.b where c1.n > 99
 order by 1;
+-- references in different query levels, here the query and a grouped
+-- subquery, are shared too
+explain (costs off)
+with c as (select a, b from cte_auto)
+select count(*) from c c1 join (select b, count(*) n from c group by b) s on c1.b = s.b;
+with c as (select a, b from cte_auto)
+select count(*) from c c1 join (select b, count(*) n from c group by b) s on c1.b = s.b;
+-- but not if the one in the subquery filters: it's inlined, and the other
+-- one, planned to be shared before that was known, is not shared either
+explain (costs off)
+with c as (select a, b from cte_auto)
+select count(*) from c c1 join (select b, count(*) n from c where b > 5 group by b) s on c1.b = s.b;
+with c as (select a, b from cte_auto)
+select count(*) from c c1 join (select b, count(*) n from c where b > 5 group by b) s on c1.b = s.b;
 -- a CTE whose result isn't spread across the segments is not shared: here one
 -- reference is executed in the QD, because of the volatile function, and the
 -- other in the segments, and they couldn't share a Shared Scan

@@ -244,11 +244,9 @@ explain verbose with cte1 as (select v3 from t2) select count(*) from t1,t2 wher
                                              Hash Key: (RowIdExpr)
                                              ->  Hash Join  (cost=2.93..5.25 rows=3 width=0)
                                                    Output: (RowIdExpr)
-                                                   Hash Cond: (share0_ref1.v3 = t1.v1)
-                                                   ->  Shared Scan (share slice:id 2:0)  (cost=1.33..1.57 rows=33 width=4)
-                                                         Output: share0_ref1.v3
-                                                         ->  Seq Scan on public.t2 t2_1  (cost=0.00..1.33 rows=33 width=4)
-                                                               Output: t2_1.v3
+                                                   Hash Cond: (t2_1.v3 = t1.v1)
+                                                   ->  Seq Scan on public.t2 t2_1  (cost=0.00..1.33 rows=33 width=4)
+                                                         Output: t2_1.v3
                                                    ->  Hash  (cost=2.90..2.90 rows=3 width=8)
                                                          Output: t1.v1, t2_2.v3, (RowIdExpr)
                                                          ->  Hash Semi Join  (cost=1.45..2.90 rows=3 width=8)
@@ -266,7 +264,7 @@ explain verbose with cte1 as (select v3 from t2) select count(*) from t1,t2 wher
                                  ->  Seq Scan on public.t2  (cost=0.00..1.33 rows=33 width=0)
  Settings: enable_parallel = 'off', optimizer = 'off'
  Optimizer: Postgres query optimizer
-(41 rows)
+(39 rows)
 
 explain verbose with cte1 as (select v3 from t2) select count(*) from t1,t2 where t1.v1 in (select v3 from cte1 where v3 < 10);
                                                   QUERY PLAN                                                   
@@ -330,11 +328,9 @@ explain verbose with cte1 as (select v3 from t2) select count(*) from t1,t2 wher
                                              Hash Key: (RowIdExpr)
                                              ->  Hash Join  (cost=2.93..5.25 rows=3 width=0)
                                                    Output: (RowIdExpr)
-                                                   Hash Cond: (share0_ref1.v3 = t1.v1)
-                                                   ->  Shared Scan (share slice:id 2:0)  (cost=1.33..1.57 rows=33 width=4)
-                                                         Output: share0_ref1.v3
-                                                         ->  Seq Scan on public.t2 t2_1  (cost=0.00..1.33 rows=33 width=4)
-                                                               Output: t2_1.v3
+                                                   Hash Cond: (t2_1.v3 = t1.v1)
+                                                   ->  Seq Scan on public.t2 t2_1  (cost=0.00..1.33 rows=33 width=4)
+                                                         Output: t2_1.v3
                                                    ->  Hash  (cost=2.90..2.90 rows=3 width=8)
                                                          Output: t1.v1, t2_2.v3, (RowIdExpr)
                                                          ->  Hash Semi Join  (cost=1.45..2.90 rows=3 width=8)
@@ -352,7 +348,7 @@ explain verbose with cte1 as (select v3 from t2) select count(*) from t1,t2 wher
                                  ->  Seq Scan on public.t2  (cost=0.00..1.33 rows=33 width=0)
  Settings: enable_parallel = 'off', optimizer = 'off', optimizer_cte_inlining_bound = '2'
  Optimizer: Postgres query optimizer
-(41 rows)
+(39 rows)
 
 with cte1 as (select v3 from t2) select count(*) from t1,t2 where t1.v1 in (select v3 from cte1) and t1.v1 in (select v3 from cte1 where v3 < 10);
  count 
@@ -1374,15 +1370,13 @@ explain verbose with cte1 as (select v3 from t2) select * from t1,t2 where t1.v1
          Join Filter: (SubPlan 1)
          ->  Hash Semi Join  (cost=3.25..5.04 rows=33 width=8)
                Output: t1.v1, t1.v2
-               Hash Cond: (t1.v1 = share0_ref1.v3)
+               Hash Cond: (t1.v1 = t2_1.v3)
                ->  Seq Scan on public.t1  (cost=0.00..1.33 rows=33 width=8)
                      Output: t1.v1, t1.v2
                ->  Hash  (cost=2.00..2.00 rows=100 width=4)
-                     Output: share0_ref1.v3
-                     ->  Shared Scan (share slice:id 1:0)  (cost=1.33..1.57 rows=33 width=4)
-                           Output: share0_ref1.v3
-                           ->  Seq Scan on public.t2 t2_1  (cost=0.00..1.33 rows=33 width=4)
-                                 Output: t2_1.v3
+                     Output: t2_1.v3
+                     ->  Seq Scan on public.t2 t2_1  (cost=0.00..1.33 rows=33 width=4)
+                           Output: t2_1.v3
          ->  Materialize  (cost=0.00..3.17 rows=100 width=8)
                Output: t2.v3, t2.v4
                ->  Broadcast Motion 3:3  (slice2; segments: 3)  (cost=0.00..2.67 rows=100 width=8)
@@ -1411,7 +1405,7 @@ explain verbose with cte1 as (select v3 from t2) select * from t1,t2 where t1.v1
                                                Output: t3.v6
  Settings: enable_parallel = 'off', optimizer = 'off'
  Optimizer: Postgres query optimizer
-(44 rows)
+(42 rows)
 
 explain verbose with cte1 as (select v3 from t2) select * from t1,t2 where t1.v1 in (select v3 from cte1) and t1.v1 in (select v3 from t3,cte1 where v4=v6);
                                                       QUERY PLAN                                                       
@@ -1423,15 +1417,13 @@ explain verbose with cte1 as (select v3 from t2) select * from t1,t2 where t1.v1
          Join Filter: (SubPlan 1)
          ->  Hash Semi Join  (cost=3.25..5.04 rows=33 width=8)
                Output: t1.v1, t1.v2
-               Hash Cond: (t1.v1 = share0_ref1.v3)
+               Hash Cond: (t1.v1 = t2_1.v3)
                ->  Seq Scan on public.t1  (cost=0.00..1.33 rows=33 width=8)
                      Output: t1.v1, t1.v2
                ->  Hash  (cost=2.00..2.00 rows=100 width=4)
-                     Output: share0_ref1.v3
-                     ->  Shared Scan (share slice:id 1:0)  (cost=1.33..1.57 rows=33 width=4)
-                           Output: share0_ref1.v3
-                           ->  Seq Scan on public.t2 t2_1  (cost=0.00..1.33 rows=33 width=4)
-                                 Output: t2_1.v3
+                     Output: t2_1.v3
+                     ->  Seq Scan on public.t2 t2_1  (cost=0.00..1.33 rows=33 width=4)
+                           Output: t2_1.v3
          ->  Materialize  (cost=0.00..3.17 rows=100 width=8)
                Output: t2.v3, t2.v4
                ->  Broadcast Motion 3:3  (slice2; segments: 3)  (cost=0.00..2.67 rows=100 width=8)
@@ -1460,7 +1452,7 @@ explain verbose with cte1 as (select v3 from t2) select * from t1,t2 where t1.v1
                                                Output: t3.v6
  Settings: enable_parallel = 'off', optimizer = 'off'
  Optimizer: Postgres query optimizer
-(44 rows)
+(42 rows)
 
 explain verbose with cte1 as (select v3 from t2) select * from t1,t2 where t1.v1 in (select v3 from cte1,t3 where v4=v6 and v4 < 10);
                                                          QUERY PLAN                                                          
@@ -1515,15 +1507,13 @@ explain verbose with cte1 as (select v3 from t2) select * from t1,t2 where t1.v1
          Join Filter: (SubPlan 1)
          ->  Hash Semi Join  (cost=3.25..5.04 rows=33 width=8)
                Output: t1.v1, t1.v2
-               Hash Cond: (t1.v1 = share0_ref1.v3)
+               Hash Cond: (t1.v1 = t2_1.v3)
                ->  Seq Scan on public.t1  (cost=0.00..1.33 rows=33 width=8)
                      Output: t1.v1, t1.v2
                ->  Hash  (cost=2.00..2.00 rows=100 width=4)
-                     Output: share0_ref1.v3
-                     ->  Shared Scan (share slice:id 1:0)  (cost=1.33..1.57 rows=33 width=4)
-                           Output: share0_ref1.v3
-                           ->  Seq Scan on public.t2 t2_1  (cost=0.00..1.33 rows=33 width=4)
-                                 Output: t2_1.v3
+                     Output: t2_1.v3
+                     ->  Seq Scan on public.t2 t2_1  (cost=0.00..1.33 rows=33 width=4)
+                           Output: t2_1.v3
          ->  Materialize  (cost=0.00..3.17 rows=100 width=8)
                Output: t2.v3, t2.v4
                ->  Broadcast Motion 3:3  (slice2; segments: 3)  (cost=0.00..2.67 rows=100 width=8)
@@ -1555,7 +1545,7 @@ explain verbose with cte1 as (select v3 from t2) select * from t1,t2 where t1.v1
                                                      Output: t3.v6
  Settings: enable_parallel = 'off', optimizer = 'off'
  Optimizer: Postgres query optimizer
-(47 rows)
+(45 rows)
 
 with cte1 as (select v3 from t2) select sum(v1) from t1,t2 where t1.v1 in (select v3 from cte1) and t1.v1 in (select v3 from cte1,t3 where v4=v6 and v4 < 10);
   sum  
@@ -1581,15 +1571,13 @@ explain verbose with cte1 as (select v3 from t2) select * from t1,t2 where t1.v1
          Join Filter: (SubPlan 1)
          ->  Hash Semi Join  (cost=3.25..5.04 rows=33 width=8)
                Output: t1.v1, t1.v2
-               Hash Cond: (t1.v1 = share0_ref1.v3)
+               Hash Cond: (t1.v1 = t2_1.v3)
                ->  Seq Scan on public.t1  (cost=0.00..1.33 rows=33 width=8)
                      Output: t1.v1, t1.v2
                ->  Hash  (cost=2.00..2.00 rows=100 width=4)
-                     Output: share0_ref1.v3
-                     ->  Shared Scan (share slice:id 1:0)  (cost=1.33..1.57 rows=33 width=4)
-                           Output: share0_ref1.v3
-                           ->  Seq Scan on public.t2 t2_1  (cost=0.00..1.33 rows=33 width=4)
-                                 Output: t2_1.v3
+                     Output: t2_1.v3
+                     ->  Seq Scan on public.t2 t2_1  (cost=0.00..1.33 rows=33 width=4)
+                           Output: t2_1.v3
          ->  Materialize  (cost=0.00..3.17 rows=100 width=8)
                Output: t2.v3, t2.v4
                ->  Broadcast Motion 3:3  (slice2; segments: 3)  (cost=0.00..2.67 rows=100 width=8)
@@ -1621,7 +1609,7 @@ explain verbose with cte1 as (select v3 from t2) select * from t1,t2 where t1.v1
                                                      Output: t3.v6
  Settings: enable_parallel = 'off', optimizer = 'off', optimizer_cte_inlining_bound = '2'
  Optimizer: Postgres query optimizer
-(47 rows)
+(45 rows)
 
 with cte1 as (select v3 from t2) select sum(v1) from t1,t2 where t1.v1 in (select v3 from cte1) and t1.v1 in (select v3 from cte1,t3 where v4=v6 and v4 < 10);
   sum  

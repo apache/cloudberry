@@ -2500,8 +2500,8 @@ select c1.n, c2.n from c c1, c c2 where c1.b = 1 and c2.b = 2;
  100 | 100
 (1 row)
 
--- one reference filters, the other doesn't: the first is inlined, the second
--- reads a shared scan of the CTE that has no other consumer
+-- one reference filters, the other doesn't: the first is inlined, and so is
+-- the second, as no other reference would share it
 explain (costs off)
 with c as (select b, count(*) n from cte_auto group by b)
 select c1.b, c1.n, c2.n from c c1 join c c2 on c1.b = c2.b where c1.n > 99
@@ -2513,15 +2513,14 @@ order by 1;
    ->  Sort
          Sort Key: cte_auto_1.b
          ->  Hash Join
-               Hash Cond: (share0_ref1.b = cte_auto_1.b)
-               ->  Shared Scan (share slice:id 1:0)
-                     ->  Finalize HashAggregate
-                           Group Key: cte_auto.b
-                           ->  Redistribute Motion 3:3  (slice2; segments: 3)
-                                 Hash Key: cte_auto.b
-                                 ->  Streaming Partial HashAggregate
-                                       Group Key: cte_auto.b
-                                       ->  Seq Scan on cte_auto
+               Hash Cond: (cte_auto.b = cte_auto_1.b)
+               ->  Finalize HashAggregate
+                     Group Key: cte_auto.b
+                     ->  Redistribute Motion 3:3  (slice2; segments: 3)
+                           Hash Key: cte_auto.b
+                           ->  Streaming Partial HashAggregate
+                                 Group Key: cte_auto.b
+                                 ->  Seq Scan on cte_auto
                ->  Hash
                      ->  Finalize HashAggregate
                            Group Key: cte_auto_1.b
@@ -2532,7 +2531,7 @@ order by 1;
                                        Group Key: cte_auto_1.b
                                        ->  Seq Scan on cte_auto cte_auto_1
  Optimizer: Postgres query optimizer
-(24 rows)
+(23 rows)
 
 with c as (select b, count(*) n from cte_auto group by b)
 select c1.b, c1.n, c2.n from c c1 join c c2 on c1.b = c2.b where c1.n > 99
@@ -2550,6 +2549,74 @@ order by 1;
  8 | 100 | 100
  9 | 100 | 100
 (10 rows)
+
+-- references in different query levels, here the query and a grouped
+-- subquery, are shared too
+explain (costs off)
+with c as (select a, b from cte_auto)
+select count(*) from c c1 join (select b, count(*) n from c group by b) s on c1.b = s.b;
+                                        QUERY PLAN                                        
+------------------------------------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Partial Aggregate
+               ->  Hash Join
+                     Hash Cond: (c1.b = s.b)
+                     ->  Redistribute Motion 3:3  (slice2; segments: 3)
+                           Hash Key: c1.b
+                           ->  Subquery Scan on c1
+                                 ->  Shared Scan (share slice:id 2:0)
+                     ->  Hash
+                           ->  Subquery Scan on s
+                                 ->  HashAggregate
+                                       Group Key: c.b
+                                       ->  Redistribute Motion 3:3  (slice3; segments: 3)
+                                             Hash Key: c.b
+                                             ->  Subquery Scan on c
+                                                   ->  Shared Scan (share slice:id 3:0)
+                                                         ->  Seq Scan on cte_auto
+ Optimizer: Postgres query optimizer
+(19 rows)
+
+with c as (select a, b from cte_auto)
+select count(*) from c c1 join (select b, count(*) n from c group by b) s on c1.b = s.b;
+ count 
+-------
+  1000
+(1 row)
+
+-- but not if the one in the subquery filters: it's inlined, and the other
+-- one, planned to be shared before that was known, is not shared either
+explain (costs off)
+with c as (select a, b from cte_auto)
+select count(*) from c c1 join (select b, count(*) n from c where b > 5 group by b) s on c1.b = s.b;
+                                           QUERY PLAN                                           
+------------------------------------------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Partial Aggregate
+               ->  Hash Join
+                     Hash Cond: (cte_auto.b = s.b)
+                     ->  Seq Scan on cte_auto
+                     ->  Hash
+                           ->  Broadcast Motion 3:3  (slice2; segments: 3)
+                                 ->  Subquery Scan on s
+                                       ->  HashAggregate
+                                             Group Key: c.b
+                                             ->  Redistribute Motion 3:3  (slice3; segments: 3)
+                                                   Hash Key: c.b
+                                                   ->  Subquery Scan on c
+                                                         ->  Seq Scan on cte_auto cte_auto_1
+                                                               Filter: (b > 5)
+ Optimizer: Postgres query optimizer
+(17 rows)
+
+with c as (select a, b from cte_auto)
+select count(*) from c c1 join (select b, count(*) n from c where b > 5 group by b) s on c1.b = s.b;
+ count 
+-------
+   400
+(1 row)
 
 -- a CTE whose result isn't spread across the segments is not shared: here one
 -- reference is executed in the QD, because of the volatile function, and the

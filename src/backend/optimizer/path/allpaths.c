@@ -3429,6 +3429,48 @@ cte_ref_has_pushable_quals(RelOptInfo *rel, RangeTblEntry *rte, Query *subquery)
 }
 
 /*
+ * Count the references to CTE 'cte' of 'cteroot' in this query level: all of
+ * them in *nrefs, and in *nshare those not planned yet that have no quals to
+ * push down into it, and would be shared if gp_cte_sharing is off (see
+ * set_cte_pathlist()). 'subquery' is the CTE query.
+ *
+ * Those already planned don't count in *nshare: if one of them was shared,
+ * so is the CTE now, and if not, its quals were pushed down and taken off its
+ * rel.
+ */
+static void
+count_cte_refs_to_share(PlannerInfo *root, PlannerInfo *cteroot,
+						CommonTableExpr *cte, Query *subquery,
+						int *nrefs, int *nshare)
+{
+	int			i;
+
+	*nrefs = 0;
+	*nshare = 0;
+	for (i = 1; i < root->simple_rel_array_size; i++)
+	{
+		RelOptInfo *rel = root->simple_rel_array[i];
+		RangeTblEntry *rte = root->simple_rte_array[i];
+		PlannerInfo *refroot = root;
+		Index		levelsup;
+
+		if (rte == NULL || rte->rtekind != RTE_CTE || rte->self_reference ||
+			strcmp(rte->ctename, cte->ctename) != 0)
+			continue;
+		for (levelsup = rte->ctelevelsup; levelsup > 0 && refroot; levelsup--)
+			refroot = refroot->parent_root;
+		if (refroot != cteroot)
+			continue;
+		(*nrefs)++;
+		if (rel != NULL && rel->subroot == NULL &&
+			(rel->reloptkind == RELOPT_BASEREL ||
+			 rel->reloptkind == RELOPT_OTHER_MEMBER_REL) &&
+			!cte_ref_has_pushable_quals(rel, rte, subquery))
+			(*nshare)++;
+	}
+}
+
+/*
  * Plan CTE 'cte' for sharing among its references, if that hasn't been done
  * yet, and return its PlannerInfo. 'subquery' is a copy of the CTE query, which
  * subquery_planner() may scribble on.
@@ -3605,14 +3647,33 @@ set_cte_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
 			 * Nor if the query can stop early, at a LIMIT: an inlined CTE
 			 * stops with it, but a shared one is computed whole before any
 			 * reference reads it.
+			 *
+			 * And only if another reference may share it too, as a single
+			 * reference gains nothing from a Shared Scan, which only
+			 * materializes the CTE and keeps its unused columns: another one
+			 * in this query level that would be shared, one that has been
+			 * shared already, or one in another query level. Those in other
+			 * levels are planned separately, so we can't tell yet whether
+			 * they will be shared; if none is, create_ctescan_plan() doesn't
+			 * share this one after all.
 			 */
 			if (!is_shared && root->config->cte_sharing_auto &&
 				!query_can_stop_early(root) &&
 				cte->cterefcount > 1 && !contain_volatile_function &&
-				!cte->cterecursive && subquery->commandType == CMD_SELECT)
+				!cte->cterecursive && subquery->commandType == CMD_SELECT &&
+				!cte_ref_has_pushable_quals(rel, rte, subquery))
 			{
-				is_shared = !cte_ref_has_pushable_quals(rel, rte, subquery);
-				shared_by_auto = is_shared;
+				int			nrefs;
+				int			nshare;
+
+				count_cte_refs_to_share(root, cteroot, cte, subquery,
+										&nrefs, &nshare);
+				if (cteplaninfo->nrefs_shared_by_auto > 0 || nshare >= 2 ||
+					cte->cterefcount > nrefs)
+				{
+					is_shared = true;
+					shared_by_auto = true;
+				}
 			}
 
 	}
@@ -3645,6 +3706,8 @@ set_cte_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
 		shared_path = fetch_upper_rel(shared_root, UPPERREL_FINAL, NULL)->cheapest_total_path;
 		if (!CdbPathLocus_IsPartitioned(shared_path->locus))
 			is_shared = false;
+		if (is_shared)
+			cteplaninfo->nrefs_shared_by_auto++;
 	}
 
 	if (!is_shared)
