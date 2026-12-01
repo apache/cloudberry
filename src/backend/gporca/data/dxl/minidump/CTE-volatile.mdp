@@ -439,7 +439,7 @@
               <dxl:Ident ColId="21" ColName="b" TypeMdid="0.23.1.0"/>
             </dxl:ProjElem>
           </dxl:ProjList>
-          <dxl:CTEProducer CTEId="0" Columns="9,1">
+          <dxl:CTEProducer CTEId="0" Columns="9,1" ColIdxMap="0,1">
             <dxl:Properties>
               <dxl:Cost StartupCost="0" TotalCost="431.008945" Rows="100.000000" Width="1"/>
             </dxl:Properties>
@@ -476,7 +476,7 @@
                 </dxl:Properties>
                 <dxl:ProjList>
                   <dxl:ProjElem ColId="9" Alias="a">
-                    <dxl:FuncExpr FuncId="0.1598.1.0" FuncRetSet="false" TypeMdid="0.701.1.0"/>
+                    <dxl:FuncExpr FuncId="0.1598.1.0" FuncRetSet="false" TypeMdid="0.701.1.0" FuncVariadic="false"/>
                   </dxl:ProjElem>
                   <dxl:ProjElem ColId="1" Alias="b">
                     <dxl:Ident ColId="1" ColName="b" TypeMdid="0.23.1.0"/>
