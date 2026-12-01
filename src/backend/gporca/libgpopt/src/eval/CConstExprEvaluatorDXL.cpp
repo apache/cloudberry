@@ -79,7 +79,10 @@ CConstExprEvaluatorDXL::PexprEval(CExpression *pexpr)
 	// satisfies_hash_partition() over constants, used for hash partition
 	// pruning). We must not fold expressions that reference columns, nor
 	// volatile/stable ones, since their value is not fixed at plan time.
-	if (!(CPredicateUtils::FCompareConstToConstIgnoreCast(pexpr) ||
+	// Cloudberry: only a scalar has used columns and function properties to
+	// derive; check that first, or a logical input is cast to a scalar
+	if (!pexpr->Pop()->FScalar() ||
+		!(CPredicateUtils::FCompareConstToConstIgnoreCast(pexpr) ||
 		  (0 == pexpr->DeriveUsedColumns()->Size() &&
 		   IMDFunction::EfsImmutable ==
 			   pexpr->DeriveScalarFunctionProperties()->Efs())))
