@@ -463,8 +463,10 @@ foreach(mdp_group IN LISTS MDP_GROUPS)
 
   string(STRIP ${mdp_group} mdp_group)
 
-  # get minidump test name
-  string(REGEX MATCH "C.+Test" test_name ${mdp_group})
+  # get minidump test name; anchor it, or a minidump whose name contains
+  # "Test" (MixedPartitioned-ForeignHeap-Test) stretches the greedy match
+  # over the whole group
+  string(REGEX MATCH "^C[A-Za-z0-9_]*Test" test_name ${mdp_group})
 
   # get the length of "CxxxTest:"
   string(LENGTH "${test_name}:" name_len)
