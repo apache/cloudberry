@@ -382,8 +382,12 @@ CLogicalCTEConsumer::PopCopyWithRemappedColumns(
 						"Not found CTE consumer colid regsiterd in consumer mapping"));
 			}
 			
-			consumer_mapping->Insert(
-				GPOS_NEW(mp) ULONG(new_colref->Id()), p_colref);
+			ULONG *new_colid = GPOS_NEW(mp) ULONG(new_colref->Id());
+			if (!consumer_mapping->Insert(new_colid, p_colref))
+			{
+				// already mapped: the map did not take the key
+				GPOS_DELETE(new_colid);
+			}
 		}
 	}
 	else
@@ -392,11 +396,16 @@ CLogicalCTEConsumer::PopCopyWithRemappedColumns(
 			CUtils::PdrgpcrRemap(mp, m_pdrgpcr, colref_mapping, must_exist);
 	}
 
-	CExpression *new_pexpr = GPOS_NEW(mp) CExpression(
-		mp, GPOS_NEW(mp) CLogicalCTEConsumer(mp, m_id, colref_array));
+	// Cloudberry: the caller owns the returned operator, and the consumer
+	// expression registered with the CTE info holds a reference of its own;
+	// the expression itself is the CTE info's alone
+	COperator *pop = GPOS_NEW(mp) CLogicalCTEConsumer(mp, m_id, colref_array);
+	pop->AddRef();
+	CExpression *new_pexpr = GPOS_NEW(mp) CExpression(mp, pop);
 
 	cteinfo->AddCTEConsumer(new_pexpr);
-	return new_pexpr->Pop();
+	new_pexpr->Release();
+	return pop;
 }
 
 //---------------------------------------------------------------------------

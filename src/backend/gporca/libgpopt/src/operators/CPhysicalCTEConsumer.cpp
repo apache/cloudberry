@@ -72,6 +72,10 @@ CPhysicalCTEConsumer::CPhysicalCTEConsumer(CMemoryPool *mp, ULONG id,
 		}
 	}
 
+	// Cloudberry: the kept columns were copied into m_pdrgpcr, so drop the
+	// reference the caller passed in.
+	colref_array->Release();
+
 	if (m_pidxmap->Size() == colref_size) {
 		m_pidxmap->Release();
 		m_pidxmap = nullptr;
