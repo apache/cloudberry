@@ -6319,10 +6319,10 @@ ORDER BY s_name;
         </dxl:LogicalJoin>
       </dxl:LogicalLimit>
     </dxl:Query>
-    <dxl:Plan Id="0" SpaceSize="4053120">
+    <dxl:Plan Id="0" SpaceSize="435744">
       <dxl:GatherMotion InputSegments="0,1" OutputSegments="-1">
         <dxl:Properties>
-          <dxl:Cost StartupCost="0" TotalCost="24685091.846062" Rows="49.989277" Width="65"/>
+          <dxl:Cost StartupCost="0" TotalCost="125253831.815556" Rows="83575800.000001" Width="65"/>
         </dxl:Properties>
         <dxl:ProjList>
           <dxl:ProjElem ColId="1" Alias="s_name">
@@ -6338,7 +6338,7 @@ ORDER BY s_name;
         </dxl:SortingColumnList>
         <dxl:Sort SortDiscardDuplicates="false">
           <dxl:Properties>
-            <dxl:Cost StartupCost="0" TotalCost="24685091.831473" Rows="49.989277" Width="65"/>
+            <dxl:Cost StartupCost="0" TotalCost="125229440.218326" Rows="83575800.000001" Width="65"/>
           </dxl:Properties>
           <dxl:ProjList>
             <dxl:ProjElem ColId="1" Alias="s_name">
@@ -6356,7 +6356,7 @@ ORDER BY s_name;
           <dxl:LimitOffset/>
           <dxl:HashJoin JoinType="Inner">
             <dxl:Properties>
-              <dxl:Cost StartupCost="0" TotalCost="24685091.788698" Rows="49.989277" Width="65"/>
+              <dxl:Cost StartupCost="0" TotalCost="124839541.298480" Rows="83575800.000001" Width="65"/>
             </dxl:Properties>
             <dxl:ProjList>
               <dxl:ProjElem ColId="1" Alias="s_name">
@@ -6374,9 +6374,9 @@ ORDER BY s_name;
                 <dxl:Ident ColId="10" ColName="n_nationkey" TypeMdid="0.23.1.0"/>
               </dxl:Comparison>
             </dxl:HashCondList>
-            <dxl:RedistributeMotion InputSegments="0,1" OutputSegments="0,1">
+            <dxl:HashJoin JoinType="Inner">
               <dxl:Properties>
-                <dxl:Cost StartupCost="0" TotalCost="24684660.772622" Rows="24.994638" Width="69"/>
+                <dxl:Cost StartupCost="0" TotalCost="124825094.180350" Rows="41787900.000000" Width="69"/>
               </dxl:Properties>
               <dxl:ProjList>
                 <dxl:ProjElem ColId="1" Alias="s_name">
@@ -6390,17 +6390,21 @@ ORDER BY s_name;
                 </dxl:ProjElem>
               </dxl:ProjList>
               <dxl:Filter/>
-              <dxl:SortingColumnList/>
-              <dxl:HashExprList>
-                <dxl:HashExpr>
-                  <dxl:Ident ColId="3" ColName="s_nationkey" TypeMdid="0.23.1.0"/>
-                </dxl:HashExpr>
-              </dxl:HashExprList>
-              <dxl:HashJoin JoinType="In">
+              <dxl:JoinFilter/>
+              <dxl:HashCondList>
+                <dxl:Comparison ComparisonOperator="=" OperatorMdid="0.96.1.0">
+                  <dxl:Ident ColId="0" ColName="s_suppkey" TypeMdid="0.23.1.0"/>
+                  <dxl:Ident ColId="18" ColName="ps_suppkey" TypeMdid="0.23.1.0"/>
+                </dxl:Comparison>
+              </dxl:HashCondList>
+              <dxl:TableScan>
                 <dxl:Properties>
-                  <dxl:Cost StartupCost="0" TotalCost="24684660.769923" Rows="24.994638" Width="69"/>
+                  <dxl:Cost StartupCost="0" TotalCost="7858.200000" Rows="128000000.000000" Width="73"/>
                 </dxl:Properties>
                 <dxl:ProjList>
+                  <dxl:ProjElem ColId="0" Alias="s_suppkey">
+                    <dxl:Ident ColId="0" ColName="s_suppkey" TypeMdid="0.23.1.0"/>
+                  </dxl:ProjElem>
                   <dxl:ProjElem ColId="1" Alias="s_name">
                     <dxl:Ident ColId="1" ColName="s_name" TypeMdid="0.1042.1.0"/>
                   </dxl:ProjElem>
@@ -6412,47 +6416,34 @@ ORDER BY s_name;
                   </dxl:ProjElem>
                 </dxl:ProjList>
                 <dxl:Filter/>
-                <dxl:JoinFilter/>
-                <dxl:HashCondList>
-                  <dxl:Comparison ComparisonOperator="=" OperatorMdid="0.96.1.0">
-                    <dxl:Ident ColId="0" ColName="s_suppkey" TypeMdid="0.23.1.0"/>
+                <dxl:TableDescriptor Mdid="6.11778349.1.1" TableName="supplier_ao_column_none_level0">
+                  <dxl:Columns>
+                    <dxl:Column ColId="0" Attno="1" ColName="s_suppkey" TypeMdid="0.23.1.0"/>
+                    <dxl:Column ColId="1" Attno="2" ColName="s_name" TypeMdid="0.1042.1.0" ColWidth="25"/>
+                    <dxl:Column ColId="2" Attno="3" ColName="s_address" TypeMdid="0.1043.1.0" ColWidth="40"/>
+                    <dxl:Column ColId="3" Attno="4" ColName="s_nationkey" TypeMdid="0.23.1.0"/>
+                    <dxl:Column ColId="7" Attno="-1" ColName="ctid" TypeMdid="0.27.1.0"/>
+                    <dxl:Column ColId="8" Attno="-7" ColName="tableoid" TypeMdid="0.26.1.0"/>
+                    <dxl:Column ColId="9" Attno="-8" ColName="gp_segment_id" TypeMdid="0.23.1.0"/>
+                  </dxl:Columns>
+                </dxl:TableDescriptor>
+              </dxl:TableScan>
+              <dxl:Aggregate AggregationStrategy="Hashed" StreamSafe="false">
+                <dxl:Properties>
+                  <dxl:Cost StartupCost="0" TotalCost="124759505.805625" Rows="41787900.000001" Width="4"/>
+                </dxl:Properties>
+                <dxl:GroupingColumns>
+                  <dxl:GroupingColumn ColId="18"/>
+                </dxl:GroupingColumns>
+                <dxl:ProjList>
+                  <dxl:ProjElem ColId="18" Alias="ps_suppkey">
                     <dxl:Ident ColId="18" ColName="ps_suppkey" TypeMdid="0.23.1.0"/>
-                  </dxl:Comparison>
-                </dxl:HashCondList>
-                <dxl:TableScan>
-                  <dxl:Properties>
-                    <dxl:Cost StartupCost="0" TotalCost="7858.200000" Rows="128000000.000000" Width="73"/>
-                  </dxl:Properties>
-                  <dxl:ProjList>
-                    <dxl:ProjElem ColId="0" Alias="s_suppkey">
-                      <dxl:Ident ColId="0" ColName="s_suppkey" TypeMdid="0.23.1.0"/>
-                    </dxl:ProjElem>
-                    <dxl:ProjElem ColId="1" Alias="s_name">
-                      <dxl:Ident ColId="1" ColName="s_name" TypeMdid="0.1042.1.0"/>
-                    </dxl:ProjElem>
-                    <dxl:ProjElem ColId="2" Alias="s_address">
-                      <dxl:Ident ColId="2" ColName="s_address" TypeMdid="0.1043.1.0"/>
-                    </dxl:ProjElem>
-                    <dxl:ProjElem ColId="3" Alias="s_nationkey">
-                      <dxl:Ident ColId="3" ColName="s_nationkey" TypeMdid="0.23.1.0"/>
-                    </dxl:ProjElem>
-                  </dxl:ProjList>
-                  <dxl:Filter/>
-                  <dxl:TableDescriptor Mdid="6.11778349.1.1" TableName="supplier_ao_column_none_level0">
-                    <dxl:Columns>
-                      <dxl:Column ColId="0" Attno="1" ColName="s_suppkey" TypeMdid="0.23.1.0"/>
-                      <dxl:Column ColId="1" Attno="2" ColName="s_name" TypeMdid="0.1042.1.0" ColWidth="25"/>
-                      <dxl:Column ColId="2" Attno="3" ColName="s_address" TypeMdid="0.1043.1.0" ColWidth="40"/>
-                      <dxl:Column ColId="3" Attno="4" ColName="s_nationkey" TypeMdid="0.23.1.0"/>
-                      <dxl:Column ColId="7" Attno="-1" ColName="ctid" TypeMdid="0.27.1.0"/>
-                      <dxl:Column ColId="8" Attno="-7" ColName="tableoid" TypeMdid="0.26.1.0"/>
-                      <dxl:Column ColId="9" Attno="-8" ColName="gp_segment_id" TypeMdid="0.23.1.0"/>
-                    </dxl:Columns>
-                  </dxl:TableDescriptor>
-                </dxl:TableScan>
+                  </dxl:ProjElem>
+                </dxl:ProjList>
+                <dxl:Filter/>
                 <dxl:RedistributeMotion InputSegments="0,1" OutputSegments="0,1">
                   <dxl:Properties>
-                    <dxl:Cost StartupCost="0" TotalCost="24654144.196520" Rows="24.994638" Width="4"/>
+                    <dxl:Cost StartupCost="0" TotalCost="124756942.285112" Rows="41787900.000001" Width="4"/>
                   </dxl:Properties>
                   <dxl:ProjList>
                     <dxl:ProjElem ColId="18" Alias="ps_suppkey">
@@ -6466,62 +6457,58 @@ ORDER BY s_name;
                       <dxl:Ident ColId="18" ColName="ps_suppkey" TypeMdid="0.23.1.0"/>
                     </dxl:HashExpr>
                   </dxl:HashExprList>
-                  <dxl:HashJoin JoinType="Inner">
+                  <dxl:Aggregate AggregationStrategy="Hashed" StreamSafe="true">
                     <dxl:Properties>
-                      <dxl:Cost StartupCost="0" TotalCost="24654144.196364" Rows="24.994638" Width="4"/>
+                      <dxl:Cost StartupCost="0" TotalCost="124756680.692858" Rows="41787900.000001" Width="4"/>
                     </dxl:Properties>
+                    <dxl:GroupingColumns>
+                      <dxl:GroupingColumn ColId="18"/>
+                    </dxl:GroupingColumns>
                     <dxl:ProjList>
                       <dxl:ProjElem ColId="18" Alias="ps_suppkey">
                         <dxl:Ident ColId="18" ColName="ps_suppkey" TypeMdid="0.23.1.0"/>
                       </dxl:ProjElem>
                     </dxl:ProjList>
                     <dxl:Filter/>
-                    <dxl:JoinFilter>
-                      <dxl:Comparison ComparisonOperator="&gt;" OperatorMdid="0.1756.1.0">
-                        <dxl:Cast TypeMdid="0.1700.1.0" FuncId="0.1740.1.0">
-                          <dxl:Ident ColId="19" ColName="ps_availqty" TypeMdid="0.23.1.0"/>
-                        </dxl:Cast>
-                        <dxl:Ident ColId="57" ColName="?column?" TypeMdid="0.1700.1.0"/>
-                      </dxl:Comparison>
-                    </dxl:JoinFilter>
-                    <dxl:HashCondList>
-                      <dxl:Comparison ComparisonOperator="=" OperatorMdid="0.96.1.0">
-                        <dxl:Ident ColId="17" ColName="ps_partkey" TypeMdid="0.23.1.0"/>
-                        <dxl:Ident ColId="38" ColName="l_partkey" TypeMdid="0.23.1.0"/>
-                      </dxl:Comparison>
-                      <dxl:Comparison ComparisonOperator="=" OperatorMdid="0.96.1.0">
-                        <dxl:Ident ColId="18" ColName="ps_suppkey" TypeMdid="0.23.1.0"/>
-                        <dxl:Ident ColId="39" ColName="l_suppkey" TypeMdid="0.23.1.0"/>
-                      </dxl:Comparison>
-                    </dxl:HashCondList>
-                    <dxl:RedistributeMotion InputSegments="0,1" OutputSegments="0,1">
+                    <dxl:HashJoin JoinType="Inner">
                       <dxl:Properties>
-                        <dxl:Cost StartupCost="0" TotalCost="3471127.391560" Rows="2559980032.000001" Width="12"/>
+                        <dxl:Cost StartupCost="0" TotalCost="124602414.683363" Rows="2559980032.000001" Width="4"/>
                       </dxl:Properties>
                       <dxl:ProjList>
-                        <dxl:ProjElem ColId="17" Alias="ps_partkey">
-                          <dxl:Ident ColId="17" ColName="ps_partkey" TypeMdid="0.23.1.0"/>
-                        </dxl:ProjElem>
                         <dxl:ProjElem ColId="18" Alias="ps_suppkey">
                           <dxl:Ident ColId="18" ColName="ps_suppkey" TypeMdid="0.23.1.0"/>
                         </dxl:ProjElem>
-                        <dxl:ProjElem ColId="19" Alias="ps_availqty">
-                          <dxl:Ident ColId="19" ColName="ps_availqty" TypeMdid="0.23.1.0"/>
-                        </dxl:ProjElem>
                       </dxl:ProjList>
                       <dxl:Filter/>
-                      <dxl:SortingColumnList/>
-                      <dxl:HashExprList>
-                        <dxl:HashExpr>
+                      <dxl:JoinFilter/>
+                      <dxl:HashCondList>
+                        <dxl:Comparison ComparisonOperator="=" OperatorMdid="0.96.1.0">
+                          <dxl:Ident ColId="25" ColName="p_partkey" TypeMdid="0.23.1.0"/>
                           <dxl:Ident ColId="17" ColName="ps_partkey" TypeMdid="0.23.1.0"/>
-                        </dxl:HashExpr>
-                        <dxl:HashExpr>
-                          <dxl:Ident ColId="18" ColName="ps_suppkey" TypeMdid="0.23.1.0"/>
-                        </dxl:HashExpr>
-                      </dxl:HashExprList>
-                      <dxl:HashJoin JoinType="Inner">
+                        </dxl:Comparison>
+                      </dxl:HashCondList>
+                      <dxl:TableScan>
                         <dxl:Properties>
-                          <dxl:Cost StartupCost="0" TotalCost="3423050.966559" Rows="2559980032.000001" Width="12"/>
+                          <dxl:Cost StartupCost="0" TotalCost="125742.022566" Rows="2559980032.000000" Width="4"/>
+                        </dxl:Properties>
+                        <dxl:ProjList>
+                          <dxl:ProjElem ColId="25" Alias="p_partkey">
+                            <dxl:Ident ColId="25" ColName="p_partkey" TypeMdid="0.23.1.0"/>
+                          </dxl:ProjElem>
+                        </dxl:ProjList>
+                        <dxl:Filter/>
+                        <dxl:TableDescriptor Mdid="6.11778256.1.1" TableName="part_ao_column_none_level0">
+                          <dxl:Columns>
+                            <dxl:Column ColId="25" Attno="1" ColName="p_partkey" TypeMdid="0.23.1.0"/>
+                            <dxl:Column ColId="34" Attno="-1" ColName="ctid" TypeMdid="0.27.1.0"/>
+                            <dxl:Column ColId="35" Attno="-7" ColName="tableoid" TypeMdid="0.26.1.0"/>
+                            <dxl:Column ColId="36" Attno="-8" ColName="gp_segment_id" TypeMdid="0.23.1.0"/>
+                          </dxl:Columns>
+                        </dxl:TableDescriptor>
+                      </dxl:TableScan>
+                      <dxl:RedistributeMotion InputSegments="0,1" OutputSegments="0,1">
+                        <dxl:Properties>
+                          <dxl:Cost StartupCost="0" TotalCost="122352109.182565" Rows="10239899648.000000" Width="8"/>
                         </dxl:Properties>
                         <dxl:ProjList>
                           <dxl:ProjElem ColId="17" Alias="ps_partkey">
@@ -6530,21 +6517,17 @@ ORDER BY s_name;
                           <dxl:ProjElem ColId="18" Alias="ps_suppkey">
                             <dxl:Ident ColId="18" ColName="ps_suppkey" TypeMdid="0.23.1.0"/>
                           </dxl:ProjElem>
-                          <dxl:ProjElem ColId="19" Alias="ps_availqty">
-                            <dxl:Ident ColId="19" ColName="ps_availqty" TypeMdid="0.23.1.0"/>
-                          </dxl:ProjElem>
                         </dxl:ProjList>
                         <dxl:Filter/>
-                        <dxl:JoinFilter/>
-                        <dxl:HashCondList>
-                          <dxl:Comparison ComparisonOperator="=" OperatorMdid="0.96.1.0">
+                        <dxl:SortingColumnList/>
+                        <dxl:HashExprList>
+                          <dxl:HashExpr>
                             <dxl:Ident ColId="17" ColName="ps_partkey" TypeMdid="0.23.1.0"/>
-                            <dxl:Ident ColId="25" ColName="p_partkey" TypeMdid="0.23.1.0"/>
-                          </dxl:Comparison>
-                        </dxl:HashCondList>
-                        <dxl:TableScan>
+                          </dxl:HashExpr>
+                        </dxl:HashExprList>
+                        <dxl:Result>
                           <dxl:Properties>
-                            <dxl:Cost StartupCost="0" TotalCost="656552.569946" Rows="10239899648.000000" Width="12"/>
+                            <dxl:Cost StartupCost="0" TotalCost="122223905.638972" Rows="10239899648.000000" Width="8"/>
                           </dxl:Properties>
                           <dxl:ProjList>
                             <dxl:ProjElem ColId="17" Alias="ps_partkey">
@@ -6553,150 +6536,206 @@ ORDER BY s_name;
                             <dxl:ProjElem ColId="18" Alias="ps_suppkey">
                               <dxl:Ident ColId="18" ColName="ps_suppkey" TypeMdid="0.23.1.0"/>
                             </dxl:ProjElem>
-                            <dxl:ProjElem ColId="19" Alias="ps_availqty">
-                              <dxl:Ident ColId="19" ColName="ps_availqty" TypeMdid="0.23.1.0"/>
-                            </dxl:ProjElem>
                           </dxl:ProjList>
-                          <dxl:Filter/>
-                          <dxl:TableDescriptor Mdid="6.11778286.1.1" TableName="partsupp_ao_column_none_level0">
-                            <dxl:Columns>
-                              <dxl:Column ColId="17" Attno="1" ColName="ps_partkey" TypeMdid="0.23.1.0"/>
-                              <dxl:Column ColId="18" Attno="2" ColName="ps_suppkey" TypeMdid="0.23.1.0"/>
-                              <dxl:Column ColId="19" Attno="3" ColName="ps_availqty" TypeMdid="0.23.1.0"/>
-                              <dxl:Column ColId="22" Attno="-1" ColName="ctid" TypeMdid="0.27.1.0"/>
-                              <dxl:Column ColId="23" Attno="-7" ColName="tableoid" TypeMdid="0.26.1.0"/>
-                              <dxl:Column ColId="24" Attno="-8" ColName="gp_segment_id" TypeMdid="0.23.1.0"/>
-                            </dxl:Columns>
-                          </dxl:TableDescriptor>
-                        </dxl:TableScan>
-                        <dxl:TableScan>
-                          <dxl:Properties>
-                            <dxl:Cost StartupCost="0" TotalCost="125742.022566" Rows="2559980032.000000" Width="4"/>
-                          </dxl:Properties>
-                          <dxl:ProjList>
-                            <dxl:ProjElem ColId="25" Alias="p_partkey">
-                              <dxl:Ident ColId="25" ColName="p_partkey" TypeMdid="0.23.1.0"/>
-                            </dxl:ProjElem>
-                          </dxl:ProjList>
-                          <dxl:Filter/>
-                          <dxl:TableDescriptor Mdid="6.11778256.1.1" TableName="part_ao_column_none_level0">
-                            <dxl:Columns>
-                              <dxl:Column ColId="25" Attno="1" ColName="p_partkey" TypeMdid="0.23.1.0"/>
-                              <dxl:Column ColId="34" Attno="-1" ColName="ctid" TypeMdid="0.27.1.0"/>
-                              <dxl:Column ColId="35" Attno="-7" ColName="tableoid" TypeMdid="0.26.1.0"/>
-                              <dxl:Column ColId="36" Attno="-8" ColName="gp_segment_id" TypeMdid="0.23.1.0"/>
-                            </dxl:Columns>
-                          </dxl:TableDescriptor>
-                        </dxl:TableScan>
-                      </dxl:HashJoin>
-                    </dxl:RedistributeMotion>
-                    <dxl:Result>
-                      <dxl:Properties>
-                        <dxl:Cost StartupCost="0" TotalCost="11522554.223808" Rows="22628309333.333336" Width="16"/>
-                      </dxl:Properties>
-                      <dxl:ProjList>
-                        <dxl:ProjElem ColId="57" Alias="?column?">
-                          <dxl:OpExpr OperatorName="*" OperatorMdid="0.1760.1.0" OperatorType="0.1700.1.0">
-                            <dxl:ConstValue TypeMdid="0.1700.1.0" Value="AAAACv//AQCIEw==" DoubleValue="0.500000"/>
-                            <dxl:Ident ColId="56" ColName="sum" TypeMdid="0.1700.1.0"/>
-                          </dxl:OpExpr>
-                        </dxl:ProjElem>
-                        <dxl:ProjElem ColId="38" Alias="l_partkey">
-                          <dxl:Ident ColId="38" ColName="l_partkey" TypeMdid="0.23.1.0"/>
-                        </dxl:ProjElem>
-                        <dxl:ProjElem ColId="39" Alias="l_suppkey">
-                          <dxl:Ident ColId="39" ColName="l_suppkey" TypeMdid="0.23.1.0"/>
-                        </dxl:ProjElem>
-                      </dxl:ProjList>
-                      <dxl:Filter/>
-                      <dxl:OneTimeFilter/>
-                      <dxl:Aggregate AggregationStrategy="Hashed" StreamSafe="false">
-                        <dxl:Properties>
-                          <dxl:Cost StartupCost="0" TotalCost="11341527.749141" Rows="22628309333.333336" Width="16"/>
-                        </dxl:Properties>
-                        <dxl:GroupingColumns>
-                          <dxl:GroupingColumn ColId="38"/>
-                          <dxl:GroupingColumn ColId="39"/>
-                        </dxl:GroupingColumns>
-                        <dxl:ProjList>
-                          <dxl:ProjElem ColId="56" Alias="sum">
-                            <dxl:AggFunc AggMdid="0.2114.1.0" AggDistinct="false" AggStage="Final" AggKind="n" AggArgTypes="">
-                              <dxl:ValuesList ParamType="aggargs">
-                                <dxl:Ident ColId="60" ColName="ColRef_0060" TypeMdid="0.1700.1.0"/>
-                              </dxl:ValuesList>
-                              <dxl:ValuesList ParamType="aggdirectargs"/>
-                              <dxl:ValuesList ParamType="aggorder"/>
-                              <dxl:ValuesList ParamType="aggdistinct"/>
-                            </dxl:AggFunc>
-                          </dxl:ProjElem>
-                          <dxl:ProjElem ColId="38" Alias="l_partkey">
-                            <dxl:Ident ColId="38" ColName="l_partkey" TypeMdid="0.23.1.0"/>
-                          </dxl:ProjElem>
-                          <dxl:ProjElem ColId="39" Alias="l_suppkey">
-                            <dxl:Ident ColId="39" ColName="l_suppkey" TypeMdid="0.23.1.0"/>
-                          </dxl:ProjElem>
-                        </dxl:ProjList>
-                        <dxl:Filter/>
-                        <dxl:RedistributeMotion InputSegments="0,1" OutputSegments="0,1">
-                          <dxl:Properties>
-                            <dxl:Cost StartupCost="0" TotalCost="8484024.846528" Rows="22628309333.333336" Width="16"/>
-                          </dxl:Properties>
-                          <dxl:ProjList>
-                            <dxl:ProjElem ColId="38" Alias="l_partkey">
-                              <dxl:Ident ColId="38" ColName="l_partkey" TypeMdid="0.23.1.0"/>
-                            </dxl:ProjElem>
-                            <dxl:ProjElem ColId="39" Alias="l_suppkey">
-                              <dxl:Ident ColId="39" ColName="l_suppkey" TypeMdid="0.23.1.0"/>
-                            </dxl:ProjElem>
-                            <dxl:ProjElem ColId="60" Alias="ColRef_0060">
-                              <dxl:Ident ColId="60" ColName="ColRef_0060" TypeMdid="0.1700.1.0"/>
-                            </dxl:ProjElem>
-                          </dxl:ProjList>
-                          <dxl:Filter/>
-                          <dxl:SortingColumnList/>
-                          <dxl:HashExprList>
-                            <dxl:HashExpr>
-                              <dxl:Ident ColId="38" ColName="l_partkey" TypeMdid="0.23.1.0"/>
-                            </dxl:HashExpr>
-                            <dxl:HashExpr>
-                              <dxl:Ident ColId="39" ColName="l_suppkey" TypeMdid="0.23.1.0"/>
-                            </dxl:HashExpr>
-                          </dxl:HashExprList>
-                          <dxl:Result>
+                          <dxl:Filter>
+                            <dxl:Comparison ComparisonOperator="&gt;" OperatorMdid="0.1756.1.0">
+                              <dxl:Cast TypeMdid="0.1700.1.0" FuncId="0.1740.1.0">
+                                <dxl:Ident ColId="19" ColName="ps_availqty" TypeMdid="0.23.1.0"/>
+                              </dxl:Cast>
+                              <dxl:If TypeMdid="0.1700.1.0">
+                                <dxl:Ident ColId="70" ColName="ColRef_0070" TypeMdid="0.16.1.0"/>
+                                <dxl:OpExpr OperatorName="*" OperatorMdid="0.1760.1.0" OperatorType="0.1700.1.0">
+                                  <dxl:ConstValue TypeMdid="0.1700.1.0" Value="AAAACv//AQCIEw==" DoubleValue="0.500000"/>
+                                  <dxl:Ident ColId="56" ColName="sum" TypeMdid="0.1700.1.0"/>
+                                </dxl:OpExpr>
+                                <dxl:SubPlan TypeMdid="0.1700.1.0" SubPlanType="ScalarSubPlan">
+                                  <dxl:TestExpr/>
+                                  <dxl:ParamList>
+                                    <dxl:Param ColId="70" ColName="ColRef_0070" TypeMdid="0.16.1.0"/>
+                                  </dxl:ParamList>
+                                  <dxl:Result>
+                                    <dxl:Properties>
+                                      <dxl:Cost StartupCost="0" TotalCost="0.000008" Rows="0.999886" Width="8"/>
+                                    </dxl:Properties>
+                                    <dxl:ProjList>
+                                      <dxl:ProjElem ColId="69" Alias="ColRef_0069">
+                                        <dxl:OpExpr OperatorName="*" OperatorMdid="0.1760.1.0" OperatorType="0.1700.1.0">
+                                          <dxl:ConstValue TypeMdid="0.1700.1.0" Value="AAAACv//AQCIEw==" DoubleValue="0.500000"/>
+                                          <dxl:Ident ColId="68" ColName="ColRef_0068" TypeMdid="0.1700.1.0"/>
+                                        </dxl:OpExpr>
+                                      </dxl:ProjElem>
+                                    </dxl:ProjList>
+                                    <dxl:Filter/>
+                                    <dxl:OneTimeFilter/>
+                                    <dxl:Result>
+                                      <dxl:Properties>
+                                        <dxl:Cost StartupCost="0" TotalCost="0.000000" Rows="0.999886" Width="8"/>
+                                      </dxl:Properties>
+                                      <dxl:ProjList>
+                                        <dxl:ProjElem ColId="68" Alias="ColRef_0068">
+                                          <dxl:Ident ColId="68" ColName="ColRef_0068" TypeMdid="0.1700.1.0"/>
+                                        </dxl:ProjElem>
+                                      </dxl:ProjList>
+                                      <dxl:Filter/>
+                                      <dxl:OneTimeFilter>
+                                        <dxl:IsNull>
+                                          <dxl:Ident ColId="70" ColName="ColRef_0070" TypeMdid="0.16.1.0"/>
+                                        </dxl:IsNull>
+                                      </dxl:OneTimeFilter>
+                                      <dxl:Aggregate AggregationStrategy="Plain" StreamSafe="false">
+                                        <dxl:Properties>
+                                          <dxl:Cost StartupCost="0" TotalCost="0.000000" Rows="0.000000" Width="8"/>
+                                        </dxl:Properties>
+                                        <dxl:GroupingColumns/>
+                                        <dxl:ProjList>
+                                          <dxl:ProjElem ColId="68" Alias="ColRef_0068">
+                                            <dxl:AggFunc AggMdid="0.2114.1.0" AggDistinct="false" AggStar="false" AggStage="Normal" AggKind="n" AggArgTypes="">
+                                              <dxl:ValuesList ParamType="aggargs">
+                                                <dxl:Ident ColId="63" ColName="ColRef_0063" TypeMdid="0.1700.1.0"/>
+                                              </dxl:ValuesList>
+                                              <dxl:ValuesList ParamType="aggdirectargs"/>
+                                              <dxl:ValuesList ParamType="aggorder"/>
+                                              <dxl:ValuesList ParamType="aggdistinct"/>
+                                            </dxl:AggFunc>
+                                          </dxl:ProjElem>
+                                        </dxl:ProjList>
+                                        <dxl:Filter/>
+                                        <dxl:Result>
+                                          <dxl:Properties>
+                                            <dxl:Cost StartupCost="0" TotalCost="0.000000" Rows="0.000000" Width="8"/>
+                                          </dxl:Properties>
+                                          <dxl:ProjList>
+                                            <dxl:ProjElem ColId="60" Alias="ColRef_0060">
+                                              <dxl:ConstValue TypeMdid="0.20.1.0" IsNull="true"/>
+                                            </dxl:ProjElem>
+                                            <dxl:ProjElem ColId="61" Alias="ColRef_0061">
+                                              <dxl:ConstValue TypeMdid="0.23.1.0" IsNull="true"/>
+                                            </dxl:ProjElem>
+                                            <dxl:ProjElem ColId="62" Alias="ColRef_0062">
+                                              <dxl:ConstValue TypeMdid="0.23.1.0" IsNull="true"/>
+                                            </dxl:ProjElem>
+                                            <dxl:ProjElem ColId="63" Alias="ColRef_0063">
+                                              <dxl:ConstValue TypeMdid="0.1700.1.0" IsNull="true" DoubleValue="0.000000"/>
+                                            </dxl:ProjElem>
+                                            <dxl:ProjElem ColId="64" Alias="ColRef_0064">
+                                              <dxl:ConstValue TypeMdid="0.1082.1.0" IsNull="true" DoubleValue="0.000000"/>
+                                            </dxl:ProjElem>
+                                            <dxl:ProjElem ColId="65" Alias="ColRef_0065">
+                                              <dxl:ConstValue TypeMdid="0.27.1.0" IsNull="true"/>
+                                            </dxl:ProjElem>
+                                            <dxl:ProjElem ColId="66" Alias="ColRef_0066">
+                                              <dxl:ConstValue TypeMdid="0.26.1.0" IsNull="true"/>
+                                            </dxl:ProjElem>
+                                            <dxl:ProjElem ColId="67" Alias="ColRef_0067">
+                                              <dxl:ConstValue TypeMdid="0.23.1.0" IsNull="true"/>
+                                            </dxl:ProjElem>
+                                          </dxl:ProjList>
+                                          <dxl:Filter/>
+                                          <dxl:OneTimeFilter>
+                                            <dxl:ConstValue TypeMdid="0.16.1.0" Value="false"/>
+                                          </dxl:OneTimeFilter>
+                                        </dxl:Result>
+                                      </dxl:Aggregate>
+                                    </dxl:Result>
+                                  </dxl:Result>
+                                </dxl:SubPlan>
+                              </dxl:If>
+                            </dxl:Comparison>
+                          </dxl:Filter>
+                          <dxl:OneTimeFilter/>
+                          <dxl:HashJoin JoinType="Left">
                             <dxl:Properties>
-                              <dxl:Cost StartupCost="0" TotalCost="7917411.980821" Rows="22628309333.333336" Width="16"/>
+                              <dxl:Cost StartupCost="0" TotalCost="24356345.806921" Rows="10239899648.000000" Width="21"/>
                             </dxl:Properties>
                             <dxl:ProjList>
-                              <dxl:ProjElem ColId="38" Alias="l_partkey">
-                                <dxl:Ident ColId="38" ColName="l_partkey" TypeMdid="0.23.1.0"/>
+                              <dxl:ProjElem ColId="17" Alias="ps_partkey">
+                                <dxl:Ident ColId="17" ColName="ps_partkey" TypeMdid="0.23.1.0"/>
                               </dxl:ProjElem>
-                              <dxl:ProjElem ColId="39" Alias="l_suppkey">
-                                <dxl:Ident ColId="39" ColName="l_suppkey" TypeMdid="0.23.1.0"/>
+                              <dxl:ProjElem ColId="18" Alias="ps_suppkey">
+                                <dxl:Ident ColId="18" ColName="ps_suppkey" TypeMdid="0.23.1.0"/>
                               </dxl:ProjElem>
-                              <dxl:ProjElem ColId="60" Alias="ColRef_0060">
-                                <dxl:Ident ColId="60" ColName="ColRef_0060" TypeMdid="0.1700.1.0"/>
+                              <dxl:ProjElem ColId="19" Alias="ps_availqty">
+                                <dxl:Ident ColId="19" ColName="ps_availqty" TypeMdid="0.23.1.0"/>
+                              </dxl:ProjElem>
+                              <dxl:ProjElem ColId="56" Alias="sum">
+                                <dxl:Ident ColId="56" ColName="sum" TypeMdid="0.1700.1.0"/>
+                              </dxl:ProjElem>
+                              <dxl:ProjElem ColId="70" Alias="ColRef_0070">
+                                <dxl:Ident ColId="70" ColName="ColRef_0070" TypeMdid="0.16.1.0"/>
                               </dxl:ProjElem>
                             </dxl:ProjList>
                             <dxl:Filter/>
-                            <dxl:OneTimeFilter/>
-                            <dxl:Aggregate AggregationStrategy="Hashed" StreamSafe="true">
+                            <dxl:JoinFilter/>
+                            <dxl:HashCondList>
+                              <dxl:Comparison ComparisonOperator="=" OperatorMdid="0.96.1.0">
+                                <dxl:Ident ColId="17" ColName="ps_partkey" TypeMdid="0.23.1.0"/>
+                                <dxl:Ident ColId="38" ColName="l_partkey" TypeMdid="0.23.1.0"/>
+                              </dxl:Comparison>
+                              <dxl:Comparison ComparisonOperator="=" OperatorMdid="0.96.1.0">
+                                <dxl:Ident ColId="18" ColName="ps_suppkey" TypeMdid="0.23.1.0"/>
+                                <dxl:Ident ColId="39" ColName="l_suppkey" TypeMdid="0.23.1.0"/>
+                              </dxl:Comparison>
+                            </dxl:HashCondList>
+                            <dxl:RedistributeMotion InputSegments="0,1" OutputSegments="0,1">
                               <dxl:Properties>
-                                <dxl:Cost StartupCost="0" TotalCost="7917411.980821" Rows="22628309333.333336" Width="16"/>
+                                <dxl:Cost StartupCost="0" TotalCost="963135.165407" Rows="10239899648.000000" Width="12"/>
                               </dxl:Properties>
-                              <dxl:GroupingColumns>
-                                <dxl:GroupingColumn ColId="38"/>
-                                <dxl:GroupingColumn ColId="39"/>
-                              </dxl:GroupingColumns>
                               <dxl:ProjList>
-                                <dxl:ProjElem ColId="60" Alias="ColRef_0060">
-                                  <dxl:AggFunc AggMdid="0.2114.1.0" AggDistinct="false" AggStage="Partial" AggKind="n" AggArgTypes="">
-                                    <dxl:ValuesList ParamType="aggargs">
-                                      <dxl:Ident ColId="41" ColName="l_quantity" TypeMdid="0.1700.1.0"/>
-                                    </dxl:ValuesList>
-                                    <dxl:ValuesList ParamType="aggdirectargs"/>
-                                    <dxl:ValuesList ParamType="aggorder"/>
-                                    <dxl:ValuesList ParamType="aggdistinct"/>
-                                  </dxl:AggFunc>
+                                <dxl:ProjElem ColId="17" Alias="ps_partkey">
+                                  <dxl:Ident ColId="17" ColName="ps_partkey" TypeMdid="0.23.1.0"/>
+                                </dxl:ProjElem>
+                                <dxl:ProjElem ColId="18" Alias="ps_suppkey">
+                                  <dxl:Ident ColId="18" ColName="ps_suppkey" TypeMdid="0.23.1.0"/>
+                                </dxl:ProjElem>
+                                <dxl:ProjElem ColId="19" Alias="ps_availqty">
+                                  <dxl:Ident ColId="19" ColName="ps_availqty" TypeMdid="0.23.1.0"/>
+                                </dxl:ProjElem>
+                              </dxl:ProjList>
+                              <dxl:Filter/>
+                              <dxl:SortingColumnList/>
+                              <dxl:HashExprList>
+                                <dxl:HashExpr>
+                                  <dxl:Ident ColId="17" ColName="ps_partkey" TypeMdid="0.23.1.0"/>
+                                </dxl:HashExpr>
+                                <dxl:HashExpr>
+                                  <dxl:Ident ColId="18" ColName="ps_suppkey" TypeMdid="0.23.1.0"/>
+                                </dxl:HashExpr>
+                              </dxl:HashExprList>
+                              <dxl:TableScan>
+                                <dxl:Properties>
+                                  <dxl:Cost StartupCost="0" TotalCost="656552.569946" Rows="10239899648.000000" Width="12"/>
+                                </dxl:Properties>
+                                <dxl:ProjList>
+                                  <dxl:ProjElem ColId="17" Alias="ps_partkey">
+                                    <dxl:Ident ColId="17" ColName="ps_partkey" TypeMdid="0.23.1.0"/>
+                                  </dxl:ProjElem>
+                                  <dxl:ProjElem ColId="18" Alias="ps_suppkey">
+                                    <dxl:Ident ColId="18" ColName="ps_suppkey" TypeMdid="0.23.1.0"/>
+                                  </dxl:ProjElem>
+                                  <dxl:ProjElem ColId="19" Alias="ps_availqty">
+                                    <dxl:Ident ColId="19" ColName="ps_availqty" TypeMdid="0.23.1.0"/>
+                                  </dxl:ProjElem>
+                                </dxl:ProjList>
+                                <dxl:Filter/>
+                                <dxl:TableDescriptor Mdid="6.11778286.1.1" TableName="partsupp_ao_column_none_level0">
+                                  <dxl:Columns>
+                                    <dxl:Column ColId="17" Attno="1" ColName="ps_partkey" TypeMdid="0.23.1.0"/>
+                                    <dxl:Column ColId="18" Attno="2" ColName="ps_suppkey" TypeMdid="0.23.1.0"/>
+                                    <dxl:Column ColId="19" Attno="3" ColName="ps_availqty" TypeMdid="0.23.1.0"/>
+                                    <dxl:Column ColId="22" Attno="-1" ColName="ctid" TypeMdid="0.27.1.0"/>
+                                    <dxl:Column ColId="23" Attno="-7" ColName="tableoid" TypeMdid="0.26.1.0"/>
+                                    <dxl:Column ColId="24" Attno="-8" ColName="gp_segment_id" TypeMdid="0.23.1.0"/>
+                                  </dxl:Columns>
+                                </dxl:TableDescriptor>
+                              </dxl:TableScan>
+                            </dxl:RedistributeMotion>
+                            <dxl:Result>
+                              <dxl:Properties>
+                                <dxl:Cost StartupCost="0" TotalCost="11533868.378475" Rows="22628309333.333336" Width="17"/>
+                              </dxl:Properties>
+                              <dxl:ProjList>
+                                <dxl:ProjElem ColId="70" Alias="ColRef_0070">
+                                  <dxl:ConstValue TypeMdid="0.16.1.0" Value="true"/>
                                 </dxl:ProjElem>
                                 <dxl:ProjElem ColId="38" Alias="l_partkey">
                                   <dxl:Ident ColId="38" ColName="l_partkey" TypeMdid="0.23.1.0"/>
@@ -6704,54 +6743,158 @@ ORDER BY s_name;
                                 <dxl:ProjElem ColId="39" Alias="l_suppkey">
                                   <dxl:Ident ColId="39" ColName="l_suppkey" TypeMdid="0.23.1.0"/>
                                 </dxl:ProjElem>
+                                <dxl:ProjElem ColId="56" Alias="sum">
+                                  <dxl:Ident ColId="56" ColName="sum" TypeMdid="0.1700.1.0"/>
+                                </dxl:ProjElem>
                               </dxl:ProjList>
                               <dxl:Filter/>
-                              <dxl:TableScan>
+                              <dxl:OneTimeFilter/>
+                              <dxl:Aggregate AggregationStrategy="Hashed" StreamSafe="false">
                                 <dxl:Properties>
-                                  <dxl:Cost StartupCost="0" TotalCost="4958353.225920" Rows="22628309333.333336" Width="15"/>
+                                  <dxl:Cost StartupCost="0" TotalCost="11341527.749141" Rows="22628309333.333336" Width="16"/>
                                 </dxl:Properties>
+                                <dxl:GroupingColumns>
+                                  <dxl:GroupingColumn ColId="38"/>
+                                  <dxl:GroupingColumn ColId="39"/>
+                                </dxl:GroupingColumns>
                                 <dxl:ProjList>
+                                  <dxl:ProjElem ColId="56" Alias="sum">
+                                    <dxl:AggFunc AggMdid="0.2114.1.0" AggDistinct="false" AggStar="false" AggStage="Final" AggKind="n" AggArgTypes="">
+                                      <dxl:ValuesList ParamType="aggargs">
+                                        <dxl:Ident ColId="72" ColName="ColRef_0072" TypeMdid="0.1700.1.0"/>
+                                      </dxl:ValuesList>
+                                      <dxl:ValuesList ParamType="aggdirectargs"/>
+                                      <dxl:ValuesList ParamType="aggorder"/>
+                                      <dxl:ValuesList ParamType="aggdistinct"/>
+                                    </dxl:AggFunc>
+                                  </dxl:ProjElem>
                                   <dxl:ProjElem ColId="38" Alias="l_partkey">
                                     <dxl:Ident ColId="38" ColName="l_partkey" TypeMdid="0.23.1.0"/>
                                   </dxl:ProjElem>
                                   <dxl:ProjElem ColId="39" Alias="l_suppkey">
                                     <dxl:Ident ColId="39" ColName="l_suppkey" TypeMdid="0.23.1.0"/>
                                   </dxl:ProjElem>
-                                  <dxl:ProjElem ColId="41" Alias="l_quantity">
-                                    <dxl:Ident ColId="41" ColName="l_quantity" TypeMdid="0.1700.1.0"/>
-                                  </dxl:ProjElem>
                                 </dxl:ProjList>
-                                <dxl:Filter>
-                                  <dxl:Comparison ComparisonOperator="&gt;=" OperatorMdid="0.1098.1.0">
-                                    <dxl:Ident ColId="47" ColName="l_shipdate" TypeMdid="0.1082.1.0"/>
-                                    <dxl:ConstValue TypeMdid="0.1082.1.0" Value="ufv//w==" DoubleValue="-94608000000000.000000"/>
-                                  </dxl:Comparison>
-                                </dxl:Filter>
-                                <dxl:TableDescriptor Mdid="6.11778166.1.1" TableName="lineitem_ao_column_none_level0">
-                                  <dxl:Columns>
-                                    <dxl:Column ColId="37" Attno="1" ColName="l_orderkey" TypeMdid="0.20.1.0"/>
-                                    <dxl:Column ColId="38" Attno="2" ColName="l_partkey" TypeMdid="0.23.1.0"/>
-                                    <dxl:Column ColId="39" Attno="3" ColName="l_suppkey" TypeMdid="0.23.1.0"/>
-                                    <dxl:Column ColId="41" Attno="5" ColName="l_quantity" TypeMdid="0.1700.1.0"/>
-                                    <dxl:Column ColId="47" Attno="11" ColName="l_shipdate" TypeMdid="0.1082.1.0"/>
-                                    <dxl:Column ColId="53" Attno="-1" ColName="ctid" TypeMdid="0.27.1.0"/>
-                                    <dxl:Column ColId="54" Attno="-7" ColName="tableoid" TypeMdid="0.26.1.0"/>
-                                    <dxl:Column ColId="55" Attno="-8" ColName="gp_segment_id" TypeMdid="0.23.1.0"/>
-                                  </dxl:Columns>
-                                </dxl:TableDescriptor>
-                              </dxl:TableScan>
-                            </dxl:Aggregate>
-                          </dxl:Result>
-                        </dxl:RedistributeMotion>
-                      </dxl:Aggregate>
-                    </dxl:Result>
-                  </dxl:HashJoin>
+                                <dxl:Filter/>
+                                <dxl:RedistributeMotion InputSegments="0,1" OutputSegments="0,1">
+                                  <dxl:Properties>
+                                    <dxl:Cost StartupCost="0" TotalCost="8484024.846528" Rows="22628309333.333336" Width="16"/>
+                                  </dxl:Properties>
+                                  <dxl:ProjList>
+                                    <dxl:ProjElem ColId="38" Alias="l_partkey">
+                                      <dxl:Ident ColId="38" ColName="l_partkey" TypeMdid="0.23.1.0"/>
+                                    </dxl:ProjElem>
+                                    <dxl:ProjElem ColId="39" Alias="l_suppkey">
+                                      <dxl:Ident ColId="39" ColName="l_suppkey" TypeMdid="0.23.1.0"/>
+                                    </dxl:ProjElem>
+                                    <dxl:ProjElem ColId="72" Alias="ColRef_0072">
+                                      <dxl:Ident ColId="72" ColName="ColRef_0072" TypeMdid="0.1700.1.0"/>
+                                    </dxl:ProjElem>
+                                  </dxl:ProjList>
+                                  <dxl:Filter/>
+                                  <dxl:SortingColumnList/>
+                                  <dxl:HashExprList>
+                                    <dxl:HashExpr>
+                                      <dxl:Ident ColId="38" ColName="l_partkey" TypeMdid="0.23.1.0"/>
+                                    </dxl:HashExpr>
+                                    <dxl:HashExpr>
+                                      <dxl:Ident ColId="39" ColName="l_suppkey" TypeMdid="0.23.1.0"/>
+                                    </dxl:HashExpr>
+                                  </dxl:HashExprList>
+                                  <dxl:Result>
+                                    <dxl:Properties>
+                                      <dxl:Cost StartupCost="0" TotalCost="7917411.980821" Rows="22628309333.333336" Width="16"/>
+                                    </dxl:Properties>
+                                    <dxl:ProjList>
+                                      <dxl:ProjElem ColId="38" Alias="l_partkey">
+                                        <dxl:Ident ColId="38" ColName="l_partkey" TypeMdid="0.23.1.0"/>
+                                      </dxl:ProjElem>
+                                      <dxl:ProjElem ColId="39" Alias="l_suppkey">
+                                        <dxl:Ident ColId="39" ColName="l_suppkey" TypeMdid="0.23.1.0"/>
+                                      </dxl:ProjElem>
+                                      <dxl:ProjElem ColId="72" Alias="ColRef_0072">
+                                        <dxl:Ident ColId="72" ColName="ColRef_0072" TypeMdid="0.1700.1.0"/>
+                                      </dxl:ProjElem>
+                                    </dxl:ProjList>
+                                    <dxl:Filter/>
+                                    <dxl:OneTimeFilter/>
+                                    <dxl:Aggregate AggregationStrategy="Hashed" StreamSafe="true">
+                                      <dxl:Properties>
+                                        <dxl:Cost StartupCost="0" TotalCost="7917411.980821" Rows="22628309333.333336" Width="16"/>
+                                      </dxl:Properties>
+                                      <dxl:GroupingColumns>
+                                        <dxl:GroupingColumn ColId="38"/>
+                                        <dxl:GroupingColumn ColId="39"/>
+                                      </dxl:GroupingColumns>
+                                      <dxl:ProjList>
+                                        <dxl:ProjElem ColId="72" Alias="ColRef_0072">
+                                          <dxl:AggFunc AggMdid="0.2114.1.0" AggDistinct="false" AggStar="false" AggStage="Partial" AggKind="n" AggArgTypes="">
+                                            <dxl:ValuesList ParamType="aggargs">
+                                              <dxl:Ident ColId="41" ColName="l_quantity" TypeMdid="0.1700.1.0"/>
+                                            </dxl:ValuesList>
+                                            <dxl:ValuesList ParamType="aggdirectargs"/>
+                                            <dxl:ValuesList ParamType="aggorder"/>
+                                            <dxl:ValuesList ParamType="aggdistinct"/>
+                                          </dxl:AggFunc>
+                                        </dxl:ProjElem>
+                                        <dxl:ProjElem ColId="38" Alias="l_partkey">
+                                          <dxl:Ident ColId="38" ColName="l_partkey" TypeMdid="0.23.1.0"/>
+                                        </dxl:ProjElem>
+                                        <dxl:ProjElem ColId="39" Alias="l_suppkey">
+                                          <dxl:Ident ColId="39" ColName="l_suppkey" TypeMdid="0.23.1.0"/>
+                                        </dxl:ProjElem>
+                                      </dxl:ProjList>
+                                      <dxl:Filter/>
+                                      <dxl:TableScan>
+                                        <dxl:Properties>
+                                          <dxl:Cost StartupCost="0" TotalCost="4958353.225920" Rows="22628309333.333336" Width="15"/>
+                                        </dxl:Properties>
+                                        <dxl:ProjList>
+                                          <dxl:ProjElem ColId="38" Alias="l_partkey">
+                                            <dxl:Ident ColId="38" ColName="l_partkey" TypeMdid="0.23.1.0"/>
+                                          </dxl:ProjElem>
+                                          <dxl:ProjElem ColId="39" Alias="l_suppkey">
+                                            <dxl:Ident ColId="39" ColName="l_suppkey" TypeMdid="0.23.1.0"/>
+                                          </dxl:ProjElem>
+                                          <dxl:ProjElem ColId="41" Alias="l_quantity">
+                                            <dxl:Ident ColId="41" ColName="l_quantity" TypeMdid="0.1700.1.0"/>
+                                          </dxl:ProjElem>
+                                        </dxl:ProjList>
+                                        <dxl:Filter>
+                                          <dxl:Comparison ComparisonOperator="&gt;=" OperatorMdid="0.1098.1.0">
+                                            <dxl:Ident ColId="47" ColName="l_shipdate" TypeMdid="0.1082.1.0"/>
+                                            <dxl:ConstValue TypeMdid="0.1082.1.0" Value="ufv//w==" DoubleValue="-94608000000000.000000"/>
+                                          </dxl:Comparison>
+                                        </dxl:Filter>
+                                        <dxl:TableDescriptor Mdid="6.11778166.1.1" TableName="lineitem_ao_column_none_level0">
+                                          <dxl:Columns>
+                                            <dxl:Column ColId="37" Attno="1" ColName="l_orderkey" TypeMdid="0.20.1.0"/>
+                                            <dxl:Column ColId="38" Attno="2" ColName="l_partkey" TypeMdid="0.23.1.0"/>
+                                            <dxl:Column ColId="39" Attno="3" ColName="l_suppkey" TypeMdid="0.23.1.0"/>
+                                            <dxl:Column ColId="41" Attno="5" ColName="l_quantity" TypeMdid="0.1700.1.0"/>
+                                            <dxl:Column ColId="47" Attno="11" ColName="l_shipdate" TypeMdid="0.1082.1.0"/>
+                                            <dxl:Column ColId="53" Attno="-1" ColName="ctid" TypeMdid="0.27.1.0"/>
+                                            <dxl:Column ColId="54" Attno="-7" ColName="tableoid" TypeMdid="0.26.1.0"/>
+                                            <dxl:Column ColId="55" Attno="-8" ColName="gp_segment_id" TypeMdid="0.23.1.0"/>
+                                          </dxl:Columns>
+                                        </dxl:TableDescriptor>
+                                      </dxl:TableScan>
+                                    </dxl:Aggregate>
+                                  </dxl:Result>
+                                </dxl:RedistributeMotion>
+                              </dxl:Aggregate>
+                            </dxl:Result>
+                          </dxl:HashJoin>
+                        </dxl:Result>
+                      </dxl:RedistributeMotion>
+                    </dxl:HashJoin>
+                  </dxl:Aggregate>
                 </dxl:RedistributeMotion>
-              </dxl:HashJoin>
-            </dxl:RedistributeMotion>
-            <dxl:TableScan>
+              </dxl:Aggregate>
+            </dxl:HashJoin>
+            <dxl:BroadcastMotion InputSegments="0,1" OutputSegments="0,1">
               <dxl:Properties>
-                <dxl:Cost StartupCost="0" TotalCost="431.002736" Rows="50.000000" Width="4"/>
+                <dxl:Cost StartupCost="0" TotalCost="431.008157" Rows="100.000000" Width="4"/>
               </dxl:Properties>
               <dxl:ProjList>
                 <dxl:ProjElem ColId="10" Alias="n_nationkey">
@@ -6759,15 +6902,27 @@ ORDER BY s_name;
                 </dxl:ProjElem>
               </dxl:ProjList>
               <dxl:Filter/>
-              <dxl:TableDescriptor Mdid="6.11778196.1.1" TableName="nation_ao_column_none_level0">
-                <dxl:Columns>
-                  <dxl:Column ColId="10" Attno="1" ColName="n_nationkey" TypeMdid="0.23.1.0"/>
-                  <dxl:Column ColId="14" Attno="-1" ColName="ctid" TypeMdid="0.27.1.0"/>
-                  <dxl:Column ColId="15" Attno="-7" ColName="tableoid" TypeMdid="0.26.1.0"/>
-                  <dxl:Column ColId="16" Attno="-8" ColName="gp_segment_id" TypeMdid="0.23.1.0"/>
-                </dxl:Columns>
-              </dxl:TableDescriptor>
-            </dxl:TableScan>
+              <dxl:SortingColumnList/>
+              <dxl:TableScan>
+                <dxl:Properties>
+                  <dxl:Cost StartupCost="0" TotalCost="431.002736" Rows="50.000000" Width="4"/>
+                </dxl:Properties>
+                <dxl:ProjList>
+                  <dxl:ProjElem ColId="10" Alias="n_nationkey">
+                    <dxl:Ident ColId="10" ColName="n_nationkey" TypeMdid="0.23.1.0"/>
+                  </dxl:ProjElem>
+                </dxl:ProjList>
+                <dxl:Filter/>
+                <dxl:TableDescriptor Mdid="6.11778196.1.1" TableName="nation_ao_column_none_level0">
+                  <dxl:Columns>
+                    <dxl:Column ColId="10" Attno="1" ColName="n_nationkey" TypeMdid="0.23.1.0"/>
+                    <dxl:Column ColId="14" Attno="-1" ColName="ctid" TypeMdid="0.27.1.0"/>
+                    <dxl:Column ColId="15" Attno="-7" ColName="tableoid" TypeMdid="0.26.1.0"/>
+                    <dxl:Column ColId="16" Attno="-8" ColName="gp_segment_id" TypeMdid="0.23.1.0"/>
+                  </dxl:Columns>
+                </dxl:TableDescriptor>
+              </dxl:TableScan>
+            </dxl:BroadcastMotion>
           </dxl:HashJoin>
         </dxl:Sort>
       </dxl:GatherMotion>

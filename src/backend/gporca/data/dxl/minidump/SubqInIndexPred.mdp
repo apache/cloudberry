@@ -718,7 +718,7 @@ ON a = c
                     <dxl:GroupingColumns/>
                     <dxl:ProjList>
                       <dxl:ProjElem ColId="37" Alias="ColRef_0037">
-                        <dxl:AggFunc AggMdid="0.2803.1.0" AggDistinct="false" AggStage="Normal" AggKind="n" AggArgTypes="">
+                        <dxl:AggFunc AggMdid="0.2803.1.0" AggDistinct="false" AggStar="true" AggStage="Normal" AggKind="n" AggArgTypes="">
                           <dxl:ValuesList ParamType="aggargs"/>
                           <dxl:ValuesList ParamType="aggdirectargs"/>
                           <dxl:ValuesList ParamType="aggorder"/>
@@ -726,7 +726,7 @@ ON a = c
                         </dxl:AggFunc>
                       </dxl:ProjElem>
                       <dxl:ProjElem ColId="38" Alias="ColRef_0038">
-                        <dxl:AggFunc AggMdid="0.2108.1.0" AggDistinct="false" AggStage="Normal" AggKind="n" AggArgTypes="23">
+                        <dxl:AggFunc AggMdid="0.2108.1.0" AggDistinct="false" AggStar="false" AggStage="Normal" AggKind="n" AggArgTypes="23">
                           <dxl:ValuesList ParamType="aggargs">
                             <dxl:Ident ColId="36" ColName="ColRef_0036" TypeMdid="0.23.1.0"/>
                           </dxl:ValuesList>

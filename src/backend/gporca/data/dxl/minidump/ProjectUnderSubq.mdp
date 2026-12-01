@@ -720,7 +720,7 @@
         </dxl:LogicalGet>
       </dxl:LogicalProject>
     </dxl:Query>
-    <dxl:Plan Id="0" SpaceSize="24">
+    <dxl:Plan Id="0" SpaceSize="21">
       <dxl:Result>
         <dxl:Properties>
           <dxl:Cost StartupCost="0" TotalCost="1300.232119" Rows="10000.000000" Width="8"/>
@@ -752,7 +752,7 @@
                 <dxl:OpExpr OperatorName="||" OperatorMdid="0.654.1.0" OperatorType="0.25.1.0">
                   <dxl:OpExpr OperatorName="||" OperatorMdid="0.654.1.0" OperatorType="0.25.1.0">
                     <dxl:ConstValue TypeMdid="0.25.1.0" Value="AAAABWE=" LintValue="160440876"/>
-                    <dxl:FuncExpr FuncId="0.1289.1.0" FuncRetSet="false" TypeMdid="0.25.1.0">
+                    <dxl:FuncExpr FuncId="0.1289.1.0" FuncRetSet="false" TypeMdid="0.25.1.0" FuncVariadic="false">
                       <dxl:SubPlan TypeMdid="0.20.1.0" SubPlanType="ScalarSubPlan">
                         <dxl:TestExpr/>
                         <dxl:ParamList/>
@@ -784,9 +784,9 @@
                               <dxl:GroupingColumns/>
                               <dxl:ProjList>
                                 <dxl:ProjElem ColId="18" Alias="count">
-                                  <dxl:AggFunc AggMdid="0.2803.1.0" AggDistinct="false" AggStage="Final" AggKind="n" AggArgTypes="">
+                                  <dxl:AggFunc AggMdid="0.2803.1.0" AggDistinct="false" AggStar="false" AggStage="Final" AggKind="n" AggArgTypes="">
                                     <dxl:ValuesList ParamType="aggargs">
-                                    <dxl:Ident ColId="22" ColName="ColRef_0022" TypeMdid="0.20.1.0"/>
+                                      <dxl:Ident ColId="21" ColName="ColRef_0021" TypeMdid="0.20.1.0"/>
                                     </dxl:ValuesList>
                                     <dxl:ValuesList ParamType="aggdirectargs"/>
                                     <dxl:ValuesList ParamType="aggorder"/>
@@ -800,8 +800,8 @@
                                   <dxl:Cost StartupCost="0" TotalCost="437.951486" Rows="1.000000" Width="8"/>
                                 </dxl:Properties>
                                 <dxl:ProjList>
-                                  <dxl:ProjElem ColId="22" Alias="ColRef_0022">
-                                    <dxl:Ident ColId="22" ColName="ColRef_0022" TypeMdid="0.20.1.0"/>
+                                  <dxl:ProjElem ColId="21" Alias="ColRef_0021">
+                                    <dxl:Ident ColId="21" ColName="ColRef_0021" TypeMdid="0.20.1.0"/>
                                   </dxl:ProjElem>
                                 </dxl:ProjList>
                                 <dxl:Filter/>
@@ -812,8 +812,8 @@
                                   </dxl:Properties>
                                   <dxl:GroupingColumns/>
                                   <dxl:ProjList>
-                                    <dxl:ProjElem ColId="22" Alias="ColRef_0022">
-                                      <dxl:AggFunc AggMdid="0.2803.1.0" AggDistinct="false" AggStage="Partial" AggKind="n" AggArgTypes="">
+                                    <dxl:ProjElem ColId="21" Alias="ColRef_0021">
+                                      <dxl:AggFunc AggMdid="0.2803.1.0" AggDistinct="false" AggStar="false" AggStage="Partial" AggKind="n" AggArgTypes="">
                                         <dxl:ValuesList ParamType="aggargs"/>
                                         <dxl:ValuesList ParamType="aggdirectargs"/>
                                         <dxl:ValuesList ParamType="aggorder"/>

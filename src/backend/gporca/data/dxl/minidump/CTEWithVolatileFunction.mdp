@@ -171,7 +171,7 @@
             <dxl:Ident ColId="4" ColName="sum" TypeMdid="0.1700.1.0"/>
           </dxl:ProjElem>
         </dxl:ProjList>
-        <dxl:CTEProducer CTEId="0" Columns="1">
+        <dxl:CTEProducer CTEId="0" Columns="1" ColIdxMap="0">
           <dxl:Properties>
             <dxl:Cost StartupCost="0" TotalCost="0.000110" Rows="1.000000" Width="1"/>
           </dxl:Properties>
@@ -248,7 +248,7 @@
                 </dxl:GroupingColumns>
                 <dxl:ProjList>
                   <dxl:ProjElem ColId="4" Alias="sum">
-                    <dxl:AggFunc AggMdid="0.2107.1.0" AggDistinct="false" AggStage="Normal" AggKind="n" AggArgTypes="">
+                    <dxl:AggFunc AggMdid="0.2107.1.0" AggDistinct="false" AggStar="false" AggStage="Normal" AggKind="n" AggArgTypes="">
                       <dxl:ValuesList ParamType="aggargs">
                         <dxl:Ident ColId="2" ColName="nextval" TypeMdid="0.20.1.0"/>
                       </dxl:ValuesList>
@@ -336,7 +336,7 @@
                   <dxl:GroupingColumns/>
                   <dxl:ProjList>
                     <dxl:ProjElem ColId="7" Alias="sum">
-                      <dxl:AggFunc AggMdid="0.2107.1.0" AggDistinct="false" AggStage="Normal" AggKind="n" AggArgTypes="">
+                      <dxl:AggFunc AggMdid="0.2107.1.0" AggDistinct="false" AggStar="false" AggStage="Normal" AggKind="n" AggArgTypes="">
                         <dxl:ValuesList ParamType="aggargs">
                           <dxl:Ident ColId="5" ColName="nextval" TypeMdid="0.20.1.0"/>
                         </dxl:ValuesList>

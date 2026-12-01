@@ -482,7 +482,7 @@
               <dxl:Ident ColId="28" ColName="max_a" TypeMdid="0.23.1.0"/>
             </dxl:ProjElem>
           </dxl:ProjList>
-          <dxl:CTEProducer CTEId="0" Columns="0">
+          <dxl:CTEProducer CTEId="0" Columns="0" ColIdxMap="0">
             <dxl:Properties>
               <dxl:Cost StartupCost="0" TotalCost="431.000025" Rows="1.000000" Width="1"/>
             </dxl:Properties>
@@ -539,7 +539,7 @@
                 <dxl:Ident ColId="28" ColName="max_a" TypeMdid="0.23.1.0"/>
               </dxl:ProjElem>
             </dxl:ProjList>
-            <dxl:CTEProducer CTEId="1" Columns="18">
+            <dxl:CTEProducer CTEId="1" Columns="18" ColIdxMap="0">
               <dxl:Properties>
                 <dxl:Cost StartupCost="0" TotalCost="431.000045" Rows="1.000000" Width="1"/>
               </dxl:Properties>
@@ -555,7 +555,7 @@
                 <dxl:GroupingColumns/>
                 <dxl:ProjList>
                   <dxl:ProjElem ColId="18" Alias="max_a">
-                    <dxl:AggFunc AggMdid="0.2116.1.0" AggDistinct="false" AggStage="Final" AggKind="n" AggArgTypes="">
+                    <dxl:AggFunc AggMdid="0.2116.1.0" AggDistinct="false" AggStar="false" AggStage="Final" AggKind="n" AggArgTypes="">
                       <dxl:ValuesList ParamType="aggargs">
                         <dxl:Ident ColId="121" ColName="ColRef_0121" TypeMdid="0.23.1.0"/>
                       </dxl:ValuesList>
@@ -584,7 +584,7 @@
                     <dxl:GroupingColumns/>
                     <dxl:ProjList>
                       <dxl:ProjElem ColId="121" Alias="ColRef_0121">
-                        <dxl:AggFunc AggMdid="0.2116.1.0" AggDistinct="false" AggStage="Partial" AggKind="n" AggArgTypes="">
+                        <dxl:AggFunc AggMdid="0.2116.1.0" AggDistinct="false" AggStar="false" AggStage="Partial" AggKind="n" AggArgTypes="">
                           <dxl:ValuesList ParamType="aggargs">
                             <dxl:Ident ColId="9" ColName="a" TypeMdid="0.23.1.0"/>
                           </dxl:ValuesList>
@@ -768,7 +768,7 @@
           <dxl:GroupingColumns/>
           <dxl:ProjList>
             <dxl:ProjElem ColId="120" Alias="max">
-              <dxl:AggFunc AggMdid="0.2116.1.0" AggDistinct="false" AggStage="Final" AggKind="n" AggArgTypes="">
+              <dxl:AggFunc AggMdid="0.2116.1.0" AggDistinct="false" AggStar="false" AggStage="Final" AggKind="n" AggArgTypes="">
                 <dxl:ValuesList ParamType="aggargs">
                   <dxl:Ident ColId="123" ColName="ColRef_0123" TypeMdid="0.23.1.0"/>
                 </dxl:ValuesList>
@@ -797,7 +797,7 @@
               <dxl:GroupingColumns/>
               <dxl:ProjList>
                 <dxl:ProjElem ColId="123" Alias="ColRef_0123">
-                  <dxl:AggFunc AggMdid="0.2116.1.0" AggDistinct="false" AggStage="Partial" AggKind="n" AggArgTypes="">
+                  <dxl:AggFunc AggMdid="0.2116.1.0" AggDistinct="false" AggStar="false" AggStage="Partial" AggKind="n" AggArgTypes="">
                     <dxl:ValuesList ParamType="aggargs">
                       <dxl:Ident ColId="79" ColName="a" TypeMdid="0.23.1.0"/>
                     </dxl:ValuesList>
@@ -817,7 +817,7 @@
                     <dxl:Ident ColId="79" ColName="a" TypeMdid="0.23.1.0"/>
                   </dxl:ProjElem>
                 </dxl:ProjList>
-                <dxl:CTEProducer CTEId="2" Columns="60">
+                <dxl:CTEProducer CTEId="2" Columns="60" ColIdxMap="0">
                   <dxl:Properties>
                     <dxl:Cost StartupCost="0" TotalCost="431.000014" Rows="1.000000" Width="1"/>
                   </dxl:Properties>
@@ -871,7 +871,7 @@
                       <dxl:Ident ColId="79" ColName="a" TypeMdid="0.23.1.0"/>
                     </dxl:ProjElem>
                   </dxl:ProjList>
-                  <dxl:CTEProducer CTEId="3" Columns="78">
+                  <dxl:CTEProducer CTEId="3" Columns="78" ColIdxMap="0">
                     <dxl:Properties>
                       <dxl:Cost StartupCost="0" TotalCost="431.000055" Rows="1.000000" Width="1"/>
                     </dxl:Properties>
@@ -898,7 +898,7 @@
                         <dxl:GroupingColumns/>
                         <dxl:ProjList>
                           <dxl:ProjElem ColId="78" Alias="max_a">
-                            <dxl:AggFunc AggMdid="0.2116.1.0" AggDistinct="false" AggStage="Final" AggKind="n" AggArgTypes="">
+                            <dxl:AggFunc AggMdid="0.2116.1.0" AggDistinct="false" AggStar="false" AggStage="Final" AggKind="n" AggArgTypes="">
                               <dxl:ValuesList ParamType="aggargs">
                                 <dxl:Ident ColId="122" ColName="ColRef_0122" TypeMdid="0.23.1.0"/>
                               </dxl:ValuesList>
@@ -927,7 +927,7 @@
                             <dxl:GroupingColumns/>
                             <dxl:ProjList>
                               <dxl:ProjElem ColId="122" Alias="ColRef_0122">
-                                <dxl:AggFunc AggMdid="0.2116.1.0" AggDistinct="false" AggStage="Partial" AggKind="n" AggArgTypes="">
+                                <dxl:AggFunc AggMdid="0.2116.1.0" AggDistinct="false" AggStar="false" AggStage="Partial" AggKind="n" AggArgTypes="">
                                   <dxl:ValuesList ParamType="aggargs">
                                     <dxl:Ident ColId="69" ColName="a" TypeMdid="0.23.1.0"/>
                                   </dxl:ValuesList>

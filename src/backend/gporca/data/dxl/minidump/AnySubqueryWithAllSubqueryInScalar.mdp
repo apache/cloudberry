@@ -419,7 +419,7 @@
     <dxl:Plan Id="0" SpaceSize="474">
       <dxl:GatherMotion InputSegments="0,1,2" OutputSegments="-1">
         <dxl:Properties>
-          <dxl:Cost StartupCost="0" TotalCost="8620.003395" Rows="1.000000" Width="4"/>
+          <dxl:Cost StartupCost="0" TotalCost="8620.003411" Rows="1.000000" Width="4"/>
         </dxl:Properties>
         <dxl:ProjList>
           <dxl:ProjElem ColId="0" Alias="a">
@@ -430,7 +430,7 @@
         <dxl:SortingColumnList/>
         <dxl:NestedLoopJoin JoinType="In" IndexNestedLoopJoin="false" OuterRefAsParam="false">
           <dxl:Properties>
-            <dxl:Cost StartupCost="0" TotalCost="8620.003380" Rows="1.000000" Width="4"/>
+            <dxl:Cost StartupCost="0" TotalCost="8620.003396" Rows="1.000000" Width="4"/>
           </dxl:Properties>
           <dxl:ProjList>
             <dxl:ProjElem ColId="0" Alias="a">
@@ -466,20 +466,20 @@
           </dxl:TableScan>
           <dxl:Materialize Eager="false">
             <dxl:Properties>
-              <dxl:Cost StartupCost="0" TotalCost="1293.000830" Rows="3.000000" Width="1"/>
+              <dxl:Cost StartupCost="0" TotalCost="1293.000834" Rows="3.000000" Width="1"/>
             </dxl:Properties>
             <dxl:ProjList/>
             <dxl:Filter/>
             <dxl:BroadcastMotion InputSegments="0,1,2" OutputSegments="0,1,2">
               <dxl:Properties>
-                <dxl:Cost StartupCost="0" TotalCost="1293.000829" Rows="3.000000" Width="1"/>
+                <dxl:Cost StartupCost="0" TotalCost="1293.000833" Rows="3.000000" Width="1"/>
               </dxl:Properties>
               <dxl:ProjList/>
               <dxl:Filter/>
               <dxl:SortingColumnList/>
               <dxl:HashJoin JoinType="Inner">
                 <dxl:Properties>
-                  <dxl:Cost StartupCost="0" TotalCost="1293.000811" Rows="1.000000" Width="1"/>
+                  <dxl:Cost StartupCost="0" TotalCost="1293.000815" Rows="1.000000" Width="1"/>
                 </dxl:Properties>
                 <dxl:ProjList/>
                 <dxl:Filter/>
@@ -492,7 +492,7 @@
                 </dxl:HashCondList>
                 <dxl:RandomMotion InputSegments="-1" OutputSegments="0,1,2">
                   <dxl:Properties>
-                    <dxl:Cost StartupCost="0" TotalCost="862.000532" Rows="1.000000" Width="4"/>
+                    <dxl:Cost StartupCost="0" TotalCost="862.000536" Rows="1.000000" Width="4"/>
                   </dxl:Properties>
                   <dxl:ProjList>
                     <dxl:ProjElem ColId="33" Alias="?column?">
@@ -503,7 +503,7 @@
                   <dxl:SortingColumnList/>
                   <dxl:Assert ErrorCode="P0003">
                     <dxl:Properties>
-                      <dxl:Cost StartupCost="0" TotalCost="862.000521" Rows="1.000000" Width="4"/>
+                      <dxl:Cost StartupCost="0" TotalCost="862.000525" Rows="1.000000" Width="4"/>
                     </dxl:Properties>
                     <dxl:ProjList>
                       <dxl:ProjElem ColId="33" Alias="?column?">
@@ -518,9 +518,9 @@
                         </dxl:Comparison>
                       </dxl:AssertConstraint>
                     </dxl:AssertConstraintList>
-                    <dxl:Window PartitionColumns="">
+                    <dxl:Window PartitionColumns="" IsWindowHashAgg="false">
                       <dxl:Properties>
-                        <dxl:Cost StartupCost="0" TotalCost="862.000517" Rows="1.000000" Width="12"/>
+                        <dxl:Cost StartupCost="0" TotalCost="862.000521" Rows="1.000000" Width="12"/>
                       </dxl:Properties>
                       <dxl:ProjList>
                         <dxl:ProjElem ColId="43" Alias="row_number">

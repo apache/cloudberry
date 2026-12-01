@@ -193,10 +193,10 @@
         </dxl:LogicalConstTable>
       </dxl:LogicalProject>
     </dxl:Query>
-    <dxl:Plan Id="0" SpaceSize="24">
+    <dxl:Plan Id="0" SpaceSize="30">
       <dxl:Result>
         <dxl:Properties>
-          <dxl:Cost StartupCost="0" TotalCost="441344.272112" Rows="1.000000" Width="1"/>
+          <dxl:Cost StartupCost="0" TotalCost="441344.280304" Rows="1.000000" Width="1"/>
         </dxl:Properties>
         <dxl:ProjList>
           <dxl:ProjElem ColId="3" Alias="?column?">
@@ -210,7 +210,7 @@
         <dxl:OneTimeFilter/>
         <dxl:NestedLoopJoin JoinType="Left" IndexNestedLoopJoin="false" OuterRefAsParam="false">
           <dxl:Properties>
-            <dxl:Cost StartupCost="0" TotalCost="441344.272111" Rows="2.000000" Width="8"/>
+            <dxl:Cost StartupCost="0" TotalCost="441344.280303" Rows="2.000000" Width="8"/>
           </dxl:Properties>
           <dxl:ProjList>
             <dxl:ProjElem ColId="9" Alias="ColRef_0009">
@@ -235,7 +235,7 @@
           </dxl:Result>
           <dxl:Assert ErrorCode="P0003">
             <dxl:Properties>
-              <dxl:Cost StartupCost="0" TotalCost="0.000174" Rows="1.000000" Width="8"/>
+              <dxl:Cost StartupCost="0" TotalCost="0.000182" Rows="1.000000" Width="8"/>
             </dxl:Properties>
             <dxl:ProjList>
               <dxl:ProjElem ColId="9" Alias="ColRef_0009">
@@ -250,9 +250,9 @@
                 </dxl:Comparison>
               </dxl:AssertConstraint>
             </dxl:AssertConstraintList>
-            <dxl:Window PartitionColumns="">
+            <dxl:Window PartitionColumns="" IsWindowHashAgg="false">
               <dxl:Properties>
-                <dxl:Cost StartupCost="0" TotalCost="0.000166" Rows="1.000000" Width="16"/>
+                <dxl:Cost StartupCost="0" TotalCost="0.000174" Rows="1.000000" Width="16"/>
               </dxl:Properties>
               <dxl:ProjList>
                 <dxl:ProjElem ColId="12" Alias="row_number">
@@ -305,7 +305,7 @@
                     <dxl:GroupingColumns/>
                     <dxl:ProjList>
                       <dxl:ProjElem ColId="7" Alias="ColRef_0007">
-                        <dxl:AggFunc AggMdid="0.2803.1.0" AggDistinct="false" AggStage="Final" AggKind="n" AggArgTypes="">
+                        <dxl:AggFunc AggMdid="0.2803.1.0" AggDistinct="false" AggStar="true" AggStage="Final" AggKind="n" AggArgTypes="">
                           <dxl:ValuesList ParamType="aggargs">
                             <dxl:Ident ColId="10" ColName="ColRef_0010" TypeMdid="0.20.1.0"/>
                           </dxl:ValuesList>
@@ -315,7 +315,7 @@
                         </dxl:AggFunc>
                       </dxl:ProjElem>
                       <dxl:ProjElem ColId="8" Alias="ColRef_0008">
-                        <dxl:AggFunc AggMdid="0.2108.1.0" AggDistinct="false" AggStage="Final" AggKind="n" AggArgTypes="23">
+                        <dxl:AggFunc AggMdid="0.2108.1.0" AggDistinct="false" AggStar="false" AggStage="Final" AggKind="n" AggArgTypes="23">
                           <dxl:ValuesList ParamType="aggargs">
                             <dxl:Ident ColId="11" ColName="ColRef_0011" TypeMdid="0.20.1.0"/>
                           </dxl:ValuesList>
@@ -333,7 +333,7 @@
                       <dxl:GroupingColumns/>
                       <dxl:ProjList>
                         <dxl:ProjElem ColId="10" Alias="ColRef_0010">
-                          <dxl:AggFunc AggMdid="0.2803.1.0" AggDistinct="false" AggStage="Partial" AggKind="n" AggArgTypes="">
+                          <dxl:AggFunc AggMdid="0.2803.1.0" AggDistinct="false" AggStar="true" AggStage="Partial" AggKind="n" AggArgTypes="">
                             <dxl:ValuesList ParamType="aggargs"/>
                             <dxl:ValuesList ParamType="aggdirectargs"/>
                             <dxl:ValuesList ParamType="aggorder"/>
@@ -341,7 +341,7 @@
                           </dxl:AggFunc>
                         </dxl:ProjElem>
                         <dxl:ProjElem ColId="11" Alias="ColRef_0011">
-                          <dxl:AggFunc AggMdid="0.2108.1.0" AggDistinct="false" AggStage="Partial" AggKind="n" AggArgTypes="23">
+                          <dxl:AggFunc AggMdid="0.2108.1.0" AggDistinct="false" AggStar="false" AggStage="Partial" AggKind="n" AggArgTypes="23">
                             <dxl:ValuesList ParamType="aggargs">
                               <dxl:Ident ColId="6" ColName="ColRef_0006" TypeMdid="0.23.1.0"/>
                             </dxl:ValuesList>
@@ -396,7 +396,7 @@
                             </dxl:Properties>
                             <dxl:ProjList>
                               <dxl:ProjElem ColId="2" Alias="generate_series">
-                                <dxl:FuncExpr FuncId="0.1067.1.0" FuncRetSet="true" TypeMdid="0.23.1.0">
+                                <dxl:FuncExpr FuncId="0.1067.1.0" FuncRetSet="true" TypeMdid="0.23.1.0" FuncVariadic="false">
                                   <dxl:ConstValue TypeMdid="0.23.1.0" Value="1"/>
                                   <dxl:ConstValue TypeMdid="0.23.1.0" Value="10"/>
                                 </dxl:FuncExpr>

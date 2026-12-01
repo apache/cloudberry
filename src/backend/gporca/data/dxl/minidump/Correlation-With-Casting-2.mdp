@@ -238,6 +238,29 @@ AND u_folio = (SELECT max(u_folio)  FROM q68t792_temp c WHERE a.u_vtgnr <> c.u_v
       <dxl:GPDBFunc Mdid="0.877.1.0" Name="substr" ReturnsSet="false" Stability="Immutable" IsStrict="true">
         <dxl:ResultType Mdid="0.25.1.0"/>
       </dxl:GPDBFunc>
+      <dxl:GPDBScalarOp Mdid="0.2799.1.0" Name="&lt;" ComparisonType="LT" ReturnsNullOnNullInput="true">
+        <dxl:LeftType Mdid="0.27.1.0"/>
+        <dxl:RightType Mdid="0.27.1.0"/>
+        <dxl:ResultType Mdid="0.16.1.0"/>
+        <dxl:OpFunc Mdid="0.2791.1.0"/>
+        <dxl:Commutator Mdid="0.2800.1.0"/>
+        <dxl:InverseOp Mdid="0.2802.1.0"/>
+        <dxl:Opfamilies>
+          <dxl:Opfamily Mdid="0.2789.1.0"/>
+        </dxl:Opfamilies>
+      </dxl:GPDBScalarOp>
+      <dxl:GPDBScalarOp Mdid="0.664.1.0" Name="&lt;" ComparisonType="LT" ReturnsNullOnNullInput="true">
+        <dxl:LeftType Mdid="0.25.1.0"/>
+        <dxl:RightType Mdid="0.25.1.0"/>
+        <dxl:ResultType Mdid="0.16.1.0"/>
+        <dxl:OpFunc Mdid="0.740.1.0"/>
+        <dxl:Commutator Mdid="0.666.1.0"/>
+        <dxl:InverseOp Mdid="0.667.1.0"/>
+        <dxl:Opfamilies>
+          <dxl:Opfamily Mdid="0.1994.1.0"/>
+          <dxl:Opfamily Mdid="0.7035.1.0"/>
+        </dxl:Opfamilies>
+      </dxl:GPDBScalarOp>
     </dxl:Metadata>
     <dxl:Query>
       <dxl:OutputColumns>
@@ -405,10 +428,10 @@ AND u_folio = (SELECT max(u_folio)  FROM q68t792_temp c WHERE a.u_vtgnr <> c.u_v
         </dxl:LogicalGet>
       </dxl:LogicalSelect>
     </dxl:Query>
-    <dxl:Plan Id="0" SpaceSize="3">
+    <dxl:Plan Id="0" SpaceSize="38">
       <dxl:GatherMotion InputSegments="0,1" OutputSegments="-1">
         <dxl:Properties>
-          <dxl:Cost StartupCost="0" TotalCost="8659.156042" Rows="400.000000" Width="24"/>
+          <dxl:Cost StartupCost="0" TotalCost="2158.434723" Rows="160.000000" Width="24"/>
         </dxl:Properties>
         <dxl:ProjList>
           <dxl:ProjElem ColId="0" Alias="u_vtgnr">
@@ -425,7 +448,7 @@ AND u_folio = (SELECT max(u_folio)  FROM q68t792_temp c WHERE a.u_vtgnr <> c.u_v
         <dxl:SortingColumnList/>
         <dxl:Result>
           <dxl:Properties>
-            <dxl:Cost StartupCost="0" TotalCost="8659.112938" Rows="400.000000" Width="24"/>
+            <dxl:Cost StartupCost="0" TotalCost="2158.417481" Rows="160.000000" Width="24"/>
           </dxl:Properties>
           <dxl:ProjList>
             <dxl:ProjElem ColId="0" Alias="u_vtgnr">
@@ -443,81 +466,987 @@ AND u_folio = (SELECT max(u_folio)  FROM q68t792_temp c WHERE a.u_vtgnr <> c.u_v
               <dxl:Cast TypeMdid="0.25.1.0" FuncId="0.0.0.0">
                 <dxl:Ident ColId="2" ColName="u_folio" TypeMdid="0.1043.1.0"/>
               </dxl:Cast>
-              <dxl:SubPlan TypeMdid="0.25.1.0" SubPlanType="ScalarSubPlan">
-                <dxl:TestExpr/>
-                <dxl:ParamList>
-                  <dxl:Param ColId="0" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
-                  <dxl:Param ColId="1" ColName="u_zj" TypeMdid="0.1043.1.0"/>
-                </dxl:ParamList>
-                <dxl:Aggregate AggregationStrategy="Plain" StreamSafe="false">
+              <dxl:Ident ColId="32" ColName="max" TypeMdid="0.25.1.0"/>
+            </dxl:Comparison>
+          </dxl:Filter>
+          <dxl:OneTimeFilter/>
+          <dxl:Aggregate AggregationStrategy="Sorted" StreamSafe="false">
+            <dxl:Properties>
+              <dxl:Cost StartupCost="0" TotalCost="2158.404321" Rows="400.000000" Width="32"/>
+            </dxl:Properties>
+            <dxl:GroupingColumns>
+              <dxl:GroupingColumn ColId="0"/>
+              <dxl:GroupingColumn ColId="1"/>
+              <dxl:GroupingColumn ColId="2"/>
+              <dxl:GroupingColumn ColId="3"/>
+              <dxl:GroupingColumn ColId="9"/>
+              <dxl:GroupingColumn ColId="20"/>
+              <dxl:GroupingColumn ColId="45"/>
+            </dxl:GroupingColumns>
+            <dxl:ProjList>
+              <dxl:ProjElem ColId="32" Alias="max">
+                <dxl:AggFunc AggMdid="0.2129.1.0" AggDistinct="false" AggStar="false" AggStage="Final" AggKind="n" AggArgTypes="">
+                  <dxl:ValuesList ParamType="aggargs">
+                    <dxl:Ident ColId="47" ColName="ColRef_0047" TypeMdid="0.25.1.0"/>
+                  </dxl:ValuesList>
+                  <dxl:ValuesList ParamType="aggdirectargs"/>
+                  <dxl:ValuesList ParamType="aggorder"/>
+                  <dxl:ValuesList ParamType="aggdistinct"/>
+                </dxl:AggFunc>
+              </dxl:ProjElem>
+              <dxl:ProjElem ColId="0" Alias="u_vtgnr">
+                <dxl:Ident ColId="0" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
+              </dxl:ProjElem>
+              <dxl:ProjElem ColId="1" Alias="u_zj">
+                <dxl:Ident ColId="1" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+              </dxl:ProjElem>
+              <dxl:ProjElem ColId="2" Alias="u_folio">
+                <dxl:Ident ColId="2" ColName="u_folio" TypeMdid="0.1043.1.0"/>
+              </dxl:ProjElem>
+              <dxl:ProjElem ColId="3" Alias="ctid">
+                <dxl:Ident ColId="3" ColName="ctid" TypeMdid="0.27.1.0"/>
+              </dxl:ProjElem>
+              <dxl:ProjElem ColId="9" Alias="gp_segment_id">
+                <dxl:Ident ColId="9" ColName="gp_segment_id" TypeMdid="0.23.1.0"/>
+              </dxl:ProjElem>
+              <dxl:ProjElem ColId="20" Alias="max">
+                <dxl:Ident ColId="20" ColName="max" TypeMdid="0.25.1.0"/>
+              </dxl:ProjElem>
+              <dxl:ProjElem ColId="45" Alias="ColRef_0045">
+                <dxl:Ident ColId="45" ColName="ColRef_0045" TypeMdid="0.16.1.0"/>
+              </dxl:ProjElem>
+            </dxl:ProjList>
+            <dxl:Filter/>
+            <dxl:Sort SortDiscardDuplicates="false">
+              <dxl:Properties>
+                <dxl:Cost StartupCost="0" TotalCost="2158.390531" Rows="400.000000" Width="51"/>
+              </dxl:Properties>
+              <dxl:ProjList>
+                <dxl:ProjElem ColId="0" Alias="u_vtgnr">
+                  <dxl:Ident ColId="0" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
+                </dxl:ProjElem>
+                <dxl:ProjElem ColId="1" Alias="u_zj">
+                  <dxl:Ident ColId="1" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                </dxl:ProjElem>
+                <dxl:ProjElem ColId="2" Alias="u_folio">
+                  <dxl:Ident ColId="2" ColName="u_folio" TypeMdid="0.1043.1.0"/>
+                </dxl:ProjElem>
+                <dxl:ProjElem ColId="3" Alias="ctid">
+                  <dxl:Ident ColId="3" ColName="ctid" TypeMdid="0.27.1.0"/>
+                </dxl:ProjElem>
+                <dxl:ProjElem ColId="9" Alias="gp_segment_id">
+                  <dxl:Ident ColId="9" ColName="gp_segment_id" TypeMdid="0.23.1.0"/>
+                </dxl:ProjElem>
+                <dxl:ProjElem ColId="20" Alias="max">
+                  <dxl:Ident ColId="20" ColName="max" TypeMdid="0.25.1.0"/>
+                </dxl:ProjElem>
+                <dxl:ProjElem ColId="45" Alias="ColRef_0045">
+                  <dxl:Ident ColId="45" ColName="ColRef_0045" TypeMdid="0.16.1.0"/>
+                </dxl:ProjElem>
+                <dxl:ProjElem ColId="47" Alias="ColRef_0047">
+                  <dxl:Ident ColId="47" ColName="ColRef_0047" TypeMdid="0.25.1.0"/>
+                </dxl:ProjElem>
+              </dxl:ProjList>
+              <dxl:Filter/>
+              <dxl:SortingColumnList>
+                <dxl:SortingColumn ColId="3" SortOperatorMdid="0.2799.1.0" SortOperatorName="&lt;" SortNullsFirst="false"/>
+                <dxl:SortingColumn ColId="9" SortOperatorMdid="0.97.1.0" SortOperatorName="&lt;" SortNullsFirst="false"/>
+                <dxl:SortingColumn ColId="20" SortOperatorMdid="0.664.1.0" SortOperatorName="&lt;" SortNullsFirst="false"/>
+              </dxl:SortingColumnList>
+              <dxl:LimitCount/>
+              <dxl:LimitOffset/>
+              <dxl:RedistributeMotion InputSegments="0,1" OutputSegments="0,1">
+                <dxl:Properties>
+                  <dxl:Cost StartupCost="0" TotalCost="2157.948456" Rows="400.000000" Width="51"/>
+                </dxl:Properties>
+                <dxl:ProjList>
+                  <dxl:ProjElem ColId="0" Alias="u_vtgnr">
+                    <dxl:Ident ColId="0" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
+                  </dxl:ProjElem>
+                  <dxl:ProjElem ColId="1" Alias="u_zj">
+                    <dxl:Ident ColId="1" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                  </dxl:ProjElem>
+                  <dxl:ProjElem ColId="2" Alias="u_folio">
+                    <dxl:Ident ColId="2" ColName="u_folio" TypeMdid="0.1043.1.0"/>
+                  </dxl:ProjElem>
+                  <dxl:ProjElem ColId="3" Alias="ctid">
+                    <dxl:Ident ColId="3" ColName="ctid" TypeMdid="0.27.1.0"/>
+                  </dxl:ProjElem>
+                  <dxl:ProjElem ColId="9" Alias="gp_segment_id">
+                    <dxl:Ident ColId="9" ColName="gp_segment_id" TypeMdid="0.23.1.0"/>
+                  </dxl:ProjElem>
+                  <dxl:ProjElem ColId="20" Alias="max">
+                    <dxl:Ident ColId="20" ColName="max" TypeMdid="0.25.1.0"/>
+                  </dxl:ProjElem>
+                  <dxl:ProjElem ColId="45" Alias="ColRef_0045">
+                    <dxl:Ident ColId="45" ColName="ColRef_0045" TypeMdid="0.16.1.0"/>
+                  </dxl:ProjElem>
+                  <dxl:ProjElem ColId="47" Alias="ColRef_0047">
+                    <dxl:Ident ColId="47" ColName="ColRef_0047" TypeMdid="0.25.1.0"/>
+                  </dxl:ProjElem>
+                </dxl:ProjList>
+                <dxl:Filter/>
+                <dxl:SortingColumnList/>
+                <dxl:HashExprList>
+                  <dxl:HashExpr>
+                    <dxl:Ident ColId="3" ColName="ctid" TypeMdid="0.27.1.0"/>
+                  </dxl:HashExpr>
+                  <dxl:HashExpr>
+                    <dxl:Ident ColId="9" ColName="gp_segment_id" TypeMdid="0.23.1.0"/>
+                  </dxl:HashExpr>
+                  <dxl:HashExpr>
+                    <dxl:Ident ColId="20" ColName="max" TypeMdid="0.25.1.0"/>
+                  </dxl:HashExpr>
+                </dxl:HashExprList>
+                <dxl:Result>
                   <dxl:Properties>
-                    <dxl:Cost StartupCost="0" TotalCost="440.232444" Rows="2.000000" Width="8"/>
+                    <dxl:Cost StartupCost="0" TotalCost="2157.916530" Rows="400.000000" Width="51"/>
                   </dxl:Properties>
-                  <dxl:GroupingColumns/>
                   <dxl:ProjList>
-                    <dxl:ProjElem ColId="32" Alias="max">
-                      <dxl:AggFunc AggMdid="0.2129.1.0" AggDistinct="false" AggStage="Normal" AggKind="n" AggArgTypes="">
-                        <dxl:ValuesList ParamType="aggargs">
-                          <dxl:Cast TypeMdid="0.25.1.0" FuncId="0.0.0.0">
-                            <dxl:Ident ColId="24" ColName="u_folio" TypeMdid="0.1043.1.0"/>
-                          </dxl:Cast>
-                        </dxl:ValuesList>
-                        <dxl:ValuesList ParamType="aggdirectargs"/>
-                        <dxl:ValuesList ParamType="aggorder"/>
-                        <dxl:ValuesList ParamType="aggdistinct"/>
-                      </dxl:AggFunc>
+                    <dxl:ProjElem ColId="0" Alias="u_vtgnr">
+                      <dxl:Ident ColId="0" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
+                    </dxl:ProjElem>
+                    <dxl:ProjElem ColId="1" Alias="u_zj">
+                      <dxl:Ident ColId="1" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                    </dxl:ProjElem>
+                    <dxl:ProjElem ColId="2" Alias="u_folio">
+                      <dxl:Ident ColId="2" ColName="u_folio" TypeMdid="0.1043.1.0"/>
+                    </dxl:ProjElem>
+                    <dxl:ProjElem ColId="3" Alias="ctid">
+                      <dxl:Ident ColId="3" ColName="ctid" TypeMdid="0.27.1.0"/>
+                    </dxl:ProjElem>
+                    <dxl:ProjElem ColId="9" Alias="gp_segment_id">
+                      <dxl:Ident ColId="9" ColName="gp_segment_id" TypeMdid="0.23.1.0"/>
+                    </dxl:ProjElem>
+                    <dxl:ProjElem ColId="20" Alias="max">
+                      <dxl:Ident ColId="20" ColName="max" TypeMdid="0.25.1.0"/>
+                    </dxl:ProjElem>
+                    <dxl:ProjElem ColId="45" Alias="ColRef_0045">
+                      <dxl:Ident ColId="45" ColName="ColRef_0045" TypeMdid="0.16.1.0"/>
+                    </dxl:ProjElem>
+                    <dxl:ProjElem ColId="47" Alias="ColRef_0047">
+                      <dxl:Ident ColId="47" ColName="ColRef_0047" TypeMdid="0.25.1.0"/>
                     </dxl:ProjElem>
                   </dxl:ProjList>
                   <dxl:Filter/>
-                  <dxl:Result>
+                  <dxl:OneTimeFilter/>
+                  <dxl:Aggregate AggregationStrategy="Sorted" StreamSafe="false">
                     <dxl:Properties>
-                      <dxl:Cost StartupCost="0" TotalCost="440.232443" Rows="2.000000" Width="3"/>
+                      <dxl:Cost StartupCost="0" TotalCost="2157.916530" Rows="400.000000" Width="51"/>
                     </dxl:Properties>
+                    <dxl:GroupingColumns>
+                      <dxl:GroupingColumn ColId="0"/>
+                      <dxl:GroupingColumn ColId="1"/>
+                      <dxl:GroupingColumn ColId="2"/>
+                      <dxl:GroupingColumn ColId="3"/>
+                      <dxl:GroupingColumn ColId="9"/>
+                      <dxl:GroupingColumn ColId="20"/>
+                      <dxl:GroupingColumn ColId="45"/>
+                    </dxl:GroupingColumns>
                     <dxl:ProjList>
-                      <dxl:ProjElem ColId="24" Alias="u_folio">
-                        <dxl:Ident ColId="24" ColName="u_folio" TypeMdid="0.1043.1.0"/>
+                      <dxl:ProjElem ColId="47" Alias="ColRef_0047">
+                        <dxl:AggFunc AggMdid="0.2129.1.0" AggDistinct="false" AggStar="false" AggStage="Partial" AggKind="n" AggArgTypes="">
+                          <dxl:ValuesList ParamType="aggargs">
+                            <dxl:Cast TypeMdid="0.25.1.0" FuncId="0.0.0.0">
+                              <dxl:Ident ColId="24" ColName="u_folio" TypeMdid="0.1043.1.0"/>
+                            </dxl:Cast>
+                          </dxl:ValuesList>
+                          <dxl:ValuesList ParamType="aggdirectargs"/>
+                          <dxl:ValuesList ParamType="aggorder"/>
+                          <dxl:ValuesList ParamType="aggdistinct"/>
+                        </dxl:AggFunc>
+                      </dxl:ProjElem>
+                      <dxl:ProjElem ColId="0" Alias="u_vtgnr">
+                        <dxl:Ident ColId="0" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
+                      </dxl:ProjElem>
+                      <dxl:ProjElem ColId="1" Alias="u_zj">
+                        <dxl:Ident ColId="1" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                      </dxl:ProjElem>
+                      <dxl:ProjElem ColId="2" Alias="u_folio">
+                        <dxl:Ident ColId="2" ColName="u_folio" TypeMdid="0.1043.1.0"/>
+                      </dxl:ProjElem>
+                      <dxl:ProjElem ColId="3" Alias="ctid">
+                        <dxl:Ident ColId="3" ColName="ctid" TypeMdid="0.27.1.0"/>
+                      </dxl:ProjElem>
+                      <dxl:ProjElem ColId="9" Alias="gp_segment_id">
+                        <dxl:Ident ColId="9" ColName="gp_segment_id" TypeMdid="0.23.1.0"/>
+                      </dxl:ProjElem>
+                      <dxl:ProjElem ColId="20" Alias="max">
+                        <dxl:Ident ColId="20" ColName="max" TypeMdid="0.25.1.0"/>
+                      </dxl:ProjElem>
+                      <dxl:ProjElem ColId="45" Alias="ColRef_0045">
+                        <dxl:Ident ColId="45" ColName="ColRef_0045" TypeMdid="0.16.1.0"/>
                       </dxl:ProjElem>
                     </dxl:ProjList>
-                    <dxl:Filter>
-                      <dxl:And>
-                        <dxl:Comparison ComparisonOperator="&lt;&gt;" OperatorMdid="0.531.1.0">
-                          <dxl:Cast TypeMdid="0.25.1.0" FuncId="0.0.0.0">
-                            <dxl:Ident ColId="0" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
-                          </dxl:Cast>
-                          <dxl:Cast TypeMdid="0.25.1.0" FuncId="0.0.0.0">
-                            <dxl:Ident ColId="22" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
-                          </dxl:Cast>
-                        </dxl:Comparison>
-                        <dxl:Comparison ComparisonOperator="&lt;&gt;" OperatorMdid="0.531.1.0">
-                          <dxl:Cast TypeMdid="0.25.1.0" FuncId="0.0.0.0">
-                            <dxl:Ident ColId="1" ColName="u_zj" TypeMdid="0.1043.1.0"/>
-                          </dxl:Cast>
-                          <dxl:Cast TypeMdid="0.25.1.0" FuncId="0.0.0.0">
-                            <dxl:Ident ColId="23" ColName="u_zj" TypeMdid="0.1043.1.0"/>
-                          </dxl:Cast>
-                        </dxl:Comparison>
-                      </dxl:And>
-                    </dxl:Filter>
-                    <dxl:OneTimeFilter/>
-                    <dxl:Materialize Eager="true">
+                    <dxl:Filter/>
+                    <dxl:NestedLoopJoin JoinType="Inner" IndexNestedLoopJoin="false" OuterRefAsParam="false">
                       <dxl:Properties>
-                        <dxl:Cost StartupCost="0" TotalCost="431.020443" Rows="140.000000" Width="10"/>
+                        <dxl:Cost StartupCost="0" TotalCost="2157.895886" Rows="400.000000" Width="46"/>
                       </dxl:Properties>
                       <dxl:ProjList>
-                        <dxl:ProjElem ColId="22" Alias="u_vtgnr">
-                          <dxl:Ident ColId="22" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
+                        <dxl:ProjElem ColId="0" Alias="u_vtgnr">
+                          <dxl:Ident ColId="0" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
                         </dxl:ProjElem>
-                        <dxl:ProjElem ColId="23" Alias="u_zj">
-                          <dxl:Ident ColId="23" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                        <dxl:ProjElem ColId="1" Alias="u_zj">
+                          <dxl:Ident ColId="1" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                        </dxl:ProjElem>
+                        <dxl:ProjElem ColId="2" Alias="u_folio">
+                          <dxl:Ident ColId="2" ColName="u_folio" TypeMdid="0.1043.1.0"/>
+                        </dxl:ProjElem>
+                        <dxl:ProjElem ColId="3" Alias="ctid">
+                          <dxl:Ident ColId="3" ColName="ctid" TypeMdid="0.27.1.0"/>
+                        </dxl:ProjElem>
+                        <dxl:ProjElem ColId="9" Alias="gp_segment_id">
+                          <dxl:Ident ColId="9" ColName="gp_segment_id" TypeMdid="0.23.1.0"/>
+                        </dxl:ProjElem>
+                        <dxl:ProjElem ColId="20" Alias="max">
+                          <dxl:Ident ColId="20" ColName="max" TypeMdid="0.25.1.0"/>
                         </dxl:ProjElem>
                         <dxl:ProjElem ColId="24" Alias="u_folio">
                           <dxl:Ident ColId="24" ColName="u_folio" TypeMdid="0.1043.1.0"/>
                         </dxl:ProjElem>
+                        <dxl:ProjElem ColId="45" Alias="ColRef_0045">
+                          <dxl:Ident ColId="45" ColName="ColRef_0045" TypeMdid="0.16.1.0"/>
+                        </dxl:ProjElem>
                       </dxl:ProjList>
                       <dxl:Filter/>
-                      <dxl:BroadcastMotion InputSegments="0,1" OutputSegments="0,1">
+                      <dxl:JoinFilter>
+                        <dxl:And>
+                          <dxl:Comparison ComparisonOperator="&lt;&gt;" OperatorMdid="0.531.1.0">
+                            <dxl:Cast TypeMdid="0.25.1.0" FuncId="0.0.0.0">
+                              <dxl:Ident ColId="0" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
+                            </dxl:Cast>
+                            <dxl:Cast TypeMdid="0.25.1.0" FuncId="0.0.0.0">
+                              <dxl:Ident ColId="22" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
+                            </dxl:Cast>
+                          </dxl:Comparison>
+                          <dxl:Comparison ComparisonOperator="&lt;&gt;" OperatorMdid="0.531.1.0">
+                            <dxl:Cast TypeMdid="0.25.1.0" FuncId="0.0.0.0">
+                              <dxl:Ident ColId="1" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                            </dxl:Cast>
+                            <dxl:Cast TypeMdid="0.25.1.0" FuncId="0.0.0.0">
+                              <dxl:Ident ColId="23" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                            </dxl:Cast>
+                          </dxl:Comparison>
+                        </dxl:And>
+                      </dxl:JoinFilter>
+                      <dxl:Sort SortDiscardDuplicates="false">
                         <dxl:Properties>
-                          <dxl:Cost StartupCost="0" TotalCost="431.019744" Rows="140.000000" Width="10"/>
+                          <dxl:Cost StartupCost="0" TotalCost="1293.845365" Rows="400.000000" Width="43"/>
+                        </dxl:Properties>
+                        <dxl:ProjList>
+                          <dxl:ProjElem ColId="0" Alias="u_vtgnr">
+                            <dxl:Ident ColId="0" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
+                          </dxl:ProjElem>
+                          <dxl:ProjElem ColId="1" Alias="u_zj">
+                            <dxl:Ident ColId="1" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                          </dxl:ProjElem>
+                          <dxl:ProjElem ColId="2" Alias="u_folio">
+                            <dxl:Ident ColId="2" ColName="u_folio" TypeMdid="0.1043.1.0"/>
+                          </dxl:ProjElem>
+                          <dxl:ProjElem ColId="3" Alias="ctid">
+                            <dxl:Ident ColId="3" ColName="ctid" TypeMdid="0.27.1.0"/>
+                          </dxl:ProjElem>
+                          <dxl:ProjElem ColId="9" Alias="gp_segment_id">
+                            <dxl:Ident ColId="9" ColName="gp_segment_id" TypeMdid="0.23.1.0"/>
+                          </dxl:ProjElem>
+                          <dxl:ProjElem ColId="20" Alias="max">
+                            <dxl:Ident ColId="20" ColName="max" TypeMdid="0.25.1.0"/>
+                          </dxl:ProjElem>
+                          <dxl:ProjElem ColId="45" Alias="ColRef_0045">
+                            <dxl:Ident ColId="45" ColName="ColRef_0045" TypeMdid="0.16.1.0"/>
+                          </dxl:ProjElem>
+                        </dxl:ProjList>
+                        <dxl:Filter/>
+                        <dxl:SortingColumnList>
+                          <dxl:SortingColumn ColId="3" SortOperatorMdid="0.2799.1.0" SortOperatorName="&lt;" SortNullsFirst="false"/>
+                          <dxl:SortingColumn ColId="9" SortOperatorMdid="0.97.1.0" SortOperatorName="&lt;" SortNullsFirst="false"/>
+                          <dxl:SortingColumn ColId="20" SortOperatorMdid="0.664.1.0" SortOperatorName="&lt;" SortNullsFirst="false"/>
+                        </dxl:SortingColumnList>
+                        <dxl:LimitCount/>
+                        <dxl:LimitOffset/>
+                        <dxl:Result>
+                          <dxl:Properties>
+                            <dxl:Cost StartupCost="0" TotalCost="1293.472635" Rows="400.000000" Width="43"/>
+                          </dxl:Properties>
+                          <dxl:ProjList>
+                            <dxl:ProjElem ColId="0" Alias="u_vtgnr">
+                              <dxl:Ident ColId="0" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
+                            </dxl:ProjElem>
+                            <dxl:ProjElem ColId="1" Alias="u_zj">
+                              <dxl:Ident ColId="1" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                            </dxl:ProjElem>
+                            <dxl:ProjElem ColId="2" Alias="u_folio">
+                              <dxl:Ident ColId="2" ColName="u_folio" TypeMdid="0.1043.1.0"/>
+                            </dxl:ProjElem>
+                            <dxl:ProjElem ColId="3" Alias="ctid">
+                              <dxl:Ident ColId="3" ColName="ctid" TypeMdid="0.27.1.0"/>
+                            </dxl:ProjElem>
+                            <dxl:ProjElem ColId="9" Alias="gp_segment_id">
+                              <dxl:Ident ColId="9" ColName="gp_segment_id" TypeMdid="0.23.1.0"/>
+                            </dxl:ProjElem>
+                            <dxl:ProjElem ColId="20" Alias="max">
+                              <dxl:SubPlan TypeMdid="0.25.1.0" SubPlanType="ScalarSubPlan">
+                                <dxl:TestExpr/>
+                                <dxl:ParamList>
+                                  <dxl:Param ColId="0" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
+                                </dxl:ParamList>
+                                <dxl:Result>
+                                  <dxl:Properties>
+                                    <dxl:Cost StartupCost="0" TotalCost="431.336994" Rows="2.000000" Width="9"/>
+                                  </dxl:Properties>
+                                  <dxl:ProjList>
+                                    <dxl:ProjElem ColId="20" Alias="max">
+                                      <dxl:Ident ColId="20" ColName="max" TypeMdid="0.25.1.0"/>
+                                    </dxl:ProjElem>
+                                  </dxl:ProjList>
+                                  <dxl:Filter/>
+                                  <dxl:OneTimeFilter/>
+                                  <dxl:Result>
+                                    <dxl:Properties>
+                                      <dxl:Cost StartupCost="0" TotalCost="431.336994" Rows="2.000000" Width="9"/>
+                                    </dxl:Properties>
+                                    <dxl:ProjList>
+                                      <dxl:ProjElem ColId="45" Alias="ColRef_0045">
+                                        <dxl:ConstValue TypeMdid="0.16.1.0" Value="true"/>
+                                      </dxl:ProjElem>
+                                      <dxl:ProjElem ColId="20" Alias="max">
+                                        <dxl:Ident ColId="20" ColName="max" TypeMdid="0.25.1.0"/>
+                                      </dxl:ProjElem>
+                                    </dxl:ProjList>
+                                    <dxl:Filter/>
+                                    <dxl:OneTimeFilter/>
+                                    <dxl:Aggregate AggregationStrategy="Plain" StreamSafe="false">
+                                      <dxl:Properties>
+                                        <dxl:Cost StartupCost="0" TotalCost="431.336985" Rows="2.000000" Width="8"/>
+                                      </dxl:Properties>
+                                      <dxl:GroupingColumns/>
+                                      <dxl:ProjList>
+                                        <dxl:ProjElem ColId="20" Alias="max">
+                                          <dxl:AggFunc AggMdid="0.2129.1.0" AggDistinct="false" AggStar="false" AggStage="Normal" AggKind="n" AggArgTypes="">
+                                            <dxl:ValuesList ParamType="aggargs">
+                                              <dxl:If TypeMdid="0.25.1.0">
+                                                <dxl:Comparison ComparisonOperator="&lt;" OperatorMdid="0.97.1.0">
+                                                  <dxl:FuncExpr FuncId="0.819.1.0" FuncRetSet="false" TypeMdid="0.23.1.0" FuncVariadic="false">
+                                                    <dxl:Ident ColId="11" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                                                  </dxl:FuncExpr>
+                                                  <dxl:ConstValue TypeMdid="0.23.1.0" Value="50"/>
+                                                </dxl:Comparison>
+                                                <dxl:OpExpr OperatorName="||" OperatorMdid="0.654.1.0" OperatorType="0.25.1.0">
+                                                  <dxl:ConstValue TypeMdid="0.25.1.0" Value="AAAABjIw" LintValue="873595684"/>
+                                                  <dxl:Cast TypeMdid="0.25.1.0" FuncId="0.0.0.0">
+                                                    <dxl:Ident ColId="11" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                                                  </dxl:Cast>
+                                                </dxl:OpExpr>
+                                                <dxl:OpExpr OperatorName="||" OperatorMdid="0.654.1.0" OperatorType="0.25.1.0">
+                                                  <dxl:ConstValue TypeMdid="0.25.1.0" Value="AAAABjE5" LintValue="882058028"/>
+                                                  <dxl:Cast TypeMdid="0.25.1.0" FuncId="0.0.0.0">
+                                                    <dxl:Ident ColId="11" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                                                  </dxl:Cast>
+                                                </dxl:OpExpr>
+                                              </dxl:If>
+                                            </dxl:ValuesList>
+                                            <dxl:ValuesList ParamType="aggdirectargs"/>
+                                            <dxl:ValuesList ParamType="aggorder"/>
+                                            <dxl:ValuesList ParamType="aggdistinct"/>
+                                          </dxl:AggFunc>
+                                        </dxl:ProjElem>
+                                      </dxl:ProjList>
+                                      <dxl:Filter/>
+                                      <dxl:Result>
+                                        <dxl:Properties>
+                                          <dxl:Cost StartupCost="0" TotalCost="431.336961" Rows="138.000000" Width="3"/>
+                                        </dxl:Properties>
+                                        <dxl:ProjList>
+                                          <dxl:ProjElem ColId="11" Alias="u_zj">
+                                            <dxl:Ident ColId="11" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                                          </dxl:ProjElem>
+                                        </dxl:ProjList>
+                                        <dxl:Filter>
+                                          <dxl:Comparison ComparisonOperator="&lt;&gt;" OperatorMdid="0.531.1.0">
+                                            <dxl:Cast TypeMdid="0.25.1.0" FuncId="0.0.0.0">
+                                              <dxl:Ident ColId="0" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
+                                            </dxl:Cast>
+                                            <dxl:Cast TypeMdid="0.25.1.0" FuncId="0.0.0.0">
+                                              <dxl:Ident ColId="10" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
+                                            </dxl:Cast>
+                                          </dxl:Comparison>
+                                        </dxl:Filter>
+                                        <dxl:OneTimeFilter/>
+                                        <dxl:Materialize Eager="false">
+                                          <dxl:Properties>
+                                            <dxl:Cost StartupCost="0" TotalCost="431.014541" Rows="140.000000" Width="7"/>
+                                          </dxl:Properties>
+                                          <dxl:ProjList>
+                                            <dxl:ProjElem ColId="10" Alias="u_vtgnr">
+                                              <dxl:Ident ColId="10" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
+                                            </dxl:ProjElem>
+                                            <dxl:ProjElem ColId="11" Alias="u_zj">
+                                              <dxl:Ident ColId="11" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                                            </dxl:ProjElem>
+                                          </dxl:ProjList>
+                                          <dxl:Filter/>
+                                          <dxl:BroadcastMotion InputSegments="0,1" OutputSegments="0,1">
+                                            <dxl:Properties>
+                                              <dxl:Cost StartupCost="0" TotalCost="431.014051" Rows="140.000000" Width="7"/>
+                                            </dxl:Properties>
+                                            <dxl:ProjList>
+                                              <dxl:ProjElem ColId="10" Alias="u_vtgnr">
+                                                <dxl:Ident ColId="10" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
+                                              </dxl:ProjElem>
+                                              <dxl:ProjElem ColId="11" Alias="u_zj">
+                                                <dxl:Ident ColId="11" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                                              </dxl:ProjElem>
+                                            </dxl:ProjList>
+                                            <dxl:Filter/>
+                                            <dxl:SortingColumnList/>
+                                            <dxl:TableScan>
+                                              <dxl:Properties>
+                                                <dxl:Cost StartupCost="0" TotalCost="431.000770" Rows="70.000000" Width="7"/>
+                                              </dxl:Properties>
+                                              <dxl:ProjList>
+                                                <dxl:ProjElem ColId="10" Alias="u_vtgnr">
+                                                  <dxl:Ident ColId="10" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
+                                                </dxl:ProjElem>
+                                                <dxl:ProjElem ColId="11" Alias="u_zj">
+                                                  <dxl:Ident ColId="11" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                                                </dxl:ProjElem>
+                                              </dxl:ProjList>
+                                              <dxl:Filter/>
+                                              <dxl:TableDescriptor Mdid="6.32935853.1.1" TableName="q68t792_temp">
+                                                <dxl:Columns>
+                                                  <dxl:Column ColId="10" Attno="1" ColName="u_vtgnr" TypeMdid="0.1043.1.0" ColWidth="6"/>
+                                                  <dxl:Column ColId="11" Attno="2" ColName="u_zj" TypeMdid="0.1043.1.0" ColWidth="2"/>
+                                                  <dxl:Column ColId="12" Attno="3" ColName="u_folio" TypeMdid="0.1043.1.0" ColWidth="2"/>
+                                                  <dxl:Column ColId="13" Attno="-1" ColName="ctid" TypeMdid="0.27.1.0"/>
+                                                  <dxl:Column ColId="14" Attno="-3" ColName="xmin" TypeMdid="0.28.1.0"/>
+                                                  <dxl:Column ColId="15" Attno="-4" ColName="cmin" TypeMdid="0.29.1.0"/>
+                                                  <dxl:Column ColId="16" Attno="-5" ColName="xmax" TypeMdid="0.28.1.0"/>
+                                                  <dxl:Column ColId="17" Attno="-6" ColName="cmax" TypeMdid="0.29.1.0"/>
+                                                  <dxl:Column ColId="18" Attno="-7" ColName="tableoid" TypeMdid="0.26.1.0"/>
+                                                  <dxl:Column ColId="19" Attno="-8" ColName="gp_segment_id" TypeMdid="0.23.1.0"/>
+                                                </dxl:Columns>
+                                              </dxl:TableDescriptor>
+                                            </dxl:TableScan>
+                                          </dxl:BroadcastMotion>
+                                        </dxl:Materialize>
+                                      </dxl:Result>
+                                    </dxl:Aggregate>
+                                  </dxl:Result>
+                                </dxl:Result>
+                              </dxl:SubPlan>
+                            </dxl:ProjElem>
+                            <dxl:ProjElem ColId="45" Alias="ColRef_0045">
+                              <dxl:SubPlan TypeMdid="0.16.1.0" SubPlanType="ScalarSubPlan">
+                                <dxl:TestExpr/>
+                                <dxl:ParamList>
+                                  <dxl:Param ColId="0" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
+                                </dxl:ParamList>
+                                <dxl:Result>
+                                  <dxl:Properties>
+                                    <dxl:Cost StartupCost="0" TotalCost="431.336994" Rows="2.000000" Width="9"/>
+                                  </dxl:Properties>
+                                  <dxl:ProjList>
+                                    <dxl:ProjElem ColId="45" Alias="ColRef_0045">
+                                      <dxl:Ident ColId="45" ColName="ColRef_0045" TypeMdid="0.16.1.0"/>
+                                    </dxl:ProjElem>
+                                  </dxl:ProjList>
+                                  <dxl:Filter/>
+                                  <dxl:OneTimeFilter/>
+                                  <dxl:Result>
+                                    <dxl:Properties>
+                                      <dxl:Cost StartupCost="0" TotalCost="431.336994" Rows="2.000000" Width="9"/>
+                                    </dxl:Properties>
+                                    <dxl:ProjList>
+                                      <dxl:ProjElem ColId="45" Alias="ColRef_0045">
+                                        <dxl:ConstValue TypeMdid="0.16.1.0" Value="true"/>
+                                      </dxl:ProjElem>
+                                      <dxl:ProjElem ColId="20" Alias="max">
+                                        <dxl:Ident ColId="20" ColName="max" TypeMdid="0.25.1.0"/>
+                                      </dxl:ProjElem>
+                                    </dxl:ProjList>
+                                    <dxl:Filter/>
+                                    <dxl:OneTimeFilter/>
+                                    <dxl:Aggregate AggregationStrategy="Plain" StreamSafe="false">
+                                      <dxl:Properties>
+                                        <dxl:Cost StartupCost="0" TotalCost="431.336985" Rows="2.000000" Width="8"/>
+                                      </dxl:Properties>
+                                      <dxl:GroupingColumns/>
+                                      <dxl:ProjList>
+                                        <dxl:ProjElem ColId="20" Alias="max">
+                                          <dxl:AggFunc AggMdid="0.2129.1.0" AggDistinct="false" AggStar="false" AggStage="Normal" AggKind="n" AggArgTypes="">
+                                            <dxl:ValuesList ParamType="aggargs">
+                                              <dxl:If TypeMdid="0.25.1.0">
+                                                <dxl:Comparison ComparisonOperator="&lt;" OperatorMdid="0.97.1.0">
+                                                  <dxl:FuncExpr FuncId="0.819.1.0" FuncRetSet="false" TypeMdid="0.23.1.0" FuncVariadic="false">
+                                                    <dxl:Ident ColId="11" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                                                  </dxl:FuncExpr>
+                                                  <dxl:ConstValue TypeMdid="0.23.1.0" Value="50"/>
+                                                </dxl:Comparison>
+                                                <dxl:OpExpr OperatorName="||" OperatorMdid="0.654.1.0" OperatorType="0.25.1.0">
+                                                  <dxl:ConstValue TypeMdid="0.25.1.0" Value="AAAABjIw" LintValue="873595684"/>
+                                                  <dxl:Cast TypeMdid="0.25.1.0" FuncId="0.0.0.0">
+                                                    <dxl:Ident ColId="11" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                                                  </dxl:Cast>
+                                                </dxl:OpExpr>
+                                                <dxl:OpExpr OperatorName="||" OperatorMdid="0.654.1.0" OperatorType="0.25.1.0">
+                                                  <dxl:ConstValue TypeMdid="0.25.1.0" Value="AAAABjE5" LintValue="882058028"/>
+                                                  <dxl:Cast TypeMdid="0.25.1.0" FuncId="0.0.0.0">
+                                                    <dxl:Ident ColId="11" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                                                  </dxl:Cast>
+                                                </dxl:OpExpr>
+                                              </dxl:If>
+                                            </dxl:ValuesList>
+                                            <dxl:ValuesList ParamType="aggdirectargs"/>
+                                            <dxl:ValuesList ParamType="aggorder"/>
+                                            <dxl:ValuesList ParamType="aggdistinct"/>
+                                          </dxl:AggFunc>
+                                        </dxl:ProjElem>
+                                      </dxl:ProjList>
+                                      <dxl:Filter/>
+                                      <dxl:Result>
+                                        <dxl:Properties>
+                                          <dxl:Cost StartupCost="0" TotalCost="431.336961" Rows="138.000000" Width="3"/>
+                                        </dxl:Properties>
+                                        <dxl:ProjList>
+                                          <dxl:ProjElem ColId="11" Alias="u_zj">
+                                            <dxl:Ident ColId="11" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                                          </dxl:ProjElem>
+                                        </dxl:ProjList>
+                                        <dxl:Filter>
+                                          <dxl:Comparison ComparisonOperator="&lt;&gt;" OperatorMdid="0.531.1.0">
+                                            <dxl:Cast TypeMdid="0.25.1.0" FuncId="0.0.0.0">
+                                              <dxl:Ident ColId="0" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
+                                            </dxl:Cast>
+                                            <dxl:Cast TypeMdid="0.25.1.0" FuncId="0.0.0.0">
+                                              <dxl:Ident ColId="10" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
+                                            </dxl:Cast>
+                                          </dxl:Comparison>
+                                        </dxl:Filter>
+                                        <dxl:OneTimeFilter/>
+                                        <dxl:Materialize Eager="false">
+                                          <dxl:Properties>
+                                            <dxl:Cost StartupCost="0" TotalCost="431.014541" Rows="140.000000" Width="7"/>
+                                          </dxl:Properties>
+                                          <dxl:ProjList>
+                                            <dxl:ProjElem ColId="10" Alias="u_vtgnr">
+                                              <dxl:Ident ColId="10" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
+                                            </dxl:ProjElem>
+                                            <dxl:ProjElem ColId="11" Alias="u_zj">
+                                              <dxl:Ident ColId="11" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                                            </dxl:ProjElem>
+                                          </dxl:ProjList>
+                                          <dxl:Filter/>
+                                          <dxl:BroadcastMotion InputSegments="0,1" OutputSegments="0,1">
+                                            <dxl:Properties>
+                                              <dxl:Cost StartupCost="0" TotalCost="431.014051" Rows="140.000000" Width="7"/>
+                                            </dxl:Properties>
+                                            <dxl:ProjList>
+                                              <dxl:ProjElem ColId="10" Alias="u_vtgnr">
+                                                <dxl:Ident ColId="10" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
+                                              </dxl:ProjElem>
+                                              <dxl:ProjElem ColId="11" Alias="u_zj">
+                                                <dxl:Ident ColId="11" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                                              </dxl:ProjElem>
+                                            </dxl:ProjList>
+                                            <dxl:Filter/>
+                                            <dxl:SortingColumnList/>
+                                            <dxl:TableScan>
+                                              <dxl:Properties>
+                                                <dxl:Cost StartupCost="0" TotalCost="431.000770" Rows="70.000000" Width="7"/>
+                                              </dxl:Properties>
+                                              <dxl:ProjList>
+                                                <dxl:ProjElem ColId="10" Alias="u_vtgnr">
+                                                  <dxl:Ident ColId="10" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
+                                                </dxl:ProjElem>
+                                                <dxl:ProjElem ColId="11" Alias="u_zj">
+                                                  <dxl:Ident ColId="11" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                                                </dxl:ProjElem>
+                                              </dxl:ProjList>
+                                              <dxl:Filter/>
+                                              <dxl:TableDescriptor Mdid="6.32935853.1.1" TableName="q68t792_temp">
+                                                <dxl:Columns>
+                                                  <dxl:Column ColId="10" Attno="1" ColName="u_vtgnr" TypeMdid="0.1043.1.0" ColWidth="6"/>
+                                                  <dxl:Column ColId="11" Attno="2" ColName="u_zj" TypeMdid="0.1043.1.0" ColWidth="2"/>
+                                                  <dxl:Column ColId="12" Attno="3" ColName="u_folio" TypeMdid="0.1043.1.0" ColWidth="2"/>
+                                                  <dxl:Column ColId="13" Attno="-1" ColName="ctid" TypeMdid="0.27.1.0"/>
+                                                  <dxl:Column ColId="14" Attno="-3" ColName="xmin" TypeMdid="0.28.1.0"/>
+                                                  <dxl:Column ColId="15" Attno="-4" ColName="cmin" TypeMdid="0.29.1.0"/>
+                                                  <dxl:Column ColId="16" Attno="-5" ColName="xmax" TypeMdid="0.28.1.0"/>
+                                                  <dxl:Column ColId="17" Attno="-6" ColName="cmax" TypeMdid="0.29.1.0"/>
+                                                  <dxl:Column ColId="18" Attno="-7" ColName="tableoid" TypeMdid="0.26.1.0"/>
+                                                  <dxl:Column ColId="19" Attno="-8" ColName="gp_segment_id" TypeMdid="0.23.1.0"/>
+                                                </dxl:Columns>
+                                              </dxl:TableDescriptor>
+                                            </dxl:TableScan>
+                                          </dxl:BroadcastMotion>
+                                        </dxl:Materialize>
+                                      </dxl:Result>
+                                    </dxl:Aggregate>
+                                  </dxl:Result>
+                                </dxl:Result>
+                              </dxl:SubPlan>
+                            </dxl:ProjElem>
+                          </dxl:ProjList>
+                          <dxl:Filter>
+                            <dxl:Comparison ComparisonOperator="=" OperatorMdid="0.98.1.0">
+                              <dxl:Cast TypeMdid="0.25.1.0" FuncId="0.0.0.0">
+                                <dxl:Ident ColId="1" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                              </dxl:Cast>
+                              <dxl:If TypeMdid="0.25.1.0">
+                                <dxl:SubPlan TypeMdid="0.16.1.0" SubPlanType="ScalarSubPlan">
+                                  <dxl:TestExpr/>
+                                  <dxl:ParamList>
+                                    <dxl:Param ColId="0" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
+                                  </dxl:ParamList>
+                                  <dxl:Result>
+                                    <dxl:Properties>
+                                      <dxl:Cost StartupCost="0" TotalCost="431.336994" Rows="2.000000" Width="9"/>
+                                    </dxl:Properties>
+                                    <dxl:ProjList>
+                                      <dxl:ProjElem ColId="45" Alias="ColRef_0045">
+                                        <dxl:Ident ColId="45" ColName="ColRef_0045" TypeMdid="0.16.1.0"/>
+                                      </dxl:ProjElem>
+                                    </dxl:ProjList>
+                                    <dxl:Filter/>
+                                    <dxl:OneTimeFilter/>
+                                    <dxl:Result>
+                                      <dxl:Properties>
+                                        <dxl:Cost StartupCost="0" TotalCost="431.336994" Rows="2.000000" Width="9"/>
+                                      </dxl:Properties>
+                                      <dxl:ProjList>
+                                        <dxl:ProjElem ColId="45" Alias="ColRef_0045">
+                                          <dxl:ConstValue TypeMdid="0.16.1.0" Value="true"/>
+                                        </dxl:ProjElem>
+                                        <dxl:ProjElem ColId="20" Alias="max">
+                                          <dxl:Ident ColId="20" ColName="max" TypeMdid="0.25.1.0"/>
+                                        </dxl:ProjElem>
+                                      </dxl:ProjList>
+                                      <dxl:Filter/>
+                                      <dxl:OneTimeFilter/>
+                                      <dxl:Aggregate AggregationStrategy="Plain" StreamSafe="false">
+                                        <dxl:Properties>
+                                          <dxl:Cost StartupCost="0" TotalCost="431.336985" Rows="2.000000" Width="8"/>
+                                        </dxl:Properties>
+                                        <dxl:GroupingColumns/>
+                                        <dxl:ProjList>
+                                          <dxl:ProjElem ColId="20" Alias="max">
+                                            <dxl:AggFunc AggMdid="0.2129.1.0" AggDistinct="false" AggStar="false" AggStage="Normal" AggKind="n" AggArgTypes="">
+                                              <dxl:ValuesList ParamType="aggargs">
+                                                <dxl:If TypeMdid="0.25.1.0">
+                                                  <dxl:Comparison ComparisonOperator="&lt;" OperatorMdid="0.97.1.0">
+                                                    <dxl:FuncExpr FuncId="0.819.1.0" FuncRetSet="false" TypeMdid="0.23.1.0" FuncVariadic="false">
+                                                      <dxl:Ident ColId="11" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                                                    </dxl:FuncExpr>
+                                                    <dxl:ConstValue TypeMdid="0.23.1.0" Value="50"/>
+                                                  </dxl:Comparison>
+                                                  <dxl:OpExpr OperatorName="||" OperatorMdid="0.654.1.0" OperatorType="0.25.1.0">
+                                                    <dxl:ConstValue TypeMdid="0.25.1.0" Value="AAAABjIw" LintValue="873595684"/>
+                                                    <dxl:Cast TypeMdid="0.25.1.0" FuncId="0.0.0.0">
+                                                      <dxl:Ident ColId="11" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                                                    </dxl:Cast>
+                                                  </dxl:OpExpr>
+                                                  <dxl:OpExpr OperatorName="||" OperatorMdid="0.654.1.0" OperatorType="0.25.1.0">
+                                                    <dxl:ConstValue TypeMdid="0.25.1.0" Value="AAAABjE5" LintValue="882058028"/>
+                                                    <dxl:Cast TypeMdid="0.25.1.0" FuncId="0.0.0.0">
+                                                      <dxl:Ident ColId="11" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                                                    </dxl:Cast>
+                                                  </dxl:OpExpr>
+                                                </dxl:If>
+                                              </dxl:ValuesList>
+                                              <dxl:ValuesList ParamType="aggdirectargs"/>
+                                              <dxl:ValuesList ParamType="aggorder"/>
+                                              <dxl:ValuesList ParamType="aggdistinct"/>
+                                            </dxl:AggFunc>
+                                          </dxl:ProjElem>
+                                        </dxl:ProjList>
+                                        <dxl:Filter/>
+                                        <dxl:Result>
+                                          <dxl:Properties>
+                                            <dxl:Cost StartupCost="0" TotalCost="431.336961" Rows="138.000000" Width="3"/>
+                                          </dxl:Properties>
+                                          <dxl:ProjList>
+                                            <dxl:ProjElem ColId="11" Alias="u_zj">
+                                              <dxl:Ident ColId="11" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                                            </dxl:ProjElem>
+                                          </dxl:ProjList>
+                                          <dxl:Filter>
+                                            <dxl:Comparison ComparisonOperator="&lt;&gt;" OperatorMdid="0.531.1.0">
+                                              <dxl:Cast TypeMdid="0.25.1.0" FuncId="0.0.0.0">
+                                                <dxl:Ident ColId="0" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
+                                              </dxl:Cast>
+                                              <dxl:Cast TypeMdid="0.25.1.0" FuncId="0.0.0.0">
+                                                <dxl:Ident ColId="10" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
+                                              </dxl:Cast>
+                                            </dxl:Comparison>
+                                          </dxl:Filter>
+                                          <dxl:OneTimeFilter/>
+                                          <dxl:Materialize Eager="false">
+                                            <dxl:Properties>
+                                              <dxl:Cost StartupCost="0" TotalCost="431.014541" Rows="140.000000" Width="7"/>
+                                            </dxl:Properties>
+                                            <dxl:ProjList>
+                                              <dxl:ProjElem ColId="10" Alias="u_vtgnr">
+                                                <dxl:Ident ColId="10" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
+                                              </dxl:ProjElem>
+                                              <dxl:ProjElem ColId="11" Alias="u_zj">
+                                                <dxl:Ident ColId="11" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                                              </dxl:ProjElem>
+                                            </dxl:ProjList>
+                                            <dxl:Filter/>
+                                            <dxl:BroadcastMotion InputSegments="0,1" OutputSegments="0,1">
+                                              <dxl:Properties>
+                                                <dxl:Cost StartupCost="0" TotalCost="431.014051" Rows="140.000000" Width="7"/>
+                                              </dxl:Properties>
+                                              <dxl:ProjList>
+                                                <dxl:ProjElem ColId="10" Alias="u_vtgnr">
+                                                  <dxl:Ident ColId="10" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
+                                                </dxl:ProjElem>
+                                                <dxl:ProjElem ColId="11" Alias="u_zj">
+                                                  <dxl:Ident ColId="11" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                                                </dxl:ProjElem>
+                                              </dxl:ProjList>
+                                              <dxl:Filter/>
+                                              <dxl:SortingColumnList/>
+                                              <dxl:TableScan>
+                                                <dxl:Properties>
+                                                  <dxl:Cost StartupCost="0" TotalCost="431.000770" Rows="70.000000" Width="7"/>
+                                                </dxl:Properties>
+                                                <dxl:ProjList>
+                                                  <dxl:ProjElem ColId="10" Alias="u_vtgnr">
+                                                    <dxl:Ident ColId="10" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
+                                                  </dxl:ProjElem>
+                                                  <dxl:ProjElem ColId="11" Alias="u_zj">
+                                                    <dxl:Ident ColId="11" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                                                  </dxl:ProjElem>
+                                                </dxl:ProjList>
+                                                <dxl:Filter/>
+                                                <dxl:TableDescriptor Mdid="6.32935853.1.1" TableName="q68t792_temp">
+                                                  <dxl:Columns>
+                                                    <dxl:Column ColId="10" Attno="1" ColName="u_vtgnr" TypeMdid="0.1043.1.0" ColWidth="6"/>
+                                                    <dxl:Column ColId="11" Attno="2" ColName="u_zj" TypeMdid="0.1043.1.0" ColWidth="2"/>
+                                                    <dxl:Column ColId="12" Attno="3" ColName="u_folio" TypeMdid="0.1043.1.0" ColWidth="2"/>
+                                                    <dxl:Column ColId="13" Attno="-1" ColName="ctid" TypeMdid="0.27.1.0"/>
+                                                    <dxl:Column ColId="14" Attno="-3" ColName="xmin" TypeMdid="0.28.1.0"/>
+                                                    <dxl:Column ColId="15" Attno="-4" ColName="cmin" TypeMdid="0.29.1.0"/>
+                                                    <dxl:Column ColId="16" Attno="-5" ColName="xmax" TypeMdid="0.28.1.0"/>
+                                                    <dxl:Column ColId="17" Attno="-6" ColName="cmax" TypeMdid="0.29.1.0"/>
+                                                    <dxl:Column ColId="18" Attno="-7" ColName="tableoid" TypeMdid="0.26.1.0"/>
+                                                    <dxl:Column ColId="19" Attno="-8" ColName="gp_segment_id" TypeMdid="0.23.1.0"/>
+                                                  </dxl:Columns>
+                                                </dxl:TableDescriptor>
+                                              </dxl:TableScan>
+                                            </dxl:BroadcastMotion>
+                                          </dxl:Materialize>
+                                        </dxl:Result>
+                                      </dxl:Aggregate>
+                                    </dxl:Result>
+                                  </dxl:Result>
+                                </dxl:SubPlan>
+                                <dxl:FuncExpr FuncId="0.877.1.0" FuncRetSet="false" TypeMdid="0.25.1.0" FuncVariadic="false">
+                                  <dxl:SubPlan TypeMdid="0.25.1.0" SubPlanType="ScalarSubPlan">
+                                    <dxl:TestExpr/>
+                                    <dxl:ParamList>
+                                      <dxl:Param ColId="0" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
+                                    </dxl:ParamList>
+                                    <dxl:Result>
+                                      <dxl:Properties>
+                                        <dxl:Cost StartupCost="0" TotalCost="431.336994" Rows="2.000000" Width="9"/>
+                                      </dxl:Properties>
+                                      <dxl:ProjList>
+                                        <dxl:ProjElem ColId="20" Alias="max">
+                                          <dxl:Ident ColId="20" ColName="max" TypeMdid="0.25.1.0"/>
+                                        </dxl:ProjElem>
+                                      </dxl:ProjList>
+                                      <dxl:Filter/>
+                                      <dxl:OneTimeFilter/>
+                                      <dxl:Result>
+                                        <dxl:Properties>
+                                          <dxl:Cost StartupCost="0" TotalCost="431.336994" Rows="2.000000" Width="9"/>
+                                        </dxl:Properties>
+                                        <dxl:ProjList>
+                                          <dxl:ProjElem ColId="45" Alias="ColRef_0045">
+                                            <dxl:ConstValue TypeMdid="0.16.1.0" Value="true"/>
+                                          </dxl:ProjElem>
+                                          <dxl:ProjElem ColId="20" Alias="max">
+                                            <dxl:Ident ColId="20" ColName="max" TypeMdid="0.25.1.0"/>
+                                          </dxl:ProjElem>
+                                        </dxl:ProjList>
+                                        <dxl:Filter/>
+                                        <dxl:OneTimeFilter/>
+                                        <dxl:Aggregate AggregationStrategy="Plain" StreamSafe="false">
+                                          <dxl:Properties>
+                                            <dxl:Cost StartupCost="0" TotalCost="431.336985" Rows="2.000000" Width="8"/>
+                                          </dxl:Properties>
+                                          <dxl:GroupingColumns/>
+                                          <dxl:ProjList>
+                                            <dxl:ProjElem ColId="20" Alias="max">
+                                              <dxl:AggFunc AggMdid="0.2129.1.0" AggDistinct="false" AggStar="false" AggStage="Normal" AggKind="n" AggArgTypes="">
+                                                <dxl:ValuesList ParamType="aggargs">
+                                                  <dxl:If TypeMdid="0.25.1.0">
+                                                    <dxl:Comparison ComparisonOperator="&lt;" OperatorMdid="0.97.1.0">
+                                                      <dxl:FuncExpr FuncId="0.819.1.0" FuncRetSet="false" TypeMdid="0.23.1.0" FuncVariadic="false">
+                                                        <dxl:Ident ColId="11" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                                                      </dxl:FuncExpr>
+                                                      <dxl:ConstValue TypeMdid="0.23.1.0" Value="50"/>
+                                                    </dxl:Comparison>
+                                                    <dxl:OpExpr OperatorName="||" OperatorMdid="0.654.1.0" OperatorType="0.25.1.0">
+                                                      <dxl:ConstValue TypeMdid="0.25.1.0" Value="AAAABjIw" LintValue="873595684"/>
+                                                      <dxl:Cast TypeMdid="0.25.1.0" FuncId="0.0.0.0">
+                                                        <dxl:Ident ColId="11" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                                                      </dxl:Cast>
+                                                    </dxl:OpExpr>
+                                                    <dxl:OpExpr OperatorName="||" OperatorMdid="0.654.1.0" OperatorType="0.25.1.0">
+                                                      <dxl:ConstValue TypeMdid="0.25.1.0" Value="AAAABjE5" LintValue="882058028"/>
+                                                      <dxl:Cast TypeMdid="0.25.1.0" FuncId="0.0.0.0">
+                                                        <dxl:Ident ColId="11" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                                                      </dxl:Cast>
+                                                    </dxl:OpExpr>
+                                                  </dxl:If>
+                                                </dxl:ValuesList>
+                                                <dxl:ValuesList ParamType="aggdirectargs"/>
+                                                <dxl:ValuesList ParamType="aggorder"/>
+                                                <dxl:ValuesList ParamType="aggdistinct"/>
+                                              </dxl:AggFunc>
+                                            </dxl:ProjElem>
+                                          </dxl:ProjList>
+                                          <dxl:Filter/>
+                                          <dxl:Result>
+                                            <dxl:Properties>
+                                              <dxl:Cost StartupCost="0" TotalCost="431.336961" Rows="138.000000" Width="3"/>
+                                            </dxl:Properties>
+                                            <dxl:ProjList>
+                                              <dxl:ProjElem ColId="11" Alias="u_zj">
+                                                <dxl:Ident ColId="11" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                                              </dxl:ProjElem>
+                                            </dxl:ProjList>
+                                            <dxl:Filter>
+                                              <dxl:Comparison ComparisonOperator="&lt;&gt;" OperatorMdid="0.531.1.0">
+                                                <dxl:Cast TypeMdid="0.25.1.0" FuncId="0.0.0.0">
+                                                  <dxl:Ident ColId="0" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
+                                                </dxl:Cast>
+                                                <dxl:Cast TypeMdid="0.25.1.0" FuncId="0.0.0.0">
+                                                  <dxl:Ident ColId="10" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
+                                                </dxl:Cast>
+                                              </dxl:Comparison>
+                                            </dxl:Filter>
+                                            <dxl:OneTimeFilter/>
+                                            <dxl:Materialize Eager="false">
+                                              <dxl:Properties>
+                                                <dxl:Cost StartupCost="0" TotalCost="431.014541" Rows="140.000000" Width="7"/>
+                                              </dxl:Properties>
+                                              <dxl:ProjList>
+                                                <dxl:ProjElem ColId="10" Alias="u_vtgnr">
+                                                  <dxl:Ident ColId="10" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
+                                                </dxl:ProjElem>
+                                                <dxl:ProjElem ColId="11" Alias="u_zj">
+                                                  <dxl:Ident ColId="11" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                                                </dxl:ProjElem>
+                                              </dxl:ProjList>
+                                              <dxl:Filter/>
+                                              <dxl:BroadcastMotion InputSegments="0,1" OutputSegments="0,1">
+                                                <dxl:Properties>
+                                                  <dxl:Cost StartupCost="0" TotalCost="431.014051" Rows="140.000000" Width="7"/>
+                                                </dxl:Properties>
+                                                <dxl:ProjList>
+                                                  <dxl:ProjElem ColId="10" Alias="u_vtgnr">
+                                                    <dxl:Ident ColId="10" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
+                                                  </dxl:ProjElem>
+                                                  <dxl:ProjElem ColId="11" Alias="u_zj">
+                                                    <dxl:Ident ColId="11" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                                                  </dxl:ProjElem>
+                                                </dxl:ProjList>
+                                                <dxl:Filter/>
+                                                <dxl:SortingColumnList/>
+                                                <dxl:TableScan>
+                                                  <dxl:Properties>
+                                                    <dxl:Cost StartupCost="0" TotalCost="431.000770" Rows="70.000000" Width="7"/>
+                                                  </dxl:Properties>
+                                                  <dxl:ProjList>
+                                                    <dxl:ProjElem ColId="10" Alias="u_vtgnr">
+                                                      <dxl:Ident ColId="10" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
+                                                    </dxl:ProjElem>
+                                                    <dxl:ProjElem ColId="11" Alias="u_zj">
+                                                      <dxl:Ident ColId="11" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                                                    </dxl:ProjElem>
+                                                  </dxl:ProjList>
+                                                  <dxl:Filter/>
+                                                  <dxl:TableDescriptor Mdid="6.32935853.1.1" TableName="q68t792_temp">
+                                                    <dxl:Columns>
+                                                      <dxl:Column ColId="10" Attno="1" ColName="u_vtgnr" TypeMdid="0.1043.1.0" ColWidth="6"/>
+                                                      <dxl:Column ColId="11" Attno="2" ColName="u_zj" TypeMdid="0.1043.1.0" ColWidth="2"/>
+                                                      <dxl:Column ColId="12" Attno="3" ColName="u_folio" TypeMdid="0.1043.1.0" ColWidth="2"/>
+                                                      <dxl:Column ColId="13" Attno="-1" ColName="ctid" TypeMdid="0.27.1.0"/>
+                                                      <dxl:Column ColId="14" Attno="-3" ColName="xmin" TypeMdid="0.28.1.0"/>
+                                                      <dxl:Column ColId="15" Attno="-4" ColName="cmin" TypeMdid="0.29.1.0"/>
+                                                      <dxl:Column ColId="16" Attno="-5" ColName="xmax" TypeMdid="0.28.1.0"/>
+                                                      <dxl:Column ColId="17" Attno="-6" ColName="cmax" TypeMdid="0.29.1.0"/>
+                                                      <dxl:Column ColId="18" Attno="-7" ColName="tableoid" TypeMdid="0.26.1.0"/>
+                                                      <dxl:Column ColId="19" Attno="-8" ColName="gp_segment_id" TypeMdid="0.23.1.0"/>
+                                                    </dxl:Columns>
+                                                  </dxl:TableDescriptor>
+                                                </dxl:TableScan>
+                                              </dxl:BroadcastMotion>
+                                            </dxl:Materialize>
+                                          </dxl:Result>
+                                        </dxl:Aggregate>
+                                      </dxl:Result>
+                                    </dxl:Result>
+                                  </dxl:SubPlan>
+                                  <dxl:ConstValue TypeMdid="0.23.1.0" Value="3"/>
+                                  <dxl:ConstValue TypeMdid="0.23.1.0" Value="2"/>
+                                </dxl:FuncExpr>
+                                <dxl:FuncExpr FuncId="0.877.1.0" FuncRetSet="false" TypeMdid="0.25.1.0" FuncVariadic="false">
+                                  <dxl:ConstValue TypeMdid="0.25.1.0" IsNull="true" LintValue="0"/>
+                                  <dxl:ConstValue TypeMdid="0.23.1.0" Value="3"/>
+                                  <dxl:ConstValue TypeMdid="0.23.1.0" Value="2"/>
+                                </dxl:FuncExpr>
+                              </dxl:If>
+                            </dxl:Comparison>
+                          </dxl:Filter>
+                          <dxl:OneTimeFilter/>
+                          <dxl:TableScan>
+                            <dxl:Properties>
+                              <dxl:Cost StartupCost="0" TotalCost="1293.423285" Rows="1000.000000" Width="43"/>
+                            </dxl:Properties>
+                            <dxl:ProjList>
+                              <dxl:ProjElem ColId="0" Alias="u_vtgnr">
+                                <dxl:Ident ColId="0" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
+                              </dxl:ProjElem>
+                              <dxl:ProjElem ColId="1" Alias="u_zj">
+                                <dxl:Ident ColId="1" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                              </dxl:ProjElem>
+                              <dxl:ProjElem ColId="2" Alias="u_folio">
+                                <dxl:Ident ColId="2" ColName="u_folio" TypeMdid="0.1043.1.0"/>
+                              </dxl:ProjElem>
+                              <dxl:ProjElem ColId="3" Alias="ctid">
+                                <dxl:Ident ColId="3" ColName="ctid" TypeMdid="0.27.1.0"/>
+                              </dxl:ProjElem>
+                              <dxl:ProjElem ColId="9" Alias="gp_segment_id">
+                                <dxl:Ident ColId="9" ColName="gp_segment_id" TypeMdid="0.23.1.0"/>
+                              </dxl:ProjElem>
+                            </dxl:ProjList>
+                            <dxl:Filter/>
+                            <dxl:TableDescriptor Mdid="6.32935853.1.1" TableName="q68t792_temp">
+                              <dxl:Columns>
+                                <dxl:Column ColId="0" Attno="1" ColName="u_vtgnr" TypeMdid="0.1043.1.0" ColWidth="6"/>
+                                <dxl:Column ColId="1" Attno="2" ColName="u_zj" TypeMdid="0.1043.1.0" ColWidth="2"/>
+                                <dxl:Column ColId="2" Attno="3" ColName="u_folio" TypeMdid="0.1043.1.0" ColWidth="2"/>
+                                <dxl:Column ColId="3" Attno="-1" ColName="ctid" TypeMdid="0.27.1.0"/>
+                                <dxl:Column ColId="4" Attno="-3" ColName="xmin" TypeMdid="0.28.1.0"/>
+                                <dxl:Column ColId="5" Attno="-4" ColName="cmin" TypeMdid="0.29.1.0"/>
+                                <dxl:Column ColId="6" Attno="-5" ColName="xmax" TypeMdid="0.28.1.0"/>
+                                <dxl:Column ColId="7" Attno="-6" ColName="cmax" TypeMdid="0.29.1.0"/>
+                                <dxl:Column ColId="8" Attno="-7" ColName="tableoid" TypeMdid="0.26.1.0"/>
+                                <dxl:Column ColId="9" Attno="-8" ColName="gp_segment_id" TypeMdid="0.23.1.0"/>
+                              </dxl:Columns>
+                            </dxl:TableDescriptor>
+                          </dxl:TableScan>
+                        </dxl:Result>
+                      </dxl:Sort>
+                      <dxl:Materialize Eager="false">
+                        <dxl:Properties>
+                          <dxl:Cost StartupCost="0" TotalCost="431.020443" Rows="140.000000" Width="10"/>
                         </dxl:Properties>
                         <dxl:ProjList>
                           <dxl:ProjElem ColId="22" Alias="u_vtgnr">
@@ -531,10 +1460,9 @@ AND u_folio = (SELECT max(u_folio)  FROM q68t792_temp c WHERE a.u_vtgnr <> c.u_v
                           </dxl:ProjElem>
                         </dxl:ProjList>
                         <dxl:Filter/>
-                        <dxl:SortingColumnList/>
-                        <dxl:TableScan>
+                        <dxl:BroadcastMotion InputSegments="0,1" OutputSegments="0,1">
                           <dxl:Properties>
-                            <dxl:Cost StartupCost="0" TotalCost="431.000770" Rows="70.000000" Width="10"/>
+                            <dxl:Cost StartupCost="0" TotalCost="431.019744" Rows="140.000000" Width="10"/>
                           </dxl:Properties>
                           <dxl:ProjList>
                             <dxl:ProjElem ColId="22" Alias="u_vtgnr">
@@ -548,204 +1476,46 @@ AND u_folio = (SELECT max(u_folio)  FROM q68t792_temp c WHERE a.u_vtgnr <> c.u_v
                             </dxl:ProjElem>
                           </dxl:ProjList>
                           <dxl:Filter/>
-                          <dxl:TableDescriptor Mdid="6.32935853.1.1" TableName="q68t792_temp">
-                            <dxl:Columns>
-                              <dxl:Column ColId="22" Attno="1" ColName="u_vtgnr" TypeMdid="0.1043.1.0" ColWidth="6"/>
-                              <dxl:Column ColId="23" Attno="2" ColName="u_zj" TypeMdid="0.1043.1.0" ColWidth="2"/>
-                              <dxl:Column ColId="24" Attno="3" ColName="u_folio" TypeMdid="0.1043.1.0" ColWidth="2"/>
-                              <dxl:Column ColId="25" Attno="-1" ColName="ctid" TypeMdid="0.27.1.0"/>
-                              <dxl:Column ColId="26" Attno="-3" ColName="xmin" TypeMdid="0.28.1.0"/>
-                              <dxl:Column ColId="27" Attno="-4" ColName="cmin" TypeMdid="0.29.1.0"/>
-                              <dxl:Column ColId="28" Attno="-5" ColName="xmax" TypeMdid="0.28.1.0"/>
-                              <dxl:Column ColId="29" Attno="-6" ColName="cmax" TypeMdid="0.29.1.0"/>
-                              <dxl:Column ColId="30" Attno="-7" ColName="tableoid" TypeMdid="0.26.1.0"/>
-                              <dxl:Column ColId="31" Attno="-8" ColName="gp_segment_id" TypeMdid="0.23.1.0"/>
-                            </dxl:Columns>
-                          </dxl:TableDescriptor>
-                        </dxl:TableScan>
-                      </dxl:BroadcastMotion>
-                    </dxl:Materialize>
-                  </dxl:Result>
-                </dxl:Aggregate>
-              </dxl:SubPlan>
-            </dxl:Comparison>
-          </dxl:Filter>
-          <dxl:OneTimeFilter/>
-          <dxl:TableScan>
-            <dxl:Properties>
-              <dxl:Cost StartupCost="0" TotalCost="1293.396707" Rows="1000.000000" Width="24"/>
-            </dxl:Properties>
-            <dxl:ProjList>
-              <dxl:ProjElem ColId="0" Alias="u_vtgnr">
-                <dxl:Ident ColId="0" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
-              </dxl:ProjElem>
-              <dxl:ProjElem ColId="1" Alias="u_zj">
-                <dxl:Ident ColId="1" ColName="u_zj" TypeMdid="0.1043.1.0"/>
-              </dxl:ProjElem>
-              <dxl:ProjElem ColId="2" Alias="u_folio">
-                <dxl:Ident ColId="2" ColName="u_folio" TypeMdid="0.1043.1.0"/>
-              </dxl:ProjElem>
-            </dxl:ProjList>
-            <dxl:Filter>
-              <dxl:Comparison ComparisonOperator="=" OperatorMdid="0.98.1.0">
-                <dxl:Cast TypeMdid="0.25.1.0" FuncId="0.0.0.0">
-                  <dxl:Ident ColId="1" ColName="u_zj" TypeMdid="0.1043.1.0"/>
-                </dxl:Cast>
-                <dxl:SubPlan TypeMdid="0.25.1.0" SubPlanType="ScalarSubPlan">
-                  <dxl:TestExpr/>
-                  <dxl:ParamList>
-                    <dxl:Param ColId="0" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
-                  </dxl:ParamList>
-                  <dxl:Result>
-                    <dxl:Properties>
-                      <dxl:Cost StartupCost="0" TotalCost="431.337093" Rows="2.000000" Width="8"/>
-                    </dxl:Properties>
-                    <dxl:ProjList>
-                      <dxl:ProjElem ColId="21" Alias="substr">
-                        <dxl:FuncExpr FuncId="0.877.1.0" FuncRetSet="false" TypeMdid="0.25.1.0">
-                          <dxl:Ident ColId="20" ColName="max" TypeMdid="0.25.1.0"/>
-                          <dxl:ConstValue TypeMdid="0.23.1.0" Value="3"/>
-                          <dxl:ConstValue TypeMdid="0.23.1.0" Value="2"/>
-                        </dxl:FuncExpr>
-                      </dxl:ProjElem>
-                    </dxl:ProjList>
-                    <dxl:Filter/>
-                    <dxl:OneTimeFilter/>
-                    <dxl:Aggregate AggregationStrategy="Plain" StreamSafe="false">
-                      <dxl:Properties>
-                        <dxl:Cost StartupCost="0" TotalCost="431.336985" Rows="2.000000" Width="8"/>
-                      </dxl:Properties>
-                      <dxl:GroupingColumns/>
-                      <dxl:ProjList>
-                        <dxl:ProjElem ColId="20" Alias="max">
-                          <dxl:AggFunc AggMdid="0.2129.1.0" AggDistinct="false" AggStage="Normal" AggKind="n" AggArgTypes="">
-                            <dxl:ValuesList ParamType="aggargs">
-                              <dxl:If TypeMdid="0.25.1.0">
-                                <dxl:Comparison ComparisonOperator="&lt;" OperatorMdid="0.97.1.0">
-                                  <dxl:FuncExpr FuncId="0.819.1.0" FuncRetSet="false" TypeMdid="0.23.1.0">
-                                    <dxl:Ident ColId="11" ColName="u_zj" TypeMdid="0.1043.1.0"/>
-                                  </dxl:FuncExpr>
-                                  <dxl:ConstValue TypeMdid="0.23.1.0" Value="50"/>
-                                </dxl:Comparison>
-                                <dxl:OpExpr OperatorName="||" OperatorMdid="0.654.1.0" OperatorType="0.25.1.0">
-                                  <dxl:ConstValue TypeMdid="0.25.1.0" Value="AAAABjIw" LintValue="873595684"/>
-                                  <dxl:Cast TypeMdid="0.25.1.0" FuncId="0.0.0.0">
-                                    <dxl:Ident ColId="11" ColName="u_zj" TypeMdid="0.1043.1.0"/>
-                                  </dxl:Cast>
-                                </dxl:OpExpr>
-                                <dxl:OpExpr OperatorName="||" OperatorMdid="0.654.1.0" OperatorType="0.25.1.0">
-                                  <dxl:ConstValue TypeMdid="0.25.1.0" Value="AAAABjE5" LintValue="882058028"/>
-                                  <dxl:Cast TypeMdid="0.25.1.0" FuncId="0.0.0.0">
-                                    <dxl:Ident ColId="11" ColName="u_zj" TypeMdid="0.1043.1.0"/>
-                                  </dxl:Cast>
-                                </dxl:OpExpr>
-                              </dxl:If>
-                            </dxl:ValuesList>
-                            <dxl:ValuesList ParamType="aggdirectargs"/>
-                            <dxl:ValuesList ParamType="aggorder"/>
-                            <dxl:ValuesList ParamType="aggdistinct"/>
-                          </dxl:AggFunc>
-                        </dxl:ProjElem>
-                      </dxl:ProjList>
-                      <dxl:Filter/>
-                      <dxl:Result>
-                        <dxl:Properties>
-                          <dxl:Cost StartupCost="0" TotalCost="431.336961" Rows="138.000000" Width="3"/>
-                        </dxl:Properties>
-                        <dxl:ProjList>
-                          <dxl:ProjElem ColId="11" Alias="u_zj">
-                            <dxl:Ident ColId="11" ColName="u_zj" TypeMdid="0.1043.1.0"/>
-                          </dxl:ProjElem>
-                        </dxl:ProjList>
-                        <dxl:Filter>
-                          <dxl:Comparison ComparisonOperator="&lt;&gt;" OperatorMdid="0.531.1.0">
-                            <dxl:Cast TypeMdid="0.25.1.0" FuncId="0.0.0.0">
-                              <dxl:Ident ColId="0" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
-                            </dxl:Cast>
-                            <dxl:Cast TypeMdid="0.25.1.0" FuncId="0.0.0.0">
-                              <dxl:Ident ColId="10" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
-                            </dxl:Cast>
-                          </dxl:Comparison>
-                        </dxl:Filter>
-                        <dxl:OneTimeFilter/>
-                        <dxl:Materialize Eager="false">
-                          <dxl:Properties>
-                            <dxl:Cost StartupCost="0" TotalCost="431.014541" Rows="140.000000" Width="7"/>
-                          </dxl:Properties>
-                          <dxl:ProjList>
-                            <dxl:ProjElem ColId="10" Alias="u_vtgnr">
-                              <dxl:Ident ColId="10" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
-                            </dxl:ProjElem>
-                            <dxl:ProjElem ColId="11" Alias="u_zj">
-                              <dxl:Ident ColId="11" ColName="u_zj" TypeMdid="0.1043.1.0"/>
-                            </dxl:ProjElem>
-                          </dxl:ProjList>
-                          <dxl:Filter/>
-                          <dxl:BroadcastMotion InputSegments="0,1" OutputSegments="0,1">
+                          <dxl:SortingColumnList/>
+                          <dxl:TableScan>
                             <dxl:Properties>
-                              <dxl:Cost StartupCost="0" TotalCost="431.014051" Rows="140.000000" Width="7"/>
+                              <dxl:Cost StartupCost="0" TotalCost="431.000770" Rows="70.000000" Width="10"/>
                             </dxl:Properties>
                             <dxl:ProjList>
-                              <dxl:ProjElem ColId="10" Alias="u_vtgnr">
-                                <dxl:Ident ColId="10" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
+                              <dxl:ProjElem ColId="22" Alias="u_vtgnr">
+                                <dxl:Ident ColId="22" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
                               </dxl:ProjElem>
-                              <dxl:ProjElem ColId="11" Alias="u_zj">
-                                <dxl:Ident ColId="11" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                              <dxl:ProjElem ColId="23" Alias="u_zj">
+                                <dxl:Ident ColId="23" ColName="u_zj" TypeMdid="0.1043.1.0"/>
+                              </dxl:ProjElem>
+                              <dxl:ProjElem ColId="24" Alias="u_folio">
+                                <dxl:Ident ColId="24" ColName="u_folio" TypeMdid="0.1043.1.0"/>
                               </dxl:ProjElem>
                             </dxl:ProjList>
                             <dxl:Filter/>
-                            <dxl:SortingColumnList/>
-                            <dxl:TableScan>
-                              <dxl:Properties>
-                                <dxl:Cost StartupCost="0" TotalCost="431.000770" Rows="70.000000" Width="7"/>
-                              </dxl:Properties>
-                              <dxl:ProjList>
-                                <dxl:ProjElem ColId="10" Alias="u_vtgnr">
-                                  <dxl:Ident ColId="10" ColName="u_vtgnr" TypeMdid="0.1043.1.0"/>
-                                </dxl:ProjElem>
-                                <dxl:ProjElem ColId="11" Alias="u_zj">
-                                  <dxl:Ident ColId="11" ColName="u_zj" TypeMdid="0.1043.1.0"/>
-                                </dxl:ProjElem>
-                              </dxl:ProjList>
-                              <dxl:Filter/>
-                              <dxl:TableDescriptor Mdid="6.32935853.1.1" TableName="q68t792_temp">
-                                <dxl:Columns>
-                                  <dxl:Column ColId="10" Attno="1" ColName="u_vtgnr" TypeMdid="0.1043.1.0" ColWidth="6"/>
-                                  <dxl:Column ColId="11" Attno="2" ColName="u_zj" TypeMdid="0.1043.1.0" ColWidth="2"/>
-                                  <dxl:Column ColId="12" Attno="3" ColName="u_folio" TypeMdid="0.1043.1.0" ColWidth="2"/>
-                                  <dxl:Column ColId="13" Attno="-1" ColName="ctid" TypeMdid="0.27.1.0"/>
-                                  <dxl:Column ColId="14" Attno="-3" ColName="xmin" TypeMdid="0.28.1.0"/>
-                                  <dxl:Column ColId="15" Attno="-4" ColName="cmin" TypeMdid="0.29.1.0"/>
-                                  <dxl:Column ColId="16" Attno="-5" ColName="xmax" TypeMdid="0.28.1.0"/>
-                                  <dxl:Column ColId="17" Attno="-6" ColName="cmax" TypeMdid="0.29.1.0"/>
-                                  <dxl:Column ColId="18" Attno="-7" ColName="tableoid" TypeMdid="0.26.1.0"/>
-                                  <dxl:Column ColId="19" Attno="-8" ColName="gp_segment_id" TypeMdid="0.23.1.0"/>
-                                </dxl:Columns>
-                              </dxl:TableDescriptor>
-                            </dxl:TableScan>
-                          </dxl:BroadcastMotion>
-                        </dxl:Materialize>
-                      </dxl:Result>
-                    </dxl:Aggregate>
-                  </dxl:Result>
-                </dxl:SubPlan>
-              </dxl:Comparison>
-            </dxl:Filter>
-            <dxl:TableDescriptor Mdid="6.32935853.1.1" TableName="q68t792_temp">
-              <dxl:Columns>
-                <dxl:Column ColId="0" Attno="1" ColName="u_vtgnr" TypeMdid="0.1043.1.0" ColWidth="6"/>
-                <dxl:Column ColId="1" Attno="2" ColName="u_zj" TypeMdid="0.1043.1.0" ColWidth="2"/>
-                <dxl:Column ColId="2" Attno="3" ColName="u_folio" TypeMdid="0.1043.1.0" ColWidth="2"/>
-                <dxl:Column ColId="3" Attno="-1" ColName="ctid" TypeMdid="0.27.1.0"/>
-                <dxl:Column ColId="4" Attno="-3" ColName="xmin" TypeMdid="0.28.1.0"/>
-                <dxl:Column ColId="5" Attno="-4" ColName="cmin" TypeMdid="0.29.1.0"/>
-                <dxl:Column ColId="6" Attno="-5" ColName="xmax" TypeMdid="0.28.1.0"/>
-                <dxl:Column ColId="7" Attno="-6" ColName="cmax" TypeMdid="0.29.1.0"/>
-                <dxl:Column ColId="8" Attno="-7" ColName="tableoid" TypeMdid="0.26.1.0"/>
-                <dxl:Column ColId="9" Attno="-8" ColName="gp_segment_id" TypeMdid="0.23.1.0"/>
-              </dxl:Columns>
-            </dxl:TableDescriptor>
-          </dxl:TableScan>
+                            <dxl:TableDescriptor Mdid="6.32935853.1.1" TableName="q68t792_temp">
+                              <dxl:Columns>
+                                <dxl:Column ColId="22" Attno="1" ColName="u_vtgnr" TypeMdid="0.1043.1.0" ColWidth="6"/>
+                                <dxl:Column ColId="23" Attno="2" ColName="u_zj" TypeMdid="0.1043.1.0" ColWidth="2"/>
+                                <dxl:Column ColId="24" Attno="3" ColName="u_folio" TypeMdid="0.1043.1.0" ColWidth="2"/>
+                                <dxl:Column ColId="25" Attno="-1" ColName="ctid" TypeMdid="0.27.1.0"/>
+                                <dxl:Column ColId="26" Attno="-3" ColName="xmin" TypeMdid="0.28.1.0"/>
+                                <dxl:Column ColId="27" Attno="-4" ColName="cmin" TypeMdid="0.29.1.0"/>
+                                <dxl:Column ColId="28" Attno="-5" ColName="xmax" TypeMdid="0.28.1.0"/>
+                                <dxl:Column ColId="29" Attno="-6" ColName="cmax" TypeMdid="0.29.1.0"/>
+                                <dxl:Column ColId="30" Attno="-7" ColName="tableoid" TypeMdid="0.26.1.0"/>
+                                <dxl:Column ColId="31" Attno="-8" ColName="gp_segment_id" TypeMdid="0.23.1.0"/>
+                              </dxl:Columns>
+                            </dxl:TableDescriptor>
+                          </dxl:TableScan>
+                        </dxl:BroadcastMotion>
+                      </dxl:Materialize>
+                    </dxl:NestedLoopJoin>
+                  </dxl:Aggregate>
+                </dxl:Result>
+              </dxl:RedistributeMotion>
+            </dxl:Sort>
+          </dxl:Aggregate>
         </dxl:Result>
       </dxl:GatherMotion>
     </dxl:Plan>

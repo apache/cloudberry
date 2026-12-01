@@ -261,7 +261,7 @@ where x1.b = x2.b;
             <dxl:Ident ColId="22" ColName="b" TypeMdid="0.23.1.0"/>
           </dxl:ProjElem>
         </dxl:ProjList>
-        <dxl:CTEProducer CTEId="0" Columns="0,9,1">
+        <dxl:CTEProducer CTEId="0" Columns="0,9,1" ColIdxMap="0,1,2">
           <dxl:Properties>
             <dxl:Cost StartupCost="0" TotalCost="431.000192" Rows="1.000000" Width="1"/>
           </dxl:Properties>
