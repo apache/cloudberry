@@ -95,3 +95,31 @@ SELECT gp_inject_fault('opt_clone_error_msg', 'reset', 1);
 -- start_ignore
 DROP TABLE test_orca_uncaught_exc;
 -- end_ignore
+-- An optimization interrupted inside a subtransaction must not leave
+-- GPORCA's 10 MB log buffer behind until the end of the transaction.
+CREATE FUNCTION orca_interrupt_mem_growth(OUT cancels int, OUT growth_kb bigint)
+LANGUAGE plpgsql AS $$
+DECLARE
+  before_kb bigint;
+BEGIN
+  cancels := 0;
+  SELECT sum(total_bytes) / 1024 INTO before_kb FROM pg_backend_memory_contexts;
+  FOR i IN 1..5 LOOP
+    PERFORM gp_inject_fault('opt_relcache_translator_catalog_access', 'reset', 1);
+    PERFORM gp_inject_fault('opt_relcache_translator_catalog_access', 'interrupt', 1);
+    BEGIN
+      EXECUTE 'SELECT count(*) FROM foo WHERE a > ' || i;
+    EXCEPTION WHEN query_canceled THEN
+      cancels := cancels + 1;
+    END;
+  END LOOP;
+  PERFORM gp_inject_fault('opt_relcache_translator_catalog_access', 'reset', 1);
+  SELECT sum(total_bytes) / 1024 - before_kb INTO growth_kb FROM pg_backend_memory_contexts;
+END
+$$;
+SELECT cancels, growth_kb < 10240 AS no_buffer_left FROM orca_interrupt_mem_growth();
+ cancels | no_buffer_left 
+---------+----------------
+       0 | t
+(1 row)
+
