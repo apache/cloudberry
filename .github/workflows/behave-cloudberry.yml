@@ -49,7 +49,8 @@
 # - **Primary Test Scope**: `gpMgmt/test/behave/mgmt_utils`
 #
 # Notes:
-# - Trigger mode: push, pull_request, and manual `workflow_dispatch`.
+# - Trigger mode: pull_request and manual `workflow_dispatch`. It does not
+#   run on push: a PR runs the same suites before it merges.
 # - Behave tests are split by command to reduce cross-feature environment
 #   pollution.
 # - This workflow currently focuses on single-host CI-compatible Behave tests.
@@ -59,8 +60,6 @@
 name: Apache Cloudberry Behave
 
 on:
-  push:
-    branches: [main, REL_2_STABLE]
   pull_request:
     branches: [main, REL_2_STABLE]
     types: [opened, synchronize, reopened]
