@@ -44,7 +44,7 @@ fi
 export -f USAGE
 
 export enable_gpfdist
-export with_openssl
+export with_ssl
 
 export DEMO_PORT_BASE="$PORT_BASE"
 export NUM_PRIMARY_MIRROR_PAIRS
