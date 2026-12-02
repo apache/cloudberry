@@ -44,6 +44,8 @@
 #   files, as behave-cloudberry.yml, and manual `workflow_dispatch`.  It
 #   does not run on push: a pull request runs it before it merges.
 # - Not a required check.
+# - The @extended scenarios need only one host; behave-cloudberry.yml
+#   runs them.
 # --------------------------------------------------------------------
 
 name: Apache Cloudberry Multi-host Behave

@@ -127,6 +127,9 @@ jobs:
           #       @concourse_cluster and could be added once they have been
           #       run against a demo cluster.
           #
+          # The @extended scenarios run here too.  They are slow, but they
+          # need only one host, and no other workflow runs them.
+          #
           # An entry with unittest_modules instead of behave_features runs
           # those gpMgmt Python unit test modules.  They need the same Python
           # packages as Behave, so they run here.
@@ -141,24 +144,21 @@ jobs:
               },
               {"test":"ic-behave-gpcheckcat",
                "behave_features":["test/behave/mgmt_utils/gpcheckcat.feature"],
-               "behave_args":"--tags ~@extended --tags ~@not_implemented"
+               "behave_args":"--tags ~@not_implemented"
               },
               {"test":"ic-behave-gpconfig","behave_features":["test/behave/mgmt_utils/gpconfig.feature"]},
               {"test":"ic-behave-gpinitstandby",
                "behave_features":["test/behave/mgmt_utils/gpinitstandby.feature"],
                "behave_args":"--tags ~@concourse_cluster"
               },
-              {"test":"ic-behave-gpinitsystem",
-               "behave_features":["test/behave/mgmt_utils/gpinitsystem.feature"],
-               "behave_args":"--tags ~@extended"
-              },
+              {"test":"ic-behave-gpinitsystem","behave_features":["test/behave/mgmt_utils/gpinitsystem.feature"]},
               {"test":"ic-behave-gpmovemirrors",
                "behave_features":["test/behave/mgmt_utils/gpmovemirrors.feature"],
-               "behave_args":"--tags ~@concourse_cluster --tags ~@extended"
+               "behave_args":"--tags ~@concourse_cluster"
               },
               {"test":"ic-behave-gprecoverseg",
                "behave_features":["test/behave/mgmt_utils/gprecoverseg.feature"],
-               "behave_args":"--tags ~@concourse_cluster --tags ~@extended --tags ~@differential --tags ~@not_implemented"
+               "behave_args":"--tags ~@concourse_cluster --tags ~@differential --tags ~@not_implemented"
               },
               {"test":"ic-behave-gpreload","behave_features":["test/behave/mgmt_utils/gpreload.feature"]},
               {"test":"ic-behave-gpstart",
@@ -176,14 +176,8 @@ jobs:
                "behave_features":["test/behave/mgmt_utils/gpssh.feature"],
                "behave_args":"--tags ~@requires_netem"
               },
-              {"test":"ic-behave-minirepro",
-               "behave_features":["test/behave/mgmt_utils/minirepro.feature"],
-               "behave_args":"--tags ~@extended"
-              },
-              {"test":"ic-behave-replication-slots",
-               "behave_features":["test/behave/mgmt_utils/replication_slots.feature"],
-               "behave_args":"--tags ~@extended"
-              },
+              {"test":"ic-behave-minirepro","behave_features":["test/behave/mgmt_utils/minirepro.feature"]},
+              {"test":"ic-behave-replication-slots","behave_features":["test/behave/mgmt_utils/replication_slots.feature"]},
               {"test":"ic-unit-gpmgmt",
                "unittest_modules":[
                 "gppylib.commands.test.unit.test_unit_base",
