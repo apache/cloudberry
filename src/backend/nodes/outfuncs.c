@@ -1271,6 +1271,7 @@ _outMotion(StringInfo str, const Motion *node)
 {
 	WRITE_NODE_TYPE("MOTION");
 
+	WRITE_INT_FIELD(plan.disabled_nodes);
 	WRITE_FLOAT_FIELD(plan.startup_cost);
 	WRITE_FLOAT_FIELD(plan.total_cost);
 	WRITE_FLOAT_FIELD(plan.plan_rows);
