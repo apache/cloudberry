@@ -1,10 +1,12 @@
 @gpcheckperf
 Feature: Tests for gpcheckperf
 
+  # Cloudberry: without -S the disk test writes twice the memory size on
+  # each host; 1GB is enough to check that the test runs.
   @concourse_cluster
   Scenario: gpcheckperf runs disk and memory tests
     Given the database is running
-    When  the user runs "gpcheckperf -h mdw -h sdw1 -d /data/gpdata/ -r ds"
+    When  the user runs "gpcheckperf -h mdw -h sdw1 -d /data/gpdata/ -r ds -S 1GB"
     Then  gpcheckperf should return a return code of 0
     And   gpcheckperf should print "disk write tot bytes" to stdout
 
