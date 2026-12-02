@@ -1,4 +1,5 @@
 from os import path
+import shlex
 import subprocess
 from gppylib.db import dbconn
 from gppylib.gparray import GpArray
@@ -15,6 +16,7 @@ class GpConfigContext:
     def __init__(self):
         self.coordinator_postgres_file = ''
         self.standby_postgres_file = ''
+        self.standby_hostname = ''
 
 @given('the gpconfig context is setup')
 def impl(context):
@@ -40,6 +42,7 @@ def impl(context):
                 context.gpconfig_context.coordinator_postgres_file = original_path
             else:
                 context.gpconfig_context.standby_postgres_file = original_path
+                context.gpconfig_context.standby_hostname = segment.hostname
 
     def delete_temp_directory():
         if 'temp_base_dir' in context:
@@ -61,15 +64,16 @@ def impl(context, guc, value):
         Then gpconfig should return a return code of 0
     ''' % cmd)
 
-# FIXME: this assumes the standby host is the same as the coordinator host
-#  This is currently true for our demo_cluster and concourse_cluster
+# The coordinator file is on this host.  Cloudberry: the standby may be on
+# another host, so append to its file over ssh.
 @when('the user writes "{guc}" as "{value}" to the coordinator config file')
 def impl(context, guc, value):
+    line = "%s=%s\n" % (guc, value)
     if context.gpconfig_context.coordinator_postgres_file:
         with open(context.gpconfig_context.coordinator_postgres_file, 'a') as fd:
-            fd.write("%s=%s\n" % (guc, value))
+            fd.write(line)
             fd.flush()
     if context.gpconfig_context.standby_postgres_file:
-        with open(context.gpconfig_context.standby_postgres_file, 'a') as fd:
-            fd.write("%s=%s\n" % (guc, value))
-            fd.flush()
+        subprocess.run(['ssh', context.gpconfig_context.standby_hostname,
+                        'cat >> %s' % shlex.quote(context.gpconfig_context.standby_postgres_file)],
+                       input=line, text=True, check=True)
