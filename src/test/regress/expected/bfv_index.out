@@ -1503,3 +1503,50 @@ reset enable_nestloop;
 reset enable_seqscan;
 drop table index_only_join_test;
 drop table index_only_join_test_aocs;
+-- Dynamic Bitmap Heap Scan must remap the recheck qual to the attribute
+-- numbers of each partition. A BRIN bitmap is always lossy, so every
+-- tuple is rechecked. Here the root has a dropped column and the leaves
+-- have different physical layouts.
+create table dbhs_brin (junk int, id int, ts int, pad text)
+  distributed by (id) partition by range (ts);
+alter table dbhs_brin drop column junk;
+create table dbhs_brin_1 partition of dbhs_brin for values from (1) to (10001);
+NOTICE:  table has parent, setting distribution columns to match parent table
+create table dbhs_brin_2 (pad text, ts int, id int) distributed by (id);
+alter table dbhs_brin attach partition dbhs_brin_2 for values from (10001) to (20001);
+create table dbhs_brin_3 (a int, b int, ts int, pad text, id int) distributed by (id);
+alter table dbhs_brin_3 drop column a, drop column b;
+alter table dbhs_brin attach partition dbhs_brin_3 for values from (20001) to (30001);
+insert into dbhs_brin select g, g, repeat('x', 20) from generate_series(1, 30000) g;
+create index dbhs_brin_ts_idx on dbhs_brin using brin (ts) with (pages_per_range = 1);
+analyze dbhs_brin;
+set optimizer_enable_dynamictablescan = off;
+explain (costs off)
+select count(pad), sum(id), min(ts), max(ts) from dbhs_brin where ts >= 5000 and ts < 25000;
+                                 QUERY PLAN                                  
+-----------------------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Partial Aggregate
+               ->  Append
+                     ->  Bitmap Heap Scan on dbhs_brin_1
+                           Recheck Cond: ((ts >= 5000) AND (ts < 25000))
+                           ->  Bitmap Index Scan on dbhs_brin_1_ts_idx
+                                 Index Cond: ((ts >= 5000) AND (ts < 25000))
+                     ->  Seq Scan on dbhs_brin_2
+                           Filter: ((ts >= 5000) AND (ts < 25000))
+                     ->  Bitmap Heap Scan on dbhs_brin_3
+                           Recheck Cond: ((ts >= 5000) AND (ts < 25000))
+                           ->  Bitmap Index Scan on dbhs_brin_3_ts_idx
+                                 Index Cond: ((ts >= 5000) AND (ts < 25000))
+ Optimizer: Postgres query optimizer
+(15 rows)
+
+select count(pad), sum(id), min(ts), max(ts) from dbhs_brin where ts >= 5000 and ts < 25000;
+ count |    sum    | min  |  max  
+-------+-----------+------+-------
+ 20000 | 299990000 | 5000 | 24999
+(1 row)
+
+reset optimizer_enable_dynamictablescan;
+drop table dbhs_brin;
