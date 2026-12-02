@@ -362,6 +362,7 @@ _copyMotion(const Motion *from)
 {
 	Motion *newnode = makeNode(Motion);
 
+	COPY_SCALAR_FIELD(plan.disabled_nodes);
 	COPY_SCALAR_FIELD(plan.startup_cost);
 	COPY_SCALAR_FIELD(plan.total_cost);
 	COPY_SCALAR_FIELD(plan.plan_rows);
