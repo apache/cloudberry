@@ -114,6 +114,7 @@ RUN dnf makecache && \
         openldap-devel \
         openssh-clients \
         openssh-server \
+        openssl \
         openssl-devel \
         pam-devel \
         passwd \
