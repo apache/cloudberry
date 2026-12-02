@@ -2899,6 +2899,7 @@ create_minmaxagg_plan(PlannerInfo *root, MinMaxAggPath *best_path)
 		plan->flow = plan->lefttree->flow;
 
 		/* Must apply correct cost/width data to Limit node */
+		plan->disabled_nodes = mminfo->path->disabled_nodes;
 		plan->startup_cost = mminfo->path->startup_cost;
 		plan->total_cost = mminfo->pathcost;
 		plan->plan_rows = 1;
@@ -5542,7 +5543,7 @@ create_nestloop_plan(PlannerInfo *root,
 
 			/* Set cost data */
 			cost_material(&matpath,
-						  0,
+						  inner_plan->disabled_nodes,
 						  inner_plan->startup_cost,
 						  inner_plan->total_cost,
 						  inner_plan->plan_rows,
@@ -5550,6 +5551,7 @@ create_nestloop_plan(PlannerInfo *root,
 
 			mat = make_material(inner_plan);
 
+			mat->plan.disabled_nodes = matpath.disabled_nodes;
 			mat->plan.startup_cost = matpath.startup_cost;
 			mat->plan.total_cost = matpath.total_cost;
 			mat->plan.plan_rows = inner_plan->plan_rows;
@@ -6843,6 +6845,7 @@ order_qual_clauses(PlannerInfo *root, List *clauses)
 static void
 copy_generic_path_info(Plan *dest, Path *src)
 {
+	dest->disabled_nodes = src->disabled_nodes;
 	dest->startup_cost = src->startup_cost;
 	dest->total_cost = src->total_cost;
 	dest->plan_rows = src->rows;
@@ -6858,6 +6861,7 @@ copy_generic_path_info(Plan *dest, Path *src)
 static void
 copy_plan_costsize(Plan *dest, Plan *src)
 {
+	dest->disabled_nodes = src->disabled_nodes;
 	dest->startup_cost = src->startup_cost;
 	dest->total_cost = src->total_cost;
 	dest->plan_rows = src->plan_rows;
@@ -6890,7 +6894,7 @@ label_sort_with_costsize(PlannerInfo *root, Sort *plan, double limit_tuples)
 	Assert(IsA(plan, Sort));
 
 	cost_sort(&sort_path, root, NIL,
-			  0,				/* a Plan contains no count of disabled nodes */
+			  plan->plan.disabled_nodes,
 			  lefttree->total_cost,
 			  lefttree->plan_rows,
 			  lefttree->plan_width,
@@ -7586,7 +7590,7 @@ add_sort_cost(PlannerInfo *root, Plan *input, double limit_tuples)
 	Path		sort_path;		/* dummy for result of cost_sort */
 
 	cost_sort(&sort_path, root, NIL,
-			  0,
+			  input->disabled_nodes,
 			  input->total_cost,
 			  input->plan_rows,
 			  input->plan_width,
@@ -8133,11 +8137,12 @@ materialize_finished_plan(PlannerInfo *root, Plan *subplan)
 
 	/* Set cost data */
 	cost_material(&matpath,
-				  0,			/* a Plan contains no count of disabled nodes */
+				  subplan->disabled_nodes,
 				  subplan->startup_cost,
 				  subplan->total_cost,
 				  subplan->plan_rows,
 				  subplan->plan_width);
+	matplan->disabled_nodes = subplan->disabled_nodes;
 	matplan->startup_cost = matpath.startup_cost;
 	matplan->total_cost = matpath.total_cost;
 	matplan->plan_rows = subplan->plan_rows;

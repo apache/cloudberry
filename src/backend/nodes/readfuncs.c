@@ -961,6 +961,7 @@ _readMotion(void)
 {
 	READ_LOCALS(Motion);
 
+	READ_INT_FIELD(plan.disabled_nodes);
 	READ_FLOAT_FIELD(plan.startup_cost);
 	READ_FLOAT_FIELD(plan.total_cost);
 	READ_FLOAT_FIELD(plan.plan_rows);
