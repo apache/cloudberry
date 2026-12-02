@@ -284,7 +284,17 @@ jobs:
                                "contrib/unaccent:installcheck",
                                "contrib/passwordcheck:installcheck",
                                "contrib/pg_buffercache:installcheck",
-                               "contrib/sslinfo:installcheck"]
+                               "contrib/sslinfo:installcheck",
+                               "contrib/bool_plperl:installcheck",
+                               "contrib/hstore_plperl:installcheck",
+                               "contrib/jsonb_plperl:installcheck",
+                               "contrib/hstore_plpython:installcheck",
+                               "contrib/jsonb_plpython:installcheck",
+                               "contrib/ltree_plpython:installcheck",
+                               "contrib/uuid-ossp:installcheck",
+                               "contrib/oid2name:installcheck",
+                               "contrib/pg_prewarm:installcheck",
+                               "contrib/vacuumlo:installcheck"]
               },
               {"test":"ic-datalake-fdw",
                "make_configs":["contrib/datalake_fdw:installcheck"],
