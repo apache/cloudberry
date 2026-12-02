@@ -372,3 +372,8 @@ DROP EXTERNAL TABLE ext_test;
 CREATE EXTERNAL TABLE ext_crlf_with_lf_column(c1 int, c2 text) LOCATION ('gpfdist://@hostname@:7070/gpfdist2/crlf_with_lf_column.csv') FORMAT 'csv' (NEWLINE 'CRLF');
 SELECT count(*) FROM ext_crlf_with_lf_column;
 DROP EXTERNAL TABLE ext_crlf_with_lf_column;
+
+-- Stop the gpfdist this test started, so that it does not keep port 7070.
+-- start_ignore
+select * from gpfdist2_stop;
+-- end_ignore
