@@ -1,0 +1,113 @@
+--
+-- Test ORCA's semi join to inner join under GbAgg transform when the
+-- outer key contains columns that the query does not reference.
+--
+-- The transform groups on a key of the outer side to remove duplicates.
+-- Key columns not referenced by the query are pruned when the scan's
+-- table descriptor is built, so a key that is required by the plan but
+-- pruned from the scan made the DXL translation fail.
+--
+-- Force ORCA and make fallback visible
+SET optimizer TO on;
+SET optimizer_trace_fallback TO on;
+CREATE SCHEMA orca_semijoin_gb_key;
+SET search_path = orca_semijoin_gb_key;
+-- key2 and key3 are only part of the primary key, never referenced below
+CREATE TABLE outer_part (key1 int, key2 int, key3 int, col2 text, val int)
+  DISTRIBUTED BY (key1)
+  PARTITION BY RANGE (key1) (START (1) END (2001) EVERY (500));
+ALTER TABLE outer_part ADD CONSTRAINT outer_part_pkey PRIMARY KEY (key1, key2, key3);
+CREATE TABLE inner_range (col1 text, start_key int, end_key int) DISTRIBUTED BY (col1);
+CREATE INDEX inner_range_idx ON inner_range (col1);
+INSERT INTO outer_part SELECT i, i, i, 'val1', i FROM generate_series(1, 2000) i;
+-- overlapping ranges: one outer row can match several inner rows
+INSERT INTO inner_range VALUES ('003', 1, 500), ('003', 100, 800), ('003', 1, 1500), ('004', 1, 2000);
+ANALYZE outer_part;
+ANALYZE inner_range;
+-- Make sure the transform is chosen, not a native semi join or a subplan
+SELECT disable_xform('CXformLeftSemiJoin2NLJoin');
+             disable_xform             
+---------------------------------------
+ CXformLeftSemiJoin2NLJoin is disabled
+(1 row)
+
+SELECT disable_xform('CXformLeftSemiJoin2HashJoin');
+              disable_xform              
+-----------------------------------------
+ CXformLeftSemiJoin2HashJoin is disabled
+(1 row)
+
+SELECT disable_xform('CXformImplementLeftSemiCorrelatedApply');
+                   disable_xform                    
+----------------------------------------------------
+ CXformImplementLeftSemiCorrelatedApply is disabled
+(1 row)
+
+EXPLAIN (COSTS OFF)
+SELECT count(a.val), sum(a.val) FROM outer_part a
+WHERE a.col2 = 'val1'
+  AND EXISTS (SELECT 1 FROM inner_range b
+              WHERE b.col1 = '003' AND a.key1 >= b.start_key AND a.key1 < b.end_key);
+                                                    QUERY PLAN                                                    
+------------------------------------------------------------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Partial Aggregate
+               ->  HashAggregate
+                     Group Key: a.key1, a.key2, a.key3, a.val
+                     ->  Nested Loop
+                           Join Filter: true
+                           ->  Broadcast Motion 3:3  (slice2; segments: 3)
+                                 ->  Index Scan using inner_range_idx on inner_range b
+                                       Index Cond: (col1 = '003'::text)
+                           ->  Dynamic Index Scan on outer_part_pkey on outer_part a
+                                 Index Cond: ((key1 >= b.start_key) AND (key1 < b.end_key))
+                                 Filter: ((key1 >= b.start_key) AND (key1 < b.end_key) AND (col2 = 'val1'::text))
+                                 Number of partitions to scan: 4 (out of 4)
+ Optimizer: GPORCA
+(15 rows)
+
+SELECT count(a.val), sum(a.val) FROM outer_part a
+WHERE a.col2 = 'val1'
+  AND EXISTS (SELECT 1 FROM inner_range b
+              WHERE b.col1 = '003' AND a.key1 >= b.start_key AND a.key1 < b.end_key);
+ count |   sum   
+-------+---------
+  1499 | 1124250
+(1 row)
+
+SELECT enable_xform('CXformLeftSemiJoin2NLJoin');
+             enable_xform             
+--------------------------------------
+ CXformLeftSemiJoin2NLJoin is enabled
+(1 row)
+
+SELECT enable_xform('CXformLeftSemiJoin2HashJoin');
+              enable_xform              
+----------------------------------------
+ CXformLeftSemiJoin2HashJoin is enabled
+(1 row)
+
+SELECT enable_xform('CXformImplementLeftSemiCorrelatedApply');
+                   enable_xform                    
+---------------------------------------------------
+ CXformImplementLeftSemiCorrelatedApply is enabled
+(1 row)
+
+-- Compare with the Postgres planner
+SET optimizer TO off;
+SELECT count(a.val), sum(a.val) FROM outer_part a
+WHERE a.col2 = 'val1'
+  AND EXISTS (SELECT 1 FROM inner_range b
+              WHERE b.col1 = '003' AND a.key1 >= b.start_key AND a.key1 < b.end_key);
+ count |   sum   
+-------+---------
+  1499 | 1124250
+(1 row)
+
+RESET optimizer;
+RESET optimizer_trace_fallback;
+DROP SCHEMA orca_semijoin_gb_key CASCADE;
+NOTICE:  drop cascades to 2 other objects
+DETAIL:  drop cascades to table outer_part
+drop cascades to table inner_range
