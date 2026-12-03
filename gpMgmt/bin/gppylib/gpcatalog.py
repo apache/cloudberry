@@ -27,8 +27,6 @@ class GPCatalogException(Exception):
 # See RelationIsMapped().
 
 COORDINATOR_ONLY_TABLES_MAPPED = [
-    'pg_auth_time_constraint',
-    'pg_shdescription',
     'gp_configuration_history',
     'gp_segment_configuration',
     'pg_stat_last_shoperation',
@@ -37,7 +35,6 @@ COORDINATOR_ONLY_TABLES_MAPPED = [
 ]
 
 COORDINATOR_ONLY_TABLES_NON_MAPPED = [
-    'pg_description',
     'pg_stat_last_operation',
     'pg_statistic',
     'pg_statistic_ext',
