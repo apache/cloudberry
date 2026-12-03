@@ -18,10 +18,14 @@
  * This file is compiled with both frontend and backend codes, symlinked by
  * src/backend/Makefile, and use macro FRONTEND to switch.
  *
- * Include "c.h" to adopt Cloudberry C types. Don't include "postgres_fe.h",
- * which only defines FRONTEND besides including "c.h"
+ * The backend build needs postgres.h for the memory context declarations
+ * used by metadata message handling.
  */
+#ifdef FRONTEND
 #include "c.h"
+#else
+#include "postgres.h"
+#endif
 
 #include <ctype.h>
 #include <fcntl.h>
