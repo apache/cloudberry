@@ -171,7 +171,7 @@ static void ao_accum_resources(PgStat_CommonCounts *dst,
 static void ao_measure_index_resources(Relation indrel,
 									 LVExtStatCounters *counters,
 									 AOVacuumRelStats *vacrelstats, bool verbose);
-static void ao_report_index_vacuum_time(Relation indrel, TimestampTz starttime,
+static void ao_report_index_vacuum_time(Relation indrel, instr_time starttime,
 										double startdelaytime);
 
 static void
@@ -675,12 +675,15 @@ ao_measure_index_resources(Relation indrel, LVExtStatCounters *counters,
  * lazy_vacuum_one_index() and lazy_cleanup_one_index().
  */
 static void
-ao_report_index_vacuum_time(Relation indrel, TimestampTz starttime,
+ao_report_index_vacuum_time(Relation indrel, instr_time starttime,
 							double startdelaytime)
 {
+	instr_time	elapsed;
+
+	INSTR_TIME_SET_CURRENT(elapsed);
+	INSTR_TIME_SUBTRACT(elapsed, starttime);
 	pgstat_report_index_vacuum_time(indrel,
-									TimestampDifferenceMilliseconds(starttime,
-																	GetCurrentTimestamp()),
+									(PgStat_Counter) rint(INSTR_TIME_GET_MILLISEC(elapsed)),
 									(PgStat_Counter) rint(VacuumDelayTime -
 														  startdelaytime),
 									IsAutoVacuumWorkerProcess());
@@ -792,11 +795,12 @@ vacuum_appendonly_indexes(Relation aoRelation, int options, Bitmapset *dead_segs
 		{
 			for (i = 0; i < nindexes; i++)
 			{
-				TimestampTz istarttime = GetCurrentTimestamp();
+				instr_time	istarttime;
 				double		startdelaytime = VacuumDelayTime;
 
 				LVExtStatCounters *extcounters;
 
+				INSTR_TIME_SET_CURRENT(istarttime);
 				extcounters = extvac_stats_start(Irel[i], elevel == INFO);
 				scan_index(Irel[i],
 						   aoRelation,
@@ -813,11 +817,12 @@ vacuum_appendonly_indexes(Relation aoRelation, int options, Bitmapset *dead_segs
 		{
 			for (i = 0; i < nindexes; i++)
 			{
-				TimestampTz istarttime = GetCurrentTimestamp();
+				instr_time	istarttime;
 				double		startdelaytime = VacuumDelayTime;
 
 				LVExtStatCounters *extcounters;
 
+				INSTR_TIME_SET_CURRENT(istarttime);
 				extcounters = extvac_stats_start(Irel[i], elevel == INFO);
 				vacuum_appendonly_index(Irel[i],
 										aoRelation,

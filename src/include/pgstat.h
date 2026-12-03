@@ -704,7 +704,7 @@ extern void pgstat_report_vacuum_elapsed(Oid tableoid, bool shared,
 										 PgStat_Counter pages_all_visible, bool is_complete);
 extern void pgstat_report_vacuum(Oid tableoid, bool shared,
 								 PgStat_Counter livetuples, PgStat_Counter deadtuples,
-								 TimestampTz starttime, PgStat_Counter delaytime,
+								 instr_time starttime, PgStat_Counter delaytime,
 								 bool failsafe, PgStat_Counter pages_frozen,
 								 PgStat_Counter pages_all_visible);
 extern void pgstat_report_index_vacuum_time(Relation rel,
@@ -714,7 +714,7 @@ extern void pgstat_report_index_vacuum_time(Relation rel,
 extern void pgstat_count_vacuum_error(bool shared);
 extern void pgstat_report_analyze(Relation rel,
 								  PgStat_Counter livetuples, PgStat_Counter deadtuples,
-								  bool resetcounter, TimestampTz starttime);
+								  bool resetcounter, instr_time starttime);
 
 /*
  * If stats are enabled, but pending data hasn't been prepared yet, call

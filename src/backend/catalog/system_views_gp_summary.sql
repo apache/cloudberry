@@ -185,6 +185,7 @@ FROM
          case when d.policytype = 'r' then (sum(total_autoanalyze_time)/d.numsegments) else sum(total_autoanalyze_time) end total_autoanalyze_time,
          case when d.policytype = 'r' then (sum(total_vacuum_delay_time)/d.numsegments) else sum(total_vacuum_delay_time) end total_vacuum_delay_time,
          case when d.policytype = 'r' then (sum(total_autovacuum_delay_time)/d.numsegments) else sum(total_autovacuum_delay_time) end total_autovacuum_delay_time,
+         -- Count local failsafe events even for replicated tables.
          sum(vacuum_failsafe_count)::bigint as vacuum_failsafe_count,
          case when d.policytype = 'r' then (sum(pages_frozen)/d.numsegments)::bigint else sum(pages_frozen) end pages_frozen,
          case when d.policytype = 'r' then (sum(pages_all_visible)/d.numsegments)::bigint else sum(pages_all_visible) end pages_all_visible,
