@@ -7892,8 +7892,8 @@ get_name_for_var_field(Var *var, int fieldno,
 					/*
 					 * We're deparsing a Plan tree so we don't have a CTE
 					 * list.  But the only places we'd normally see a Var
-					 * directly referencing a CTE RTE are in CteScan or
-					 * WorkTableScan plan nodes.  For those cases,
+					 * directly referencing a CTE RTE are in CteScan, ShareInputScan,
+					 * WorkTableScan, or SubqueryScan plan nodes.  For those cases,
 					 * set_deparse_plan arranged for dpns->inner_plan to be
 					 * the plan node that emits the CTE or RecursiveUnion
 					 * result, and we can look at its tlist instead.  As
@@ -7913,7 +7913,9 @@ get_name_for_var_field(Var *var, int fieldno,
 						return dummy_name;
 					}
 					Assert(dpns->plan && (IsA(dpns->plan, CteScan) ||
-										  IsA(dpns->plan, WorkTableScan)));
+								  IsA(dpns->plan, ShareInputScan) ||
+								  IsA(dpns->plan, WorkTableScan) ||
+								  IsA(dpns->plan, SubqueryScan)));
 
 					tle = get_tle_by_resno(dpns->inner_tlist, attnum);
 					if (!tle)
