@@ -42,6 +42,12 @@
 #include "port/pg_bswap.h"
 #include "cdb/cdbpq.h"
 
+#ifndef FRONTEND
+#include "utils/memutils.h"
+
+static int pgGetMetadataMessage(PGconn *conn, int length);
+#endif
+
 /*
  * This macro lists the backend message types that could be "long" (more
  * than a couple of kilobytes).
@@ -53,7 +59,7 @@
 #define VALID_LONG_MESSAGE_TYPE(id) \
 	((id) == 'T' || (id) == 'D' || (id) == 'd' || (id) == 'V' || \
 	 (id) == 'E' || (id) == 'N' || (id) == 'A' || (id) == 'Y' || \
-	 (id) == 'y' || (id) == 'o' || (id) == 'e')
+	 (id) == 'y' || (id) == 'o' || (id) == 'e' || (id) == 'M')
 
 
 static void handleSyncLoss(PGconn *conn, char id, int msgLength);
@@ -253,6 +259,12 @@ pqParseInput3(PGconn *conn)
 						return;
 					conn->asyncStatus = PGASYNC_READY;
 					break;
+#ifndef FRONTEND
+				case 'M':		/* CDB: backend sends metadata */
+					if (pgGetMetadataMessage(conn, msgLength))
+						return;
+					break;
+#endif
 				case 'Z':		/* sync response, backend is ready for new
 								 * query */
 					if (getReadyForQuery(conn))
@@ -2517,3 +2529,52 @@ build_startup_packet(const PGconn *conn, char *packet,
 
 	return packet_len;
 }
+
+#ifndef FRONTEND
+
+/*
+ * Read a Metadata response message.
+ * Entry: 'M' message type has already been consumed.
+ * Exit: returns 0 if successfully consumed message.
+ *		 returns 1 otherwise.
+ */
+static int
+pgGetMetadataMessage(PGconn *conn, int length)
+{
+	int32 queue_id;
+	int payload_len;
+	ggMetadataChunk *chunk;
+
+	if (length < (int) sizeof(ggMetadataQueueId))
+	{
+		handleSyncLoss(conn, 'M', length + 4);
+		return 1;
+	}
+
+	if (conn->metadataHooks.metadataRec == NULL)
+		return pqSkipnchar(length, conn);
+
+	if (pqGetInt(&queue_id, sizeof(ggMetadataQueueId), conn))
+	{
+		return 1;
+	}
+
+	payload_len = length - sizeof(ggMetadataQueueId);
+	chunk = MemoryContextAlloc(TopTransactionContext,
+							   sizeof(ggMetadataChunk) + payload_len);
+
+	chunk->next = NULL;
+	chunk->metadataLen = payload_len;
+
+	if (pqGetnchar(chunk->payload, payload_len, conn))
+	{
+		pfree(chunk);
+		return 1;
+	}
+
+	/* pass ownership of the link too the handler */
+	conn->metadataHooks.metadataRec(conn->metadataHooks.metadataRecArg, chunk, queue_id);
+
+	return 0;
+}
+#endif
