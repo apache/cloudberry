@@ -33,12 +33,12 @@ ANALYZE my_table, your_table, our_table;
 EXPLAIN SELECT t1.a, t2.a FROM my_table AS t1, your_table AS t2, our_table AS t3;
                                                  QUERY PLAN
 -------------------------------------------------------------------------------------------------------------
- Gather Motion 3:1  (slice1; segments: 3)  (cost=20000000000.00..20000017562.79 rows=1000000 width=8)
-   ->  Nested Loop  (cost=20000000000.00..20000004229.45 rows=333333 width=8)
+ Gather Motion 3:1  (slice1; segments: 3)  (cost=0.00..17562.79 rows=1000000 width=8)
+   ->  Nested Loop  (cost=0.00..4229.45 rows=333333 width=8)
          ->  Broadcast Motion 3:3  (slice2; segments: 3)  (cost=0.00..2.67 rows=100 width=4)
                ->  Seq Scan on your_table t2  (cost=0.00..1.33 rows=33 width=4)
-         ->  Materialize  (cost=10000000000.00..10000000068.45 rows=3333 width=4)
-               ->  Nested Loop  (cost=10000000000.00..10000000051.79 rows=3333 width=4)
+         ->  Materialize  (cost=0.00..68.45 rows=3333 width=4)
+               ->  Nested Loop  (cost=0.00..51.79 rows=3333 width=4)
                      ->  Broadcast Motion 3:3  (slice3; segments: 3)  (cost=0.00..7.87 rows=102 width=0)
                            ->  Append  (cost=0.00..6.51 rows=34 width=0)
                                  ->  Seq Scan on our_table_1_prt_p1_1 t3_1  (cost=0.00..1.06 rows=6 width=0)
@@ -526,8 +526,8 @@ error hint:
    ->  Nested Loop  (cost=xxx..xxx rows=333333 width=xxx)
          ->  Broadcast Motion 3:3  (slice2; segments: 3)  (cost=xxx..xxx rows=100 width=xxx)
                ->  Seq Scan on your_table t2  (cost=xxx..xxx rows=33 width=xxx)
-         ->  Materialize  (cost={inf}..{inf} rows=3333 width=xxx)
-               ->  Nested Loop  (cost={inf}..{inf} rows=3333 width=xxx)
+         ->  Materialize  (cost=xxx..xxx rows=3333 width=xxx)
+               ->  Nested Loop  (cost=xxx..xxx rows=3333 width=xxx)
                      ->  Broadcast Motion 3:3  (slice3; segments: 3)  (cost=xxx..xxx rows=102 width=xxx)
                            ->  Append  (cost=xxx..xxx rows=34 width=xxx)
                                  ->  Seq Scan on our_table_1_prt_p1_1 t3_1  (cost=xxx..xxx rows=6 width=xxx)
