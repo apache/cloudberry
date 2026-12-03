@@ -9,8 +9,8 @@
 
 use strict;
 use warnings;
-use PostgresNode;
-use TestLib;
+use PostgreSQL::Test::Cluster;
+use PostgreSQL::Test::Utils;
 use Test::More;
 
 if ($ENV{with_ssl} eq 'openssl')
@@ -81,7 +81,7 @@ sub get_cluster_file_contents
 #
 
 # initialize cluster
-my $non_encrypted_node = get_new_node('non_encrypted_node');
+my $non_encrypted_node = PostgreSQL::Test::Cluster->new('non_encrypted_node');
 $non_encrypted_node->init();
 
 $non_encrypted_node->start;
@@ -121,7 +121,7 @@ my $rand_hex;
 $rand_hex .= sprintf("%x", rand 16) for 1 .. 64;
 
 # initialize cluster using a cluster key
-my $encrypted_node = get_new_node('encrypted_node');
+my $encrypted_node = PostgreSQL::Test::Cluster->new('encrypted_node');
 $encrypted_node->init(
 	extra => [
 		# We tested AES256 in 003, so use AES128
