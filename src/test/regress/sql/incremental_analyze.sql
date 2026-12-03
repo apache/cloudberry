@@ -1008,6 +1008,22 @@ select col, ndvbs_matches('ndvbs_colocated', col::name) as correct
                ('skewed'), ('nullable'), ('all_null')) cols(col)
  order by col;
 
+-- Summary-only sampling must map requested columns by attnum, including
+-- a non-leading column, reversed order, and a dropped-column gap.
+begin;
+alter table ndvbs_colocated drop column derived;
+analyze rootpartition ndvbs_colocated (nullable, key_copy);
+select ndvbs_matches('ndvbs_colocated', 'nullable') as nullable_subset,
+       ndvbs_matches('ndvbs_colocated', 'key_copy') as key_copy_subset;
+rollback;
+
+-- Preserve an explicit inherited NDV override on each of the three QEs.
+begin;
+alter table only ndvbs_colocated alter column key_copy set (n_distinct_inherited = 50);
+analyze rootpartition ndvbs_colocated (key_copy);
+select ndvbs_value('ndvbs_colocated', 'key_copy') = 150 as inherited_ndv_override;
+rollback;
+
 -- A sample required for extended statistics should be reused, while the
 -- ordinary root statistics continue to be merged from the leaves.
 create statistics ndvbs_dependencies (dependencies)

@@ -510,6 +510,7 @@ extern void parallel_vacuum_main(dsm_segment *seg, shm_toc *toc);
 extern bool vacuumStatement_IsTemporary(Relation onerel);
 
 /* in commands/analyze.c */
+extern Datum gp_acquire_ndv_by_segments(PG_FUNCTION_ARGS);
 extern void analyze_rel(Oid relid, RangeVar *relation,
 						VacuumParams *params, List *va_cols, bool in_outer_xact,
 						BufferAccessStrategy bstrategy, gp_acquire_sample_rows_context *ctx);
