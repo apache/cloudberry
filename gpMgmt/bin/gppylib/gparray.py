@@ -16,6 +16,7 @@
 # ============================================================================
 from datetime import date
 import copy
+import subprocess
 import traceback
 
 from contextlib import closing
@@ -82,6 +83,24 @@ class InvalidSegmentConfiguration(Exception):
 
 # ============================================================================
 # ============================================================================
+_external_fts_build = None
+
+def is_external_fts_build():
+    """
+    Return True if Cloudberry was built with --enable-external-fts.  The
+    result is cached, because pg_config is run only once.
+    """
+    global _external_fts_build
+    if _external_fts_build is None:
+        try:
+            out = subprocess.check_output(['pg_config', '--configure'],
+                                          stderr=subprocess.DEVNULL)
+            _external_fts_build = b'--enable-external-fts' in out
+        except (OSError, subprocess.CalledProcessError):
+            _external_fts_build = False
+    return _external_fts_build
+
+
 class Segment:
     """
     Segment class representing configuration information for a single dbid
@@ -112,14 +131,12 @@ class Segment:
         # See detect_unreachable_hosts.py
         self.unreachable = False
 
-        # Todo: Remove old dead code
-        
-        # It should be assumed that all segments are reliable. 
-        # If there is a problem with the segment itself, it will fail to start.
-        # The previous assumption is that the master and FTS end together.
-        # So the status of the healthy node itself will not be updated.
-        # But after splitting FTS, all node status will be updated externally.
-        self.valid = True
+        # Cloudberry: with external FTS, the FTS service runs apart from the
+        # cluster and can mark healthy segments down while the cluster
+        # stops, so treat every segment as valid there.  Otherwise, as in
+        # Greenplum, only segments that are up are valid, and gpstart skips
+        # the segments that are marked down.
+        self.valid = (status == STATUS_UP) or is_external_fts_build()
 
     # --------------------------------------------------------------------
     def __str__(self):
