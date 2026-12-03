@@ -874,6 +874,22 @@ CREATE UNIQUE INDEX concur_reindex_ind1 ON concur_reindex_tab(c1);
 CREATE INDEX concur_reindex_ind2 ON concur_reindex_tab(c2);
 -- UNIQUE index with expression
 CREATE UNIQUE INDEX concur_reindex_ind3 ON concur_reindex_tab(c1, abs(c1));
+
+-- FigureColnameInternal must stop deep raw expression trees before they
+-- exhaust the backend stack.  Generate the cast chain here instead of
+-- checking in a multi-megabyte SQL statement.  Without the stack guard this
+-- expression crashes while deriving the preliminary index column name.
+CREATE TABLE index_cast_stack (a integer) DISTRIBUTED RANDOMLY;
+DO $$
+BEGIN
+	EXECUTE 'CREATE INDEX index_cast_stack_idx ON index_cast_stack ((a' ||
+		repeat('::int', 270000) || '))';
+EXCEPTION WHEN statement_too_complex THEN
+	RAISE NOTICE 'deep index cast expression rejected safely';
+END
+$$;
+DROP TABLE index_cast_stack;
+
 -- Duplicate column names
 CREATE INDEX concur_reindex_ind4 ON concur_reindex_tab(c1, c1, c2);
 -- Create table for check on foreign key dependence switch with indexes swapped
