@@ -89,7 +89,7 @@ BootStrapKmgr(void)
 	ereport(ERROR,
 			(errcode(ERRCODE_CONFIG_FILE_ERROR),
 			 (errmsg("cluster file encryption is not supported because OpenSSL is not supported by this build"),
-			  errhint("Compile with --with-openssl to use this feature."))));
+			  errhint("Compile with --with-ssl=openssl to use this feature."))));
 #endif
 
 	snprintf(live_path, sizeof(live_path), "%s/%s", DataDir, LIVE_KMGR_DIR);
@@ -263,7 +263,7 @@ InitializeKmgr(void)
 	ereport(ERROR,
 			(errcode(ERRCODE_CONFIG_FILE_ERROR),
 			 (errmsg("cluster file encryption is not supported because OpenSSL is not supported by this build"),
-			  errhint("Compile with --with-openssl to use this feature."))));
+			  errhint("Compile with --with-ssl=openssl to use this feature."))));
 #endif
 
 	elog(DEBUG1, "starting up cluster file encryption manager");
