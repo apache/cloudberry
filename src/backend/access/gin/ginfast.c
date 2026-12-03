@@ -49,6 +49,10 @@ typedef struct KeyArray
 	int32		maxvalues;		/* allocated size of arrays */
 } KeyArray;
 
+static void ginInsertCleanupInternal(GinState *ginstate, bool full_clean,
+									 bool fill_fsm, bool forceCleanup,
+									 bool is_analyze, IndexBulkDeleteResult *stats);
+
 
 /*
  * Build a pending-list page from the given array of tuples, and write it out.
@@ -467,7 +471,7 @@ ginHeapTupleFastInsert(GinState *ginstate, GinTupleCollector *collector)
 	 * pending list not forcibly.
 	 */
 	if (needCleanup)
-		ginInsertCleanup(ginstate, false, true, false, false, NULL);
+		ginInsertCleanup(ginstate, false, true, false, NULL);
 }
 
 /*
@@ -777,8 +781,27 @@ processPendingPage(BuildAccumulator *accum, KeyArray *ka,
  */
 void
 ginInsertCleanup(GinState *ginstate, bool full_clean,
-				 bool fill_fsm, bool forceCleanup, bool is_analyze,
+				 bool fill_fsm, bool forceCleanup,
 				 IndexBulkDeleteResult *stats)
+{
+	ginInsertCleanupInternal(ginstate, full_clean, fill_fsm, forceCleanup,
+							 false, stats);
+}
+
+/*
+ * Attribute pending-list cleanup by auto-analyze to ANALYZE progress, without
+ * changing the upstream ginInsertCleanup() interface used by extensions.
+ */
+void
+ginInsertCleanupForAnalyze(GinState *ginstate, IndexBulkDeleteResult *stats)
+{
+	ginInsertCleanupInternal(ginstate, false, true, true, true, stats);
+}
+
+static void
+ginInsertCleanupInternal(GinState *ginstate, bool full_clean,
+						 bool fill_fsm, bool forceCleanup, bool is_analyze,
+						 IndexBulkDeleteResult *stats)
 {
 	Relation	index = ginstate->index;
 	Buffer		metabuffer,
@@ -1076,7 +1099,7 @@ gin_clean_pending_list(PG_FUNCTION_ARGS)
 		GinState	ginstate;
 
 		initGinState(&ginstate, indexRel);
-		ginInsertCleanup(&ginstate, true, true, true, false, &stats);
+		ginInsertCleanup(&ginstate, true, true, true, &stats);
 	}
 	else
 		ereport(DEBUG1,

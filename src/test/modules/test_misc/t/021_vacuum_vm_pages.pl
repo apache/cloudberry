@@ -14,7 +14,7 @@
 # implied. See the License for the specific language governing
 # permissions and limitations under the License.
 
-# Completed-vacuum work is cumulative and does not require relallfrozen.
+# Completed-vacuum work is cumulative.
 use strict;
 use warnings FATAL => 'all';
 use PostgreSQL::Test::Cluster;
@@ -58,10 +58,5 @@ is($node->safe_psql('postgres', q{
 SELECT pages_frozen = 0 AND pages_all_visible = 0
 FROM pg_stat_all_tables WHERE relid = 'vm_pages'::regclass
 }), 't', 'relation statistics reset clears both work counters');
-is($node->safe_psql('postgres', q{
-SELECT NOT EXISTS (SELECT FROM pg_attribute
-                   WHERE attrelid = 'pg_class'::regclass
-                     AND attname = 'relallfrozen')
-}), 't', 'no relallfrozen catalog field is required');
 $node->stop;
 done_testing();

@@ -17,6 +17,8 @@
 
 #include "postgres.h"
 
+#include <math.h>
+
 #include "access/twophase_rmgr.h"
 #include "access/xact.h"
 #include "catalog/partition.h"
@@ -216,13 +218,16 @@ pgstat_drop_relation(Relation rel)
 void
 pgstat_report_vacuum(Oid tableoid, bool shared,
 					 PgStat_Counter livetuples, PgStat_Counter deadtuples,
-					 TimestampTz starttime, PgStat_Counter delaytime,
+					 instr_time starttime, PgStat_Counter delaytime,
 					 bool failsafe, PgStat_Counter pages_frozen,
 					 PgStat_Counter pages_all_visible)
 {
+	instr_time	elapsed;
+
+	INSTR_TIME_SET_CURRENT(elapsed);
+	INSTR_TIME_SUBTRACT(elapsed, starttime);
 	pgstat_report_vacuum_elapsed(tableoid, shared, livetuples, deadtuples,
-								 TimestampDifferenceMilliseconds(starttime,
-														GetCurrentTimestamp()),
+								 (PgStat_Counter) rint(INSTR_TIME_GET_MILLISEC(elapsed)),
 								 delaytime, failsafe, pages_frozen, pages_all_visible, true);
 }
 
@@ -391,7 +396,7 @@ pgstat_report_index_vacuum_time(Relation rel, PgStat_Counter elapsedtime,
 void
 pgstat_report_analyze(Relation rel,
 					  PgStat_Counter livetuples, PgStat_Counter deadtuples,
-					  bool resetcounter, TimestampTz starttime)
+					  bool resetcounter, instr_time starttime)
 {
 	PgStat_EntryRef *entry_ref;
 	PgStatShared_Relation *shtabentry;
@@ -399,6 +404,7 @@ pgstat_report_analyze(Relation rel,
 	Oid			dboid = (rel->rd_rel->relisshared ? InvalidOid : MyDatabaseId);
 	TimestampTz ts;
 	PgStat_Counter elapsedtime;
+	instr_time	elapsed;
 
 	if (!pgstat_track_counts)
 		return;
@@ -434,7 +440,9 @@ pgstat_report_analyze(Relation rel,
 
 	/* Store the data in the table's hash table entry. */
 	ts = GetCurrentTimestamp();
-	elapsedtime = TimestampDifferenceMilliseconds(starttime, ts);
+	INSTR_TIME_SET_CURRENT(elapsed);
+	INSTR_TIME_SUBTRACT(elapsed, starttime);
+	elapsedtime = (PgStat_Counter) rint(INSTR_TIME_GET_MILLISEC(elapsed));
 
 	/* block acquiring lock for the same reason as pgstat_report_autovac() */
 	entry_ref = pgstat_get_entry_ref_locked(PGSTAT_KIND_RELATION, dboid,

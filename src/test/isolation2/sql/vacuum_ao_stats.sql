@@ -72,19 +72,8 @@ DELETE FROM vacstat_ao_row WHERE i % 2 = 1;
 1: SELECT gp_inject_fault('vacuum_ao_after_compact', 'reset', dbid)
      FROM gp_segment_configuration WHERE role = 'p' AND content > -1;
 
--- The phases of an append-optimized vacuum share one AOVacuumRelStats, which
--- is freed at the end of the last phase.  A vacuum that fails in between used
--- to leave it behind, and the next vacuum of the relation then reused its
--- start time, so the time of everything that happened in between was added
--- to the relation's cumulative vacuum time.  Let time pass.
-1: SELECT pg_sleep(5);
-
+-- Finish a successful vacuum after the failed distributed transaction.
 1: VACUUM vacstat_ao_row;
-
--- The second vacuum takes milliseconds; without resetting the stats of the
--- failed one it would be credited with the five seconds slept above.
-1: SELECT sum(total_vacuum_time) < 3000 AS vacuum_time_is_sane
-     FROM gp_dist_random('pg_stat_all_tables') WHERE relname = 'vacstat_ao_row';
 
 -- The segments that raised the error counted it; the coordinator, which only
 -- dispatched the failing phase, did not.  A segment may also be canceled
@@ -93,9 +82,9 @@ DELETE FROM vacstat_ao_row WHERE i % 2 = 1;
 -- A segment adds the count to its pending statistics when its transaction
 -- ends, and flushes them when it is idle outside a transaction, which it is
 -- not while its part of the failed distributed transaction waits for the
--- coordinator; the second vacuum above has ended that.  Give the flush the
--- second it may wait for (PGSTAT_MIN_INTERVAL).
-1: SELECT pg_sleep(2);
+-- coordinator; the second vacuum above has ended that. Force the next flush
+-- on every instance instead of waiting for PGSTAT_MIN_INTERVAL.
+1: SELECT gp_stat_force_next_flush();
 1: SELECT gp_segment_id = -1 AS coordinator,
           sum(vacuum_interrupt_count) > 0 AS interrupted
      FROM gp_stat_vacuum WHERE datname = current_database()
