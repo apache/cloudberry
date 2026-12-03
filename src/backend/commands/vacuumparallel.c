@@ -835,6 +835,9 @@ parallel_vacuum_process_unsafe_indexes(ParallelVacuumState *pvs)
  * process.  After vacuuming the index this function copies the index
  * statistics returned from ambulkdelete and amvacuumcleanup to the DSM
  * segment.
+ *
+ * Currently unreachable in Cloudberry (see dead_items_alloc()); keep timing
+ * aligned with the serial path for when parallel index vacuum is enabled.
  */
 static void
 parallel_vacuum_process_one_index(ParallelVacuumState *pvs, Relation indrel,
@@ -844,8 +847,11 @@ parallel_vacuum_process_one_index(ParallelVacuumState *pvs, Relation indrel,
 	IndexBulkDeleteResult *istat_res;
 	IndexVacuumInfo ivinfo;
 	LVExtStatCounters *extVacCounters;
-	TimestampTz istarttime = GetCurrentTimestamp();
+	instr_time	istarttime;
+	instr_time	elapsed;
 	double		startdelaytime = VacuumDelayTime;
+
+	INSTR_TIME_SET_CURRENT(istarttime);
 
 	/*
 	 * Update the pointer to the corresponding bulk-deletion result if someone
@@ -900,9 +906,10 @@ parallel_vacuum_process_one_index(ParallelVacuumState *pvs, Relation indrel,
 	 * leader's DSM flag to classify autovacuum: a parallel worker of an
 	 * autovacuum leader is a regular background worker.
 	 */
+	INSTR_TIME_SET_CURRENT(elapsed);
+	INSTR_TIME_SUBTRACT(elapsed, istarttime);
 	pgstat_report_index_vacuum_time(indrel,
-									TimestampDifferenceMilliseconds(istarttime,
-																	GetCurrentTimestamp()),
+									(PgStat_Counter) rint(INSTR_TIME_GET_MILLISEC(elapsed)),
 									(PgStat_Counter) rint(VacuumDelayTime -
 														  startdelaytime),
 									pvs->shared->is_autovacuum);

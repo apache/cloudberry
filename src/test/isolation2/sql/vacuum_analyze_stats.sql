@@ -60,6 +60,12 @@ BEGIN
 END; /* in func */
 $$;
 SELECT wait_for_analyze_times();
+-- Restore coordinator settings immediately after the wait. The isolation2
+-- executor continues after SQL errors, including the timeout above, so these
+-- commands also run when auto-analyze did not finish in time.
+ALTER SYSTEM RESET autovacuum;
+ALTER SYSTEM RESET autovacuum_naptime;
+SELECT pg_reload_conf();
 SELECT count(*) = 2 AND bool_and(s.analyze_count = 0 AND s.autoanalyze_count > 0
                 AND s.total_analyze_time = 0 AND s.total_autoanalyze_time > 0
                 AND s.total_autoanalyze_time = q.total_autoanalyze_time) AS auto_times_match
@@ -67,7 +73,4 @@ SELECT count(*) = 2 AND bool_and(s.analyze_count = 0 AND s.autoanalyze_count > 0
  WHERE s.relname IN ('analyze_time_hash', 'analyze_time_repl');
 DROP FUNCTION wait_for_analyze_times();
 DROP TABLE analyze_time_hash, analyze_time_repl;
-ALTER SYSTEM RESET autovacuum;
-ALTER SYSTEM RESET autovacuum_naptime;
-SELECT pg_reload_conf();
 RESET gp_autostats_mode;

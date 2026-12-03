@@ -4709,7 +4709,10 @@ SELECT pid, wait_event_type, wait_event FROM pg_stat_activity WHERE wait_event i
   <para>
    The <structname>pg_stat_vacuum</structname> view contains one row for each
    database, plus one for shared objects, showing cumulative vacuum statistics
-   on the current instance. The current database's counters are reset
+   on the current instance. Elapsed and cost-delay times are rounded to the
+   nearest millisecond for each completed operation, index pass, or AO phase;
+   a sufficiently short operation can therefore contribute zero time.
+   The current database's counters are reset
    together with its other statistics by <function>pg_stat_reset()</function>.
   </para>
   <para>
@@ -4736,6 +4739,8 @@ SELECT pid, wait_event_type, wait_event FROM pg_stat_activity WHERE wait_event i
    the time spent waiting for segment sampling. Segment workers classify their
    analyze work as manual even when the coordinator starts an auto-analyze.
    Table failsafe counts in the summary are sums of instance-level events.
+   They are not divided by the number of segments for replicated tables,
+   since each local vacuum that enters failsafe is a separate event.
   </para>
   <table id="pg-stat-vacuum-view" xreflabel="pg_stat_vacuum">
    <title><structname>pg_stat_vacuum</structname> View</title>
@@ -4836,7 +4841,10 @@ SELECT pid, wait_event_type, wait_event FROM pg_stat_activity WHERE wait_event i
        are not counted. In a Cloudberry
        cluster the count is kept by the instance on which the vacuum failed:
        a vacuum dispatched to the segments that fails there is counted by
-       those segments, not by the coordinator.  A segment reports the count
+       those segments, not by the coordinator. Cancellation of other segment
+       vacuums still executing in their table access methods also counts, so
+       one failed distributed command can produce several interruptions.
+       A segment reports the count
        once its part of the failed distributed transaction has ended, which
        may be as late as the next command of the session.
       </para></entry>

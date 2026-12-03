@@ -485,6 +485,7 @@ heap_vacuum_rel(Relation rel, VacuumParams *params,
 				new_rel_allvisible;
 	PGRUsage	ru0;
 	TimestampTz starttime = 0;
+	instr_time	stats_start;
 	PgStat_Counter startreadtime = 0,
 				startwritetime = 0;
 	LVExtStatCounters *extVacCounters;
@@ -507,8 +508,9 @@ heap_vacuum_rel(Relation rel, VacuumParams *params,
 		}
 	}
 
-	/* Used for instrumentation and stats report */
+	/* Use wall time for logs and a monotonic timer for cumulative statistics. */
 	starttime = GetCurrentTimestamp();
+	INSTR_TIME_SET_CURRENT(stats_start);
 	startdelaytime = VacuumDelayTime;
 	extVacCounters = extvac_stats_start(rel, verbose);
 
@@ -796,7 +798,7 @@ heap_vacuum_rel(Relation rel, VacuumParams *params,
 						 Max(vacrel->new_live_tuples, 0),
 						 vacrel->recently_dead_tuples +
 						 vacrel->missed_dead_tuples,
-						 starttime,
+						 stats_start,
 						 (PgStat_Counter) rint(VacuumDelayTime - startdelaytime),
 						 VacuumFailsafeActive, vacrel->frozen_pages,
 						 vacrel->all_visible_pages);
@@ -2962,8 +2964,11 @@ lazy_vacuum_one_index(Relation indrel, IndexBulkDeleteResult *istat,
 	IndexVacuumInfo ivinfo;
 	LVSavedErrInfo saved_err_info;
 	LVExtStatCounters *extVacCounters;
-	TimestampTz istarttime = GetCurrentTimestamp();
+	instr_time	istarttime;
+	instr_time	elapsed;
 	double		startdelaytime = VacuumDelayTime;
+
+	INSTR_TIME_SET_CURRENT(istarttime);
 
 	extVacCounters = extvac_stats_start(indrel, vacrel->verbose);
 	ivinfo.index = indrel;
@@ -3002,9 +3007,10 @@ lazy_vacuum_one_index(Relation indrel, IndexBulkDeleteResult *istat,
 	}
 
 	/* Accumulate this pass into the index's cumulative vacuum times */
+	INSTR_TIME_SET_CURRENT(elapsed);
+	INSTR_TIME_SUBTRACT(elapsed, istarttime);
 	pgstat_report_index_vacuum_time(indrel,
-									TimestampDifferenceMilliseconds(istarttime,
-																	GetCurrentTimestamp()),
+									(PgStat_Counter) rint(INSTR_TIME_GET_MILLISEC(elapsed)),
 									(PgStat_Counter) rint(VacuumDelayTime -
 														  startdelaytime),
 									IsAutoVacuumWorkerProcess());
@@ -3034,8 +3040,11 @@ lazy_cleanup_one_index(Relation indrel, IndexBulkDeleteResult *istat,
 	IndexVacuumInfo ivinfo;
 	LVSavedErrInfo saved_err_info;
 	LVExtStatCounters *extVacCounters;
-	TimestampTz istarttime = GetCurrentTimestamp();
+	instr_time	istarttime;
+	instr_time	elapsed;
 	double		startdelaytime = VacuumDelayTime;
+
+	INSTR_TIME_SET_CURRENT(istarttime);
 
 	extVacCounters = extvac_stats_start(indrel, vacrel->verbose);
 	ivinfo.index = indrel;
@@ -3074,9 +3083,10 @@ lazy_cleanup_one_index(Relation indrel, IndexBulkDeleteResult *istat,
 	}
 
 	/* Accumulate this pass into the index's cumulative vacuum times */
+	INSTR_TIME_SET_CURRENT(elapsed);
+	INSTR_TIME_SUBTRACT(elapsed, istarttime);
 	pgstat_report_index_vacuum_time(indrel,
-									TimestampDifferenceMilliseconds(istarttime,
-																	GetCurrentTimestamp()),
+									(PgStat_Counter) rint(INSTR_TIME_GET_MILLISEC(elapsed)),
 									(PgStat_Counter) rint(VacuumDelayTime -
 														  startdelaytime),
 									IsAutoVacuumWorkerProcess());

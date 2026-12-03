@@ -77,15 +77,9 @@ SELECT wait_for_analyze_times();
 ------------------------
  t                      
 (1 row)
-SELECT count(*) = 2 AND bool_and(s.analyze_count = 0 AND s.autoanalyze_count > 0 AND s.total_analyze_time = 0 AND s.total_autoanalyze_time > 0 AND s.total_autoanalyze_time = q.total_autoanalyze_time) AS auto_times_match FROM gp_stat_all_tables_summary s JOIN pg_stat_all_tables q USING (relid) WHERE s.relname IN ('analyze_time_hash', 'analyze_time_repl');
- auto_times_match 
-------------------
- t                
-(1 row)
-DROP FUNCTION wait_for_analyze_times();
-DROP
-DROP TABLE analyze_time_hash, analyze_time_repl;
-DROP
+-- Restore coordinator settings immediately after the wait. The isolation2
+-- executor continues after SQL errors, including the timeout above, so these
+-- commands also run when auto-analyze did not finish in time.
 ALTER SYSTEM RESET autovacuum;
 ALTER
 ALTER SYSTEM RESET autovacuum_naptime;
@@ -95,5 +89,14 @@ SELECT pg_reload_conf();
 ----------------
  t              
 (1 row)
+SELECT count(*) = 2 AND bool_and(s.analyze_count = 0 AND s.autoanalyze_count > 0 AND s.total_analyze_time = 0 AND s.total_autoanalyze_time > 0 AND s.total_autoanalyze_time = q.total_autoanalyze_time) AS auto_times_match FROM gp_stat_all_tables_summary s JOIN pg_stat_all_tables q USING (relid) WHERE s.relname IN ('analyze_time_hash', 'analyze_time_repl');
+ auto_times_match 
+------------------
+ t                
+(1 row)
+DROP FUNCTION wait_for_analyze_times();
+DROP
+DROP TABLE analyze_time_hash, analyze_time_repl;
+DROP
 RESET gp_autostats_mode;
 RESET

@@ -494,6 +494,7 @@ do_analyze_rel(Relation onerel, VacuumParams *params,
 	HeapTuple  *rows;
 	PGRUsage	ru0;
 	TimestampTz starttime = 0;
+	instr_time	stats_start;
 	MemoryContext caller_context;
 	Oid			save_userid;
 	int			save_sec_context;
@@ -557,8 +558,9 @@ do_analyze_rel(Relation onerel, VacuumParams *params,
 		pg_rusage_init(&ru0);
 	}
 
-	/* Used for instrumentation and stats report */
+	/* Use wall time for logs and a monotonic timer for cumulative statistics. */
 	starttime = GetCurrentTimestamp();
+	INSTR_TIME_SET_CURRENT(stats_start);
 
 	/*
 	 * Determine which columns to analyze
@@ -1228,9 +1230,9 @@ do_analyze_rel(Relation onerel, VacuumParams *params,
 	 */
 	if (!inh)
 		pgstat_report_analyze(onerel, totalrows, totaldeadrows,
-							  (va_cols == NIL), starttime);
+							  (va_cols == NIL), stats_start);
 	else if (onerel->rd_rel->relkind == RELKIND_PARTITIONED_TABLE)
-		pgstat_report_analyze(onerel, 0, 0, (va_cols == NIL), starttime);
+		pgstat_report_analyze(onerel, 0, 0, (va_cols == NIL), stats_start);
 
 	/*
 	 * If this isn't part of VACUUM ANALYZE, let index AMs do cleanup.
