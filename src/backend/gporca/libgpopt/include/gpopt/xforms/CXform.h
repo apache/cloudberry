@@ -69,11 +69,8 @@ public:
 		ExfExpandNAryJoinMinCard,
 		ExfExpandNAryJoinDP,
 		ExfGet2TableScan,
-		ExfGet2ParallelTableScan,
 		ExfIndexGet2IndexScan,
 		ExfDynamicGet2DynamicTableScan,
-		ExfDynamicGet2AppendTableScan,
-		ExfDynamicGet2ParallelAppendTableScan,
 		ExfDynamicIndexGet2DynamicIndexScan,
 		ExfImplementSequence,
 		ExfImplementConstTableGet,
@@ -168,13 +165,11 @@ public:
 		ExfPushGbWithHavingBelowJoin,
 		ExfPushGbBelowUnion,
 		ExfPushGbBelowUnionAll,
-		ExfPushPartialAggBelowJoin,
 		ExfSplitGbAgg,
 		ExfSplitGbAggDedup,
 		ExfSplitDQA,
 		ExfSequenceProject2Apply,
 		ExfImplementSequenceProject,
-		ExfImplementHashSequenceProject,
 		ExfImplementAssert,
 		ExfCTEAnchor2Sequence,
 		ExfCTEAnchor2TrivialSelect,
@@ -243,6 +238,14 @@ public:
 		ExfFullOuterJoin2HashJoin,
 		ExfFullJoinCommutativity,
 		ExfSplitWindowFunc,
+		// Cloudberry: these were added in the middle of the enum, which shifted
+		// the ids of the xforms after them and made the minidumps disable the
+		// wrong ones; they are kept here, after the upstream ones
+		ExfGet2ParallelTableScan,
+		ExfDynamicGet2AppendTableScan,
+		ExfDynamicGet2ParallelAppendTableScan,
+		ExfPushPartialAggBelowJoin,
+		ExfImplementHashSequenceProject,
 		ExfInvalid,
 		ExfSentinel = ExfInvalid
 	};

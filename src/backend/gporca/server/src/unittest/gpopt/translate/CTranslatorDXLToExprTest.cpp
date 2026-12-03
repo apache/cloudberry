@@ -11,6 +11,9 @@
 //---------------------------------------------------------------------------
 #include "unittest/gpopt/translate/CTranslatorDXLToExprTest.h"
 
+#include <cwchar>
+#include <string>
+
 #include "gpos/error/CException.h"
 #include "gpos/error/CMessage.h"
 #include "gpos/memory/CAutoMemoryPool.h"
@@ -219,8 +222,22 @@ CTranslatorDXLToExprTest::Pstr(CMemoryPool *mp, CExpression *pexpr)
 	*poss << std::endl;
 	pexpr->OsPrint(*poss);
 
-	CWStringDynamic *pstrExpr =
-		GPOS_NEW(mp) CWStringDynamic(mp, str.GetBuffer());
+	// Cloudberry: CColRef::OsPrint adds a usage status, "(0,Used)", that
+	// depends on what derived the column, not on the translation; leave it
+	// out of the comparison
+	std::wstring wstr(str.GetBuffer());
+	for (const WCHAR *status : {GPOS_WSZ_LIT(",Used)"), GPOS_WSZ_LIT(",Unused)"),
+								GPOS_WSZ_LIT(",Unknown)")})
+	{
+		const size_t len = std::wcslen(status);
+		for (size_t pos = wstr.find(status); std::wstring::npos != pos;
+			 pos = wstr.find(status, pos))
+		{
+			wstr.replace(pos, len, GPOS_WSZ_LIT(")"));
+		}
+	}
+
+	CWStringDynamic *pstrExpr = GPOS_NEW(mp) CWStringDynamic(mp, wstr.c_str());
 
 	GPOS_DELETE(poss);
 

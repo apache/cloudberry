@@ -160,6 +160,12 @@ CDXLPhysicalWindow::SerializeToDXL(CXMLSerializer *xml_serializer,
 								 part_by_cols_str);
 	GPOS_DELETE(part_by_cols_str);
 
+	// Cloudberry: an attribute goes before the children; written after
+	// them, it tripped an assertion and, without assertions, ended up as
+	// text in the element's content
+	xml_serializer->AddAttribute(
+		CDXLTokens::GetDXLTokenStr(EdxltokenWindowHashAgg), m_window_hash_agg);
+
 	// serialize properties
 	dxlnode->SerializePropertiesToDXL(xml_serializer);
 
@@ -182,8 +188,6 @@ CDXLPhysicalWindow::SerializeToDXL(CXMLSerializer *xml_serializer,
 		CDXLTokens::GetDXLTokenStr(EdxltokenNamespacePrefix),
 		window_keys_list_str);
 
-	xml_serializer->AddAttribute(
-		CDXLTokens::GetDXLTokenStr(EdxltokenWindowHashAgg), m_window_hash_agg);
 	xml_serializer->CloseElement(
 		CDXLTokens::GetDXLTokenStr(EdxltokenNamespacePrefix), element_name);
 }

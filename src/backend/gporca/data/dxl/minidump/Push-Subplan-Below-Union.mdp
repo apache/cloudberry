@@ -666,7 +666,7 @@ union
               <dxl:Ident ColId="38" ColName="countrycode" TypeMdid="0.1042.1.0"/>
             </dxl:ProjElem>
           </dxl:ProjList>
-          <dxl:CTEProducer CTEId="0" Columns="4,34,3,2,13">
+          <dxl:CTEProducer CTEId="0" Columns="4,34,3,2,13" ColIdxMap="0,1,2,3,4">
             <dxl:Properties>
               <dxl:Cost StartupCost="0" TotalCost="1293.000481" Rows="1.000000" Width="1"/>
             </dxl:Properties>

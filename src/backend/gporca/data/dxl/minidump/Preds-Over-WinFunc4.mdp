@@ -253,7 +253,7 @@
     <dxl:Plan Id="0" SpaceSize="1">
       <dxl:GatherMotion InputSegments="0,1" OutputSegments="-1">
         <dxl:Properties>
-          <dxl:Cost StartupCost="0" TotalCost="431.000995" Rows="1.000000" Width="44"/>
+          <dxl:Cost StartupCost="0" TotalCost="431.001015" Rows="1.000000" Width="44"/>
         </dxl:Properties>
         <dxl:ProjList>
           <dxl:ProjElem ColId="0" Alias="i">
@@ -279,7 +279,7 @@
         <dxl:SortingColumnList/>
         <dxl:Result>
           <dxl:Properties>
-            <dxl:Cost StartupCost="0" TotalCost="431.000797" Rows="1.000000" Width="44"/>
+            <dxl:Cost StartupCost="0" TotalCost="431.000817" Rows="1.000000" Width="44"/>
           </dxl:Properties>
           <dxl:ProjList>
             <dxl:ProjElem ColId="0" Alias="i">
@@ -314,9 +314,9 @@
             </dxl:Or>
           </dxl:Filter>
           <dxl:OneTimeFilter/>
-          <dxl:Window PartitionColumns="0">
+          <dxl:Window PartitionColumns="0" IsWindowHashAgg="false">
             <dxl:Properties>
-              <dxl:Cost StartupCost="0" TotalCost="431.000731" Rows="1.000000" Width="44"/>
+              <dxl:Cost StartupCost="0" TotalCost="431.000751" Rows="1.000000" Width="44"/>
             </dxl:Properties>
             <dxl:ProjList>
               <dxl:ProjElem ColId="12" Alias="rank">
@@ -341,7 +341,7 @@
             <dxl:Filter/>
             <dxl:Sort SortDiscardDuplicates="false">
               <dxl:Properties>
-                <dxl:Cost StartupCost="0" TotalCost="431.000695" Rows="1.000000" Width="36"/>
+                <dxl:Cost StartupCost="0" TotalCost="431.000715" Rows="1.000000" Width="36"/>
               </dxl:Properties>
               <dxl:ProjList>
                 <dxl:ProjElem ColId="10" Alias="sum">
@@ -367,9 +367,9 @@
               </dxl:SortingColumnList>
               <dxl:LimitCount/>
               <dxl:LimitOffset/>
-              <dxl:Window PartitionColumns="0">
+              <dxl:Window PartitionColumns="0" IsWindowHashAgg="false">
                 <dxl:Properties>
-                  <dxl:Cost StartupCost="0" TotalCost="431.000287" Rows="1.000000" Width="36"/>
+                  <dxl:Cost StartupCost="0" TotalCost="431.000307" Rows="1.000000" Width="36"/>
                 </dxl:Properties>
                 <dxl:ProjList>
                   <dxl:ProjElem ColId="10" Alias="sum">

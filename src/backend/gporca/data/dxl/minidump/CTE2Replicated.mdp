@@ -411,7 +411,7 @@
               <dxl:Ident ColId="42" ColName="c" TypeMdid="0.1042.1.0" TypeModifier="259"/>
             </dxl:ProjElem>
           </dxl:ProjList>
-          <dxl:CTEProducer CTEId="0" Columns="1">
+          <dxl:CTEProducer CTEId="0" Columns="1" ColIdxMap="0">
             <dxl:Properties>
               <dxl:Cost StartupCost="0" TotalCost="431.000067" Rows="1.000000" Width="1"/>
             </dxl:Properties>
@@ -507,7 +507,7 @@
                 <dxl:Ident ColId="42" ColName="c" TypeMdid="0.1042.1.0" TypeModifier="259"/>
               </dxl:ProjElem>
             </dxl:ProjList>
-            <dxl:CTEProducer CTEId="1" Columns="10">
+            <dxl:CTEProducer CTEId="1" Columns="10" ColIdxMap="0">
               <dxl:Properties>
                 <dxl:Cost StartupCost="0" TotalCost="1293.000668" Rows="1.000000" Width="1"/>
               </dxl:Properties>

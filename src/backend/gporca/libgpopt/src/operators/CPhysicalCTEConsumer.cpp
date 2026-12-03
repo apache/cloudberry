@@ -63,14 +63,28 @@ CPhysicalCTEConsumer::CPhysicalCTEConsumer(CMemoryPool *mp, ULONG id,
 
 	for (ULONG index = 0; index < colref_size; index++) {
 		CColRef *col_ref = (*colref_array)[index];
+		// Cloudberry: without a mask, keep the columns marked used and the
+		// ones whose usage is unknown, as the consumers xforms create leave
+		// it.  A system column is the exception: the translator never marks
+		// an unreferenced one unused (GetUsage() reports system columns as
+		// used), so an unknown system column is one nothing reads, and
+		// keeping it only makes the consumer emit columns that a Result
+		// above it has to project away.
+		const CColRef::EUsedStatus usage = col_ref->GetUsage(true, true);
 		BOOL kept = (nullptr != producer_umask)
 						? producer_umask[index]
-						: (col_ref->GetUsage(true, true) == CColRef::EUsed);
+						: (CColRef::EUsed == usage ||
+						   (CColRef::EUnknown == usage &&
+							!col_ref->IsSystemCol()));
 		if (kept) {
 			m_pdrgpcr->Append(col_ref);
 			m_pidxmap->Append(GPOS_NEW(m_mp) ULONG(index));
 		}
 	}
+
+	// Cloudberry: the kept columns were copied into m_pdrgpcr, so drop the
+	// reference the caller passed in.
+	colref_array->Release();
 
 	if (m_pidxmap->Size() == colref_size) {
 		m_pidxmap->Release();

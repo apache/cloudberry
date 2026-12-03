@@ -537,7 +537,7 @@
                   <dxl:Ident ColId="39" ColName="b" TypeMdid="0.23.1.0"/>
                 </dxl:ProjElem>
               </dxl:ProjList>
-              <dxl:CTEProducer CTEId="1" Columns="18,19,27,28">
+              <dxl:CTEProducer CTEId="1" Columns="18,19,27,28" ColIdxMap="0,1,2,3">
                 <dxl:Properties>
                   <dxl:Cost StartupCost="0" TotalCost="862.001871" Rows="3.000000" Width="1"/>
                 </dxl:Properties>

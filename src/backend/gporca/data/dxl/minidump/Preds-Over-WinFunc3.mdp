@@ -247,7 +247,7 @@
     <dxl:Plan Id="0" SpaceSize="1">
       <dxl:GatherMotion InputSegments="0,1" OutputSegments="-1">
         <dxl:Properties>
-          <dxl:Cost StartupCost="0" TotalCost="431.000760" Rows="1.000000" Width="36"/>
+          <dxl:Cost StartupCost="0" TotalCost="431.000776" Rows="1.000000" Width="36"/>
         </dxl:Properties>
         <dxl:ProjList>
           <dxl:ProjElem ColId="0" Alias="i">
@@ -271,9 +271,9 @@
         </dxl:ProjList>
         <dxl:Filter/>
         <dxl:SortingColumnList/>
-        <dxl:Window PartitionColumns="0">
+        <dxl:Window PartitionColumns="0" IsWindowHashAgg="false">
           <dxl:Properties>
-            <dxl:Cost StartupCost="0" TotalCost="431.000599" Rows="1.000000" Width="36"/>
+            <dxl:Cost StartupCost="0" TotalCost="431.000615" Rows="1.000000" Width="36"/>
           </dxl:Properties>
           <dxl:ProjList>
             <dxl:ProjElem ColId="0" Alias="i">
@@ -298,7 +298,7 @@
           <dxl:Filter/>
           <dxl:Sort SortDiscardDuplicates="false">
             <dxl:Properties>
-              <dxl:Cost StartupCost="0" TotalCost="431.000585" Rows="1.000000" Width="28"/>
+              <dxl:Cost StartupCost="0" TotalCost="431.000601" Rows="1.000000" Width="28"/>
             </dxl:Properties>
             <dxl:ProjList>
               <dxl:ProjElem ColId="10" Alias="sum">
@@ -324,9 +324,9 @@
             </dxl:SortingColumnList>
             <dxl:LimitCount/>
             <dxl:LimitOffset/>
-            <dxl:Window PartitionColumns="0">
+            <dxl:Window PartitionColumns="0" IsWindowHashAgg="false">
               <dxl:Properties>
-                <dxl:Cost StartupCost="0" TotalCost="431.000267" Rows="1.000000" Width="28"/>
+                <dxl:Cost StartupCost="0" TotalCost="431.000283" Rows="1.000000" Width="28"/>
               </dxl:Properties>
               <dxl:ProjList>
                 <dxl:ProjElem ColId="10" Alias="sum">
