@@ -12,6 +12,7 @@
 
 #include "gpopt/operators/CExpressionPreprocessor.h"
 
+#include "gpopt/gpdbwrappers.h"
 #include "gpos/base.h"
 #include "gpos/common/CAutoRef.h"
 #include "gpos/common/CAutoTimer.h"
@@ -64,6 +65,7 @@
 #include "gpopt/translate/CTranslatorDXLToExpr.h"
 #include "gpopt/xforms/CXform.h"
 #include "naucrates/base/IDatumBool.h"
+#include "naucrates/exception.h"
 #include "naucrates/md/IMDScalarOp.h"
 #include "naucrates/md/IMDType.h"
 #include "naucrates/statistics/CStatistics.h"
@@ -3210,16 +3212,34 @@ CExpressionPreprocessor::FHashPartitionPruned(
 	pexprCnstr->Release();
 
 	// satisfies_hash_partition() over constants should always fold to a boolean,
-	// but if evaluation fails for any reason we must not abort optimization for
-	// the whole query: reset the error and conservatively keep the partition
-	// (pexprResult stays null, so we fall through to return false).
+	// but if evaluation fails, conservatively keep the partition. PostgreSQL
+	// errors from this optional probe are cleared below, except query cancellation
+	// which must still abort the statement.
 	CExpression *pexprResult = nullptr;
+	MemoryContext oldcontext = CurrentMemoryContext;
 	GPOS_TRY
 	{
 		pexprResult = pceeval->PexprEval(pexprTest);
 	}
 	GPOS_CATCH_EX(ex)
 	{
+		if (GPOS_MATCH_EX(ex, gpdxl::ExmaGPDB, gpdxl::ExmiGPDBError))
+		{
+			// errfinish(ERROR) leaves CurrentMemoryContext set to ErrorContext
+			// and the ErrorData frame for the caller to clean up. This probe
+			// deliberately ignores evaluation errors, so restore the context and
+			// clear that frame before dropping the GPOS exception.
+			MemoryContextSwitchTo(oldcontext);
+
+			// Do not swallow query cancellation (including statement_timeout).
+			if (HaveCompleteError() &&
+				geterrcode() == ERRCODE_QUERY_CANCELED)
+			{
+				GPOS_RETHROW(ex);
+			}
+
+			FlushErrorState();
+		}
 		GPOS_RESET_EX;
 	}
 	GPOS_CATCH_END;
