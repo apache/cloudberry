@@ -359,6 +359,37 @@ def impl(context, env_var, val):
     context.orig_env[env_var] = os.environ.get(env_var)
     os.environ[env_var] = val
 
+# Cloudberry: utilities run some programs over ssh on the segment hosts,
+# where the environment of this process does not reach.  This step also
+# exports the variable from ~/.bashrc on every segment host, which ssh
+# commands read; "should be restored" and the scenario cleanup remove it.
+def _remote_env_command(env_var, val=None):
+    marker = "# behave-env %s" % env_var
+    cmd = "sed -i '/%s$/d' ~/.bashrc" % marker
+    if val is not None:
+        cmd += "; echo 'export %s=%s %s' >> ~/.bashrc" % (env_var, val, marker)
+    return cmd
+
+
+def _set_remote_env(hosts, env_var, val=None):
+    for host in hosts:
+        Command(name='set %s on %s' % (env_var, host), cmdStr=_remote_env_command(env_var, val),
+                ctxt=REMOTE, remoteHost=host).run(validateAfter=True)
+
+
+@given('the environment variable "{env_var}" is set to "{val}" on all segment hosts')
+def impl(context, env_var, val):
+    context.execute_steps('Given the environment variable "%s" is set to "%s"' % (env_var, val))
+    gparray = GpArray.initFromCatalog(dbconn.DbURL())
+    hosts = sorted(set(seg.getSegmentHostName() for seg in gparray.getDbList()
+                       if seg.getSegmentContentId() >= 0))
+    _set_remote_env(hosts, env_var, val)
+    if not hasattr(context, 'remote_env'):
+        context.remote_env = dict()
+    context.remote_env[env_var] = hosts
+    context.add_cleanup(_set_remote_env, hosts, env_var)
+
+
 @then('"{env_var}" environment variable should be restored')
 def impl(context, env_var):
     if not hasattr(context, 'orig_env'):
@@ -366,6 +397,9 @@ def impl(context, env_var):
 
     if env_var not in context.orig_env:
         raise Exception('%s can not be reset.' % env_var)
+
+    if env_var in getattr(context, 'remote_env', {}):
+        _set_remote_env(context.remote_env.pop(env_var), env_var)
 
     if context.orig_env[env_var] is None:
         del os.environ[env_var]
@@ -679,10 +713,12 @@ def impl(context, process_name, signal_name):
 def impl(context):
     # We keep trying to find the gpcreateseg process using ps,grep
     # and when we find it, we want to kill it only after the trap for ERROR_EXIT is setup (hence the sleep 1)
+    # Cloudberry: skip zombies left by an earlier scenario (see "the user
+    # waits until {process_name} process is completed").
     command = r"""timeout 10m
     bash -c "while sleep 0.1;
-    do if ps ux | grep [g]pcreateseg ;
-    then sleep 1 && ps ux | grep [g]pcreateseg |awk '{print \$2}' | xargs kill ;
+    do if ps ux | grep [g]pcreateseg | grep -v defunct ;
+    then sleep 1 && ps ux | grep [g]pcreateseg | grep -v defunct |awk '{print \$2}' | xargs kill ;
     break 2; fi; done" """
     run_async_command(context, command)
 
@@ -714,7 +750,11 @@ def impl(context):
 
 @when('the user waits until {process_name} process is completed')
 def impl(context, process_name):
-    wait_process_command = "while ps ux | grep %s | grep -v grep; do sleep 0.1; done;" % process_name
+    # Cloudberry: skip zombies.  When a test kills a parent process, its
+    # children go to PID 1, which in a CI job container is "tail -f
+    # /dev/null" and never reaps them, so a finished child stays listed as
+    # <defunct> and the loop never ends.
+    wait_process_command = "while ps ux | grep %s | grep -v grep | grep -v defunct; do sleep 0.1; done;" % process_name
     run_cmd(wait_process_command)
 
 
@@ -2614,7 +2654,13 @@ def impl(context, gppkg_name):
 @when('the user runs command "{command}" on all hosts without validation')
 @then('the user runs command "{command}" on all hosts without validation')
 def impl(context, command):
-    hostlist = get_all_hostnames_as_list(context, 'template1')
+    # Cloudberry: read the host list in utility mode.  When a scenario has
+    # set a segment's address to an unresolvable name, the coordinator
+    # refuses ordinary connections ("cannot resolve network address").
+    with closing(dbconn.connect(dbconn.DbURL(dbname='template1'), utility=True,
+                                unsetSearchPath=False)) as conn:
+        hostlist = [row[0].strip() for row in dbconn.query(
+            conn, "SELECT DISTINCT hostname FROM gp_segment_configuration").fetchall()]
 
     for hostname in set(hostlist):
         cmd = Command(name='running command:%s' % command,
@@ -2825,13 +2871,23 @@ def impl(context, expected_file, content_ids):
                 raise Exception("Found unexpected file {} in {}".format(file, log_dir))
 
 
-@then('gpAdminLogs directory {has} "{expected_file}" files on all segment hosts')
-def impl(context, has, expected_file):
+# As in Greenplum Database (greenplum-db/gpdb-archive @ cc98e79a88e): {hosts}
+# is "all segment hosts" or a comma-separated list of hosts.
+@then('gpAdminLogs directory {has} "{expected_file}" files on {hosts}')
+def impl(context, has, expected_file, hosts):
     all_segments = GpArray.initFromCatalog(dbconn.DbURL()).getDbList()
     all_segment_hosts = [seg.getSegmentHostName() for seg in all_segments if seg.getSegmentContentId() >= 0]
 
-    for seg_host in all_segment_hosts:
-        log_dir = "%s/gpAdminLogs" % os.path.expanduser("~")
+    # Cloudberry: a recovery writes these logs only on the hosts of the
+    # segments it recovers.  On a single-host demo cluster that is every
+    # segment host, but not on a multi-host cluster, so for "all segment
+    # hosts" a file must be on at least one of them.  "has no" still checks
+    # every host, and so does an explicit host list.
+    any_host = (hosts == 'all segment hosts' and has == 'has')
+    if hosts != 'all segment hosts':
+        all_segment_hosts = [host for host in hosts.split(',')]
+    log_dir = "%s/gpAdminLogs" % os.path.expanduser("~")
+    for seg_host in sorted(set(all_segment_hosts)):
         listdir_cmd = Command(name="list logfiles on host",
                               cmdStr="ls -l {}/{} | wc -l".format(log_dir, expected_file),
                               remoteHost=seg_host, ctxt=REMOTE)
@@ -2840,8 +2896,12 @@ def impl(context, has, expected_file):
         files_found = int(ls_outs)
         if files_found > 0 and (has == 'has no'):
             raise Exception("expected no {} files in {} on host {}, but found".format(expected_file, log_dir, seg_host))
-        if files_found == 0 and (has == 'has'):
+        if files_found > 0 and any_host:
+            return
+        if files_found == 0 and (has == 'has') and not any_host:
             raise Exception("expected {} files in {} on host {}, but not found".format(expected_file, log_dir, seg_host))
+    if any_host:
+        raise Exception("expected {} files in {} on a segment host, but found none".format(expected_file, log_dir))
 
 
 @given('"{filepath}" is copied to the install directory')
@@ -4309,11 +4369,14 @@ def impl(context, command, input, delay):
     context.error_message = stderr.decode()
 
 
-@when('the user would run "{command}" and terminate the process with SIGTERM')
-def impl(context, command):
+@when('the user would run "{command}" and terminate the process for host "{hostname}" with SIGTERM')
+def impl(context, command, hostname):
     p = Popen(command.split(), stdout=PIPE, stdin=PIPE, stderr=PIPE)
 
-    context.execute_steps('''Then the user just waits until recovery_progress.file is created in gpAdminLogs''')
+    context.execute_steps('''
+        Then the user just waits until recovery_progress.file is created in gpAdminLogs
+        Then verify that pg_basebackup is running for host {}
+        '''.format(hostname))
     p.send_signal(signal.SIGTERM)
 
     stdout, stderr = p.communicate()
