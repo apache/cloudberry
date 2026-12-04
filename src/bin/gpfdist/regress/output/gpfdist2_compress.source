@@ -423,3 +423,12 @@ SELECT count(*) FROM ext_crlf_with_lf_column;
 (1 row)
 
 DROP EXTERNAL TABLE ext_crlf_with_lf_column;
+-- Stop the gpfdist this test started, so that it does not keep port 7070.
+-- start_ignore
+select * from gpfdist2_stop;
+      x      
+-------------
+ stopping...
+(1 row)
+
+-- end_ignore
