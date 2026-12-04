@@ -17,9 +17,8 @@
 # Test the vacuum_interrupt_count counter of pg_stat_vacuum.
 #
 # vacuum_interrupt_count records how many times a vacuum in the database was
-# interrupted by an error.  We provoke that by starting a vacuum that sleeps
-# at its cost-based delay points and canceling it, with pg_cancel_backend(),
-# while it is still running.
+# interrupted by an error.  Suspend a vacuum with its error handler installed,
+# wait for it to reach the fault, then cancel it with pg_cancel_backend().
 
 use strict;
 use warnings FATAL => 'all';
@@ -35,52 +34,60 @@ autovacuum = off
 ]);
 $node->start;
 
-# fillfactor = 10 spreads the rows over many pages so the vacuum hits enough
-# cost-delay points to stay running until we cancel it.
-$node->safe_psql(
-	'postgres', qq[
-CREATE TABLE vacstat_int (id int) WITH (autovacuum_enabled = off, fillfactor = 10);
+SKIP:
+{
+	skip 'vacuum cancellation requires fault injection', 3
+	  unless check_pg_config('#define FAULT_INJECTOR 1');
+
+	$node->safe_psql(
+		'postgres', qq[
+CREATE EXTENSION gp_inject_fault;
+CREATE TABLE vacstat_int (id int) WITH (autovacuum_enabled = off);
 INSERT INTO vacstat_int SELECT generate_series(1, 1000);
 DELETE FROM vacstat_int;
-]);
+SELECT gp_inject_fault('vacuum_rel_before_table_vacuum', 'suspend',
+                      '', '', 'vacstat_int', 1, 1, 0, $node->{_dbid});
+	]);
 
-# Start a vacuum that sleeps at every cost-delay point, in the background.  The
-# \echo lets query_until() return as soon as the VACUUM has been launched.
-my $appname = 'vacuum_interrupt_test';
-my $vac = $node->background_psql('postgres', on_error_stop => 0);
-$vac->query_until(
-	qr/start/, qq[
+	# Start the vacuum in the background.  The \echo lets query_until()
+	# return as soon as the VACUUM has been launched.
+	my $appname = 'vacuum_interrupt_test';
+	my $vac = $node->background_psql('postgres', on_error_stop => 0);
+	$vac->query_until(
+		qr/start/, qq[
 SET application_name = '$appname';
-SET vacuum_cost_delay = '100ms';
-SET vacuum_cost_limit = 1;
 \\echo start
 VACUUM vacstat_int;
-]);
+	]);
 
-# Wait for a cost-delay point inside the vacuum, not merely an active query.
-# The query becomes active before the table vacuum error handler is installed.
-$node->poll_query_until(
-	'postgres', qq[
-SELECT count(*) = 1 FROM pg_stat_activity
- WHERE application_name = '$appname' AND query LIKE 'VACUUM%' AND state = 'active'
-   AND wait_event = 'VacuumDelay'])
-  or die "timed out waiting for the vacuum to start";
+	# The fault stays suspended until cancellation.  Observing an active query or
+	# a cost-delay wait would leave a race in which VACUUM could finish first.
+	$node->safe_psql(
+		'postgres', qq[
+SELECT gp_wait_until_triggered_fault('vacuum_rel_before_table_vacuum',
+                                     1, $node->{_dbid});
+	]);
 
-my $cancelled = $node->safe_psql(
-	'postgres', qq[
+	my $cancelled = $node->safe_psql(
+		'postgres', qq[
 SELECT pg_cancel_backend(pid) FROM pg_stat_activity
  WHERE application_name = '$appname' AND query LIKE 'VACUUM%']);
-is($cancelled, 't', 'canceled the running vacuum');
+	is($cancelled, 't', 'canceled the running vacuum');
 
-$vac->quit;
-like($vac->{stderr}, qr/canceling statement due to user request/,
-	'vacuum canceled by user request');
+	$vac->quit;
+	like($vac->{stderr}, qr/canceling statement due to user request/,
+		'vacuum canceled by user request');
 
-is( $node->safe_psql(
-		'postgres', qq[
-SELECT vacuum_interrupt_count > 0 FROM pg_stat_vacuum WHERE datname = current_database()]),
-	't',
-	'vacuum_interrupt_count advanced in pg_stat_vacuum');
+	$node->safe_psql('postgres', qq[
+SELECT gp_inject_fault('vacuum_rel_before_table_vacuum', 'reset', $node->{_dbid});
+	]);
+
+	is( $node->safe_psql(
+			'postgres', qq[
+SELECT vacuum_interrupt_count = 1 FROM pg_stat_vacuum WHERE datname = current_database()]),
+		't',
+		'cancellation increments vacuum_interrupt_count exactly once');
+}
 
 # AO compaction evaluates expression indexes.  Exceptions caught inside an
 # index function must not count as interrupted vacuums, while escaping ones
