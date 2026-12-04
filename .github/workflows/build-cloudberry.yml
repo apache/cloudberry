@@ -299,7 +299,8 @@ jobs:
               {"test":"ic-datalake-fdw",
                "make_configs":["contrib/datalake_fdw:installcheck"],
                "pgxs_extension":"contrib/datalake_fdw",
-               "shared_preload_libraries":"datalake_fdw,datalake_fdw_dltest"
+               "shared_preload_libraries":"datalake_fdw,datalake_fdw_dltest",
+               "postgres_conf_addons":"datalake_fdw.meta_engine_for_testing=stub"
               },
               {"test":"ic-gpcontrib",
                "make_configs":["gpcontrib/orafce:installcheck",
@@ -1460,6 +1461,34 @@ jobs:
           # from is a gigabyte that nothing reads again.
           rm -rf /tmp/aws-sdk-cpp
 
+      # contrib/datalake_fdw reaches the datalake agent over gRPC.  Rocky 9 and
+      # 10 package gRPC for C++ in EPEL and CRB; Rocky 8 does not, so that leg
+      # builds without it and proves the build that leaves the client out.
+      # Which one this leg is goes into the job environment: the build step
+      # then insists on gRPC where it was installed, and the check after the
+      # tests knows which cases had to run.
+      - name: Install gRPC for datalake_fdw
+        if: success() && matrix.pgxs_extension == 'contrib/datalake_fdw'
+        run: |
+          set -eo pipefail
+
+          . /etc/os-release
+          if [[ "${VERSION_ID%%.*}" == "8" ]]; then
+            echo "Rocky 8 packages no gRPC for C++; datalake_fdw is built without the agent client here."
+            echo "DATALAKE_GRPC=no" >> "${GITHUB_ENV}"
+            exit 0
+          fi
+
+          # Only what is missing, for the reason the AWS SDK step gives.
+          missing=()
+          for pkg in grpc-devel grpc-plugins protobuf-devel protobuf-compiler; do
+            rpm -q --whatprovides "${pkg}" > /dev/null 2>&1 || missing+=("${pkg}")
+          done
+          if [[ ${#missing[@]} -gt 0 ]]; then
+            dnf install -y --enablerepo=epel --enablerepo=crb "${missing[@]}"
+          fi
+          echo "DATALAKE_GRPC=yes" >> "${GITHUB_ENV}"
+
       # Modules that ship as extensions are not built into the RPM.  Build them
       # here the way a user would: against the server that was just installed,
       # through PGXS, with no configured source tree involved.  This has to run
@@ -1498,10 +1527,16 @@ jobs:
 
           {
             echo "=== Building ${PGXS_EXTENSION} with PGXS ==="
+            # A setting a step before this one decided, handed to make;
+            # empty for every other extension.
+            make_vars=""
+            if [[ -n "${DATALAKE_GRPC:-}" ]]; then
+              make_vars="DATALAKE_GRPC=${DATALAKE_GRPC}"
+            fi
             if ! time su - gpadmin -c "source ${BUILD_DESTINATION}/cloudberry-env.sh && \
                  cd ${SRC_DIR}/${PGXS_EXTENSION} && \
-                 make USE_PGXS=1 && \
-                 make USE_PGXS=1 install"; then
+                 make USE_PGXS=1 ${make_vars} && \
+                 make USE_PGXS=1 ${make_vars} install"; then
               echo "::error::Building ${PGXS_EXTENSION} with PGXS failed"
               exit 1
             fi
@@ -1527,6 +1562,12 @@ jobs:
             if [[ -n "${{ matrix.shared_preload_libraries }}" ]]; then
               EXTRA_CONF="shared_preload_libraries='${{ matrix.shared_preload_libraries }}'"
               echo "Adding shared_preload_libraries: ${{ matrix.shared_preload_libraries }}"
+            fi
+            # Further settings, space separated, each name=value without
+            # spaces of its own: demo_cluster.sh splits the list on them.
+            if [[ -n "${{ matrix.postgres_conf_addons }}" ]]; then
+              EXTRA_CONF="${EXTRA_CONF} ${{ matrix.postgres_conf_addons }}"
+              echo "Adding settings: ${{ matrix.postgres_conf_addons }}"
             fi
 
             if ! time su - gpadmin -c "cd ${SRC_DIR} && NUM_PRIMARY_MIRROR_PAIRS='${{ matrix.num_primary_mirror_pairs }}' BLDWRAP_POSTGRES_CONF_ADDONS=\"${EXTRA_CONF}\" SRC_DIR=${SRC_DIR} ${SRC_DIR}/devops/build/automation/cloudberry/scripts/create-cloudberry-demo-cluster.sh"; then
@@ -1624,6 +1665,64 @@ jobs:
             # Eleven hundred objects through a paginated listing: minutes, so
             # it runs here rather than in every local build.
             echo "DATALAKE_TEST_S3_PAGINATION=1"
+          } >> "${GITHUB_ENV}"
+
+      # The real datalake agent, for the agent engine's conformance and
+      # plumbing cases.  Built from contrib/datalake_agent and started on a
+      # Unix socket as gpadmin, the user the server runs as, which the cases
+      # need: they stop and resume it to make it slow.  Only where the client
+      # was built with gRPC.
+      - name: Start datalake_agent for datalake_fdw
+        if: success() && matrix.test == 'ic-datalake-fdw' && env.DATALAKE_GRPC == 'yes'
+        env:
+          SRC_DIR: ${{ github.workspace }}
+        run: |
+          set -eo pipefail
+
+          # The agent targets Java 17; Rocky 10 ships 21 instead, which builds
+          # and runs it as well.
+          if ! rpm -q --whatprovides java-17-openjdk-devel > /dev/null 2>&1 &&
+             ! rpm -q --whatprovides java-21-openjdk-devel > /dev/null 2>&1; then
+            dnf install -y java-17-openjdk-devel || dnf install -y java-21-openjdk-devel
+          fi
+          rpm -q --whatprovides maven > /dev/null 2>&1 || dnf install -y maven
+
+          chown -R gpadmin:gpadmin "${SRC_DIR}/contrib/datalake_agent"
+          su - gpadmin -c "cd ${SRC_DIR} && mvn -B -f contrib/datalake_agent/pom.xml package -DskipTests"
+
+          agent_dir=/tmp/datalake-agent
+          mkdir -p "${agent_dir}"
+          chmod 0700 "${agent_dir}"
+          chown -R gpadmin:gpadmin "${agent_dir}"
+
+          # Whoever starts the agent names its log directory, as datalake_proxy
+          # names the server's; the agent writes dlagent-YYYY-MM-DD.log there.
+          # Only what happens before logging is set up reaches console.log.
+          jars=("${SRC_DIR}"/contrib/datalake_agent/target/datalake-agent-*.jar)
+          jar=${jars[0]}
+          su - gpadmin -c "nohup java -jar ${jar} \
+            --dlagent.transport.uds.path=${agent_dir}/agent.sock \
+            --logging.file.path=${agent_dir}/log \
+            > ${agent_dir}/console.log 2>&1 & echo \$! > ${agent_dir}/pid"
+
+          # Health flips to SERVING once the agent is ready, and its log says
+          # so; a socket alone is not yet an agent that answers.
+          serving() {
+            cat "${agent_dir}"/log/dlagent-*.log 2>/dev/null | grep -q 'SERVING [0-9]* ms'
+          }
+          for _ in $(seq 60); do
+            serving && break
+            sleep 1
+          done
+          if ! serving; then
+            echo "::error::datalake_agent never started serving"
+            tail -n 50 "${agent_dir}/console.log" "${agent_dir}"/log/dlagent-*.log || true
+            exit 1
+          fi
+
+          {
+            echo "DATALAKE_TEST_AGENT_ENDPOINT=unix://${agent_dir}/agent.sock"
+            echo "DATALAKE_TEST_AGENT_PID=$(cat ${agent_dir}/pid)"
           } >> "${GITHUB_ENV}"
 
       - name: "Run Tests: ${{ matrix.test }}"
@@ -1734,6 +1833,11 @@ jobs:
               EXTRA_TEST_ENV+="${v}='${!v}' "
             done
           fi
+          if [[ -n "${DATALAKE_TEST_AGENT_ENDPOINT:-}" ]]; then
+            for v in DATALAKE_TEST_AGENT_ENDPOINT DATALAKE_TEST_AGENT_PID; do
+              EXTRA_TEST_ENV+="${v}='${!v}' "
+            done
+          fi
 
           # Read configs into array
           mapfile -t configs <<< "${{ join(matrix.make_configs, fromJSON('"\n"')) }}"
@@ -1830,13 +1934,54 @@ jobs:
 
           exit $overall_status
 
+      # Builtin tables end to end need a cluster that registered the agent,
+      # and every case above needs one that registered the stub in its place.
+      # So this runs last, on the same cluster restarted without the stub.
+      - name: "Run Tests: Builtin tables against the agent"
+        if: success() && matrix.test == 'ic-datalake-fdw' && env.DATALAKE_TEST_AGENT_ENDPOINT != ''
+        env:
+          SRC_DIR: ${{ github.workspace }}
+          BUILD_DESTINATION: /usr/local/cloudberry-db
+        shell: bash {0}
+        run: |
+          set -o pipefail
+
+          # "su -" drops the job environment; see the step above.
+          EXTRA_TEST_ENV=""
+          for v in DATALAKE_TEST_S3_ENDPOINT DATALAKE_TEST_S3_BUCKET \
+                   DATALAKE_TEST_S3_ACCESS_KEY DATALAKE_TEST_S3_SECRET_KEY \
+                   DATALAKE_TEST_S3_REGION DATALAKE_TEST_S3_PATH_STYLE \
+                   DATALAKE_TEST_AGENT_ENDPOINT; do
+            EXTRA_TEST_ENV+="${v}='${!v}' "
+          done
+
+          # The setting is hidden from SHOW ALL, which gpconfig validates
+          # against, hence --skipvalidation.
+          if ! su - gpadmin -c "source ${BUILD_DESTINATION}/cloudberry-env.sh && \
+               source ${SRC_DIR}/gpAux/gpdemo/gpdemo-env.sh && \
+               gpconfig -r datalake_fdw.meta_engine_for_testing --skipvalidation && \
+               gpstop -ar"; then
+            echo "::error::could not restart the cluster without the stub engine"
+            exit 1
+          fi
+
+          su - gpadmin -c "cd ${SRC_DIR} && \
+               ${EXTRA_TEST_ENV}\
+               MAKE_NAME='ic-datalake-fdw-builtin-agent' \
+               MAKE_TARGET='installcheck-builtin-agent' \
+               MAKE_DIRECTORY='-C contrib/datalake_fdw' \
+               PGOPTIONS='' \
+               SRC_DIR='${SRC_DIR}' \
+               ${SRC_DIR}/devops/build/automation/cloudberry/scripts/test-cloudberry.sh" \
+               2>&1 | tee build-logs/details/make-ic-datalake-fdw-builtin-agent.log
+
       # A green job is only evidence if the cases it is green about ran.  The
       # s3 half of this suite is reached through environment variables, and a
       # variable that failed to arrive makes the Makefile skip those cases and
       # report success -- which is exactly the shape of a regression nobody
       # notices.  So the names are asserted afterwards, against the log the
       # run actually wrote.
-      - name: Check the s3 cases ran, and left no secret behind
+      - name: Check the s3 and agent cases ran, and left no secret behind
         if: always() && matrix.test == 'ic-datalake-fdw'
         env:
           SRC_DIR: ${{ github.workspace }}
@@ -1865,6 +2010,41 @@ jobs:
               status=1
             fi
           done
+
+          # The metadata engine cases depend on how this leg built the module
+          # and on whether an agent was started, both decided by earlier steps.
+          agent_cases="meta_conformance_stub"
+          if [[ "${DATALAKE_GRPC:-}" == "yes" ]]; then
+            agent_cases+=" meta_conformance_agent agent_plumbing"
+            if [[ -n "${DATALAKE_TEST_AGENT_ENDPOINT:-}" ]]; then
+              agent_cases+=" agent_real_plumbing"
+              if [[ -n "${DATALAKE_TEST_S3_ENDPOINT:-}" ]]; then
+                agent_cases+=" agent_location"
+              fi
+            fi
+          else
+            agent_cases+=" agent_without_grpc"
+          fi
+          for case_name in ${agent_cases}; do
+            if grep -Eq "^ok [0-9]+[[:space:]]+- ${case_name}[[:space:]]" "${log}"; then
+              echo "ran and passed: ${case_name}"
+            else
+              echo "::error::${case_name} did not run or did not pass"
+              status=1
+            fi
+          done
+
+          # The Builtin tables against the agent: their own run, after the
+          # restart without the stub, with a log of their own.
+          if [[ -n "${DATALAKE_TEST_AGENT_ENDPOINT:-}" ]]; then
+            builtin_log=build-logs/details/make-ic-datalake-fdw-builtin-agent.log
+            if grep -Eq "^ok [0-9]+[[:space:]]+- builtin_agent[[:space:]]" "${builtin_log}" 2>/dev/null; then
+              echo "ran and passed: builtin_agent"
+            else
+              echo "::error::builtin_agent did not run or did not pass"
+              status=1
+            fi
+          fi
 
           # The suite asserts that a wrong secret does not come back in an
           # error.  It cannot assert what went to a server-side log, and a
