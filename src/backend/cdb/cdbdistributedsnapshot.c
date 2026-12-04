@@ -298,9 +298,19 @@ DistributedSnapshot_Serialize(DistributedSnapshot *ds, char *buf)
 }
 
 int
-DistributedSnapshot_Deserialize(const char *buf, DistributedSnapshot *ds)
+DistributedSnapshot_Deserialize(const char *buf, int buflen,
+								DistributedSnapshot *ds)
 {
 	const char *p = buf;
+	int			fixedlen = sizeof(DistributedTransactionId) * 3 +
+			sizeof(DistributedSnapshotId) + sizeof(int32);
+	Size		xipsize;
+	int			maxcount;
+
+	if (buflen < fixedlen)
+		ereport(ERROR,
+				(errcode(ERRCODE_PROTOCOL_VIOLATION),
+				 errmsg("truncated distributed snapshot header")));
 
 	memcpy(&ds->xminAllDistributedSnapshots, p, sizeof(DistributedTransactionId));
 	p += sizeof(DistributedTransactionId);
@@ -313,10 +323,17 @@ DistributedSnapshot_Deserialize(const char *buf, DistributedSnapshot *ds)
 	memcpy(&ds->count, p, sizeof(int32));
 	p += sizeof(int32);
 
+	maxcount = GetMaxSnapshotXidCount();
+	if (ds->count < 0 || ds->count > maxcount ||
+		(Size) ds->count > (Size) (buflen - fixedlen) /
+									 sizeof(DistributedTransactionId))
+		ereport(ERROR,
+				(errcode(ERRCODE_PROTOCOL_VIOLATION),
+				 errmsg("invalid distributed snapshot xid count %d", ds->count)));
+
+	xipsize = sizeof(DistributedTransactionId) * (Size) ds->count;
 	if (ds->count > 0)
 	{
-		int xipsize = sizeof(DistributedTransactionId) * ds->count;
-
 		if (ds->inProgressXidArray == NULL)
 		{
 			ds->inProgressXidArray =

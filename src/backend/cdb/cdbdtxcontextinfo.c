@@ -341,7 +341,15 @@ DtxContextInfo_Deserialize(const char *serializedDtxContextInfo,
 
 		if (dtxContextInfo->haveDistributedSnapshot)
 		{
-			p += DistributedSnapshot_Deserialize(p, ds);
+			int remaining = serializedDtxContextInfolen -
+				(int) (p - serializedDtxContextInfo);
+
+			if (remaining < (int) sizeof(int))
+				ereport(ERROR,
+						(errcode(ERRCODE_PROTOCOL_VIOLATION),
+						 errmsg("truncated DTX transaction options")));
+			p += DistributedSnapshot_Deserialize(p,
+												 remaining - (int) sizeof(int), ds);
 		}
 		else
 		{

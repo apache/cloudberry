@@ -6,7 +6,43 @@
 #include "postgres.h"
 #include "utils/memutils.h"
 
+#define GetMaxSnapshotXidCount cdb_snapshot_test_max_xid_count
 #include "../cdbdistributedsnapshot.c"
+#undef GetMaxSnapshotXidCount
+
+int cdb_snapshot_test_max_xid_count(void);
+int
+cdb_snapshot_test_max_xid_count(void)
+{
+	/* Keep this unit test independent of ProcArray initialization. */
+	return 64;
+}
+
+static void
+test__DistributedSnapshot_Deserialize_rejects_oversized_count(void **state)
+{
+	char		payload[sizeof(DistributedTransactionId) * 3 +
+					 sizeof(DistributedSnapshotId) + sizeof(int32)] = {0};
+	int32		count = 268435455;
+	DistributedSnapshot ds = {0};
+	volatile bool error_thrown = false;
+
+	/* A header-only payload must not claim room for hundreds of millions of XIDs. */
+	memcpy(payload + sizeof(payload) - sizeof(count), &count, sizeof(count));
+
+	PG_TRY();
+	{
+		DistributedSnapshot_Deserialize(payload, sizeof(payload), &ds);
+	}
+	PG_CATCH();
+	{
+		error_thrown = (geterrcode() == ERRCODE_PROTOCOL_VIOLATION);
+		FlushErrorState();
+	}
+	PG_END_TRY();
+
+	assert_true(error_thrown);
+}
 
 #define SIZE_OF_IN_PROGRESS_ARRAY (10 * sizeof(DistributedTransactionId))
 
@@ -160,6 +196,7 @@ main(int argc, char* argv[])
 
 	const UnitTest tests[] =
 	{
+		unit_test(test__DistributedSnapshot_Deserialize_rejects_oversized_count),
 		unit_test(test__DistributedSnapshotWithLocalMapping_CommittedTest)
 	};
 
