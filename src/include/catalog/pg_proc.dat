@@ -12463,6 +12463,10 @@
    proname => 'gp_acquire_sample_rows', prorows => '1000', proretset => 't', provolatile => 'v', proparallel => 'u', prorettype => 'record', proargtypes => 'oid int4 bool', prosrc => 'gp_acquire_sample_rows', proexeclocation => 's' },
 { oid => 6040, descr => 'Collect correlations from segments',
    proname => 'gp_acquire_correlations', prorows => '10', proretset => 't', provolatile => 'v', proparallel => 'u', prorettype => 'record', proargtypes => 'oid bool', prosrc => 'gp_acquire_correlations', proexeclocation => 's' },
+{ oid => 6042, descr => 'Estimate local inherited distinct counts for selected columns',
+   proname => 'gp_acquire_ndv_by_segments', provolatile => 'v', proparallel => 'u',
+   prorettype => '_float8', proargtypes => 'oid int4 _int2',
+   prosrc => 'gp_acquire_ndv_by_segments', proexeclocation => 's' },
 
 # Backoff related
 { oid => 7016, descr => 'change weight of all the backends for a given session id',
