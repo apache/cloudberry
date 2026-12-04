@@ -95,6 +95,7 @@
 #include "cdb/cdbvars.h" /* Gp_role, Gp_is_writer, interconnect_setup_timeout */
 #include "utils/workfile_mgr.h"
 #include "utils/vmem_tracker.h"
+#include "cdb/cdbconn.h"
 #include "cdb/cdbdisp.h"
 #include "postmaster/autovacuum.h"
 
@@ -3012,6 +3013,7 @@ CommitTransaction(void)
 
 	AtEOXact_MultiXact();
 
+	AtCommit_MetadataQueues();
 	AtCommit_TablespaceStorage();
 
 	ResourceOwnerRelease(TopTransactionResourceOwner,
@@ -3671,6 +3673,8 @@ AbortTransaction(void)
 
 		DoPendingDbDeletes(false);
 		DatabaseStorageResetSessionLock();
+
+		AtAbort_MetadataQueues();
 
 		AtAbort_TablespaceStorage();
 		gp_guc_need_restore = true;

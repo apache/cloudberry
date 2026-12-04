@@ -37,6 +37,8 @@ extern "C"
 #define LIBPQ_HAS_PIPELINING 1
 /* Indicates presence of PQsetTraceFlags; also new PQtrace output format */
 #define LIBPQ_HAS_TRACE_FLAGS 1
+/* Indicates presence of external metadata commit v1 */
+#define LIBPQ_HAS_EXT_METADATA_COMMIT_V1 1
 
 /*
  * Option flags for PQcopyResult
