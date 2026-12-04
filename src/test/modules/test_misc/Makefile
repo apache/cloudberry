@@ -2,6 +2,8 @@
 
 MODULES = test_custom_stats
 
+EXTRA_INSTALL = gpcontrib/gp_inject_fault
+
 TAP_TESTS = 1
 
 ifdef USE_PGXS
