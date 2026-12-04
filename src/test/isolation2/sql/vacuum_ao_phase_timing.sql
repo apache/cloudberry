@@ -27,16 +27,33 @@ CREATE TABLE ao_phase_time (a int) WITH (appendonly=true)
   DISTRIBUTED REPLICATED;
 INSERT INTO ao_phase_time SELECT generate_series(1, 1000);
 DELETE FROM ao_phase_time WHERE a % 2 = 0;
-1: SELECT gp_inject_fault('vacuum_ao_after_compact', 'sleep', '', '', '', 1, 1, 1,
+-- Start the interval only after every QE has reached the suspended phase.
+-- Recheck the clock after each polling pause: an early wakeup must not shorten
+-- the time that is later required in total_vacuum_time.
+CREATE FUNCTION wait_until_ao_phase_elapsed() RETURNS bool LANGUAGE plpgsql AS $$
+DECLARE
+  deadline timestamptz := clock_timestamp() + interval '1 second'; /* in func */
+BEGIN
+  WHILE clock_timestamp() < deadline LOOP
+    PERFORM pg_sleep(0.01); /* in func */
+  END LOOP; /* in func */
+  RETURN true; /* in func */
+END; /* in func */
+$$;
+1: SELECT gp_inject_fault('vacuum_ao_after_compact', 'suspend', '', '', '', 1, 1, 0,
                           dbid, current_setting('gp_session_id')::int)
      FROM gp_segment_configuration WHERE role = 'p' AND content > -1;
 1: SELECT gp_inject_fault('start_prepare', 'error', '', '', '', 1, 1, 0,
                           dbid, current_setting('gp_session_id')::int)
      FROM gp_segment_configuration WHERE role = 'p' AND content > -1;
-1: VACUUM ao_phase_time;
+1&: VACUUM ao_phase_time;
+SELECT gp_wait_until_triggered_fault('vacuum_ao_after_compact', 1, dbid)
+  FROM gp_segment_configuration WHERE role = 'p' AND content > -1;
+SELECT wait_until_ao_phase_elapsed();
+SELECT gp_inject_fault('vacuum_ao_after_compact', 'reset', dbid)
+  FROM gp_segment_configuration WHERE role = 'p' AND content > -1;
+1<:
 1: SELECT gp_inject_fault('start_prepare', 'reset', dbid)
-     FROM gp_segment_configuration WHERE role = 'p' AND content > -1;
-1: SELECT gp_inject_fault('vacuum_ao_after_compact', 'reset', dbid)
      FROM gp_segment_configuration WHERE role = 'p' AND content > -1;
 -- At least the QE that raises the prepare error has finished its phase;
 -- peers can be canceled before they finish and need not publish a time.
@@ -52,4 +69,5 @@ SELECT bool_and(s.vacuum_count = 1 AND s.total_vacuum_time >= b.total_vacuum_tim
  WHERE s.relname = 'ao_phase_time';
 SELECT count(*) = 500 AS rows_preserved FROM ao_phase_time;
 DROP TABLE ao_phase_time, ao_time_before;
+DROP FUNCTION wait_until_ao_phase_elapsed();
 RESET gp_autostats_mode;

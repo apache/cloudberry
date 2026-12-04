@@ -2900,6 +2900,12 @@ vacuum_rel(Oid relid, RangeVar *relation, VacuumParams *params,
 			 */
 			PG_TRY();
 			{
+#ifdef FAULT_INJECTOR
+				/* Allow tests to cancel with the error handler installed. */
+				FaultInjector_InjectFaultIfSet(
+					"vacuum_rel_before_table_vacuum", DDLNotSpecified,
+					"", RelationGetRelationName(rel));
+#endif
 				table_relation_vacuum(rel, params, bstrategy);
 			}
 			PG_CATCH();
