@@ -9,6 +9,12 @@
 top_builddir = ../..
 -include $(top_builddir)/src/Makefile.global
 
+# Cloudberry: demo_cluster.sh creates the gpfdists certificates when gpfdist
+# and OpenSSL are built.  Pass the configure results it checks; make does not
+# put Makefile variables in the environment of a recipe unless exported.
+export enable_gpfdist
+export with_ssl
+
 SHELL := /usr/bin/env bash
 
 all:

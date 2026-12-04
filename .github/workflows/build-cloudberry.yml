@@ -311,6 +311,9 @@ jobs:
                                "gpcontrib/gp_internal_tools:installcheck",
                                "gpcontrib/pg_hint_plan:installcheck"]
               },
+              {"test":"ic-gpfdist",
+               "make_configs":["src/bin/gpfdist:installcheck"]
+              },
               {"test":"ic-diskquota",
                "make_configs":["gpcontrib/diskquota:installcheck"],
                "shared_preload_libraries":"diskquota-2.3"
