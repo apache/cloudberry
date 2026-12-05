@@ -247,30 +247,30 @@ IndexOnlyScan(t3 our_amazing_index)
 not used hint:
 duplication hint:
 error hint:
-                                               QUERY PLAN
+                                               QUERY PLAN                                               
 --------------------------------------------------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
    ->  Hash Join
-         Hash Cond: (t3.a = t1.a)
-         ->  Append
-               Partition Selectors: $0
-               ->  Index Only Scan using our_table_1_prt_p1_1_a_idx2 on our_table_1_prt_p1_1 t3_1
-                     Index Cond: (a < 42)
-               ->  Index Only Scan using our_table_1_prt_p1_2_a_idx2 on our_table_1_prt_p1_2 t3_2
-                     Index Cond: (a < 42)
-               ->  Index Only Scan using our_table_1_prt_p1_3_a_idx2 on our_table_1_prt_p1_3 t3_3
-                     Index Cond: (a < 42)
-               ->  Index Only Scan using our_table_1_prt_p1_4_a_idx2 on our_table_1_prt_p1_4 t3_4
-                     Index Cond: (a < 42)
-         ->  Hash
-               ->  Partition Selector (selector id: $0)
-                     ->  Hash Join
-                           Hash Cond: (t1.a = t2.a)
+         Hash Cond: (t1.a = t2.a)
+         ->  Hash Join
+               Hash Cond: (t3.a = t1.a)
+               ->  Append
+                     Partition Selectors: $0
+                     ->  Index Only Scan using our_table_1_prt_p1_1_a_idx2 on our_table_1_prt_p1_1 t3_1
+                           Index Cond: (a < 42)
+                     ->  Index Only Scan using our_table_1_prt_p1_2_a_idx2 on our_table_1_prt_p1_2 t3_2
+                           Index Cond: (a < 42)
+                     ->  Index Only Scan using our_table_1_prt_p1_3_a_idx2 on our_table_1_prt_p1_3 t3_3
+                           Index Cond: (a < 42)
+                     ->  Index Only Scan using our_table_1_prt_p1_4_a_idx2 on our_table_1_prt_p1_4 t3_4
+                           Index Cond: (a < 42)
+               ->  Hash
+                     ->  Partition Selector (selector id: $0)
                            ->  Index Only Scan using my_incredible_index on my_table t1
                                  Index Cond: (a < 42)
-                           ->  Hash
-                                 ->  Seq Scan on your_table t2
-                                       Filter: (a < 42)
+         ->  Hash
+               ->  Seq Scan on your_table t2
+                     Filter: (a < 42)
  Optimizer: Postgres query optimizer
 (23 rows)
 
@@ -1840,30 +1840,30 @@ IndexOnlyScan(t3 our_amazing_index)
 not used hint:
 duplication hint:
 error hint:
-                                               QUERY PLAN
+                                               QUERY PLAN                                               
 --------------------------------------------------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
    ->  Hash Join
-         Hash Cond: (t3.a = t1.a)
-         ->  Append
-               Partition Selectors: $0
-               ->  Index Only Scan using our_table_1_prt_p1_1_a_idx2 on our_table_1_prt_p1_1 t3_1
-                     Index Cond: (a < 42)
-               ->  Index Only Scan using our_table_1_prt_p1_2_a_idx2 on our_table_1_prt_p1_2 t3_2
-                     Index Cond: (a < 42)
-               ->  Index Only Scan using our_table_1_prt_p1_3_a_idx2 on our_table_1_prt_p1_3 t3_3
-                     Index Cond: (a < 42)
-               ->  Index Only Scan using our_table_1_prt_p1_4_a_idx2 on our_table_1_prt_p1_4 t3_4
-                     Index Cond: (a < 42)
-         ->  Hash
-               ->  Partition Selector (selector id: $0)
-                     ->  Hash Join
-                           Hash Cond: (t1.a = t2.a)
+         Hash Cond: (t1.a = t2.a)
+         ->  Hash Join
+               Hash Cond: (t3.a = t1.a)
+               ->  Append
+                     Partition Selectors: $0
+                     ->  Index Only Scan using our_table_1_prt_p1_1_a_idx2 on our_table_1_prt_p1_1 t3_1
+                           Index Cond: (a < 42)
+                     ->  Index Only Scan using our_table_1_prt_p1_2_a_idx2 on our_table_1_prt_p1_2 t3_2
+                           Index Cond: (a < 42)
+                     ->  Index Only Scan using our_table_1_prt_p1_3_a_idx2 on our_table_1_prt_p1_3 t3_3
+                           Index Cond: (a < 42)
+                     ->  Index Only Scan using our_table_1_prt_p1_4_a_idx2 on our_table_1_prt_p1_4 t3_4
+                           Index Cond: (a < 42)
+               ->  Hash
+                     ->  Partition Selector (selector id: $0)
                            ->  Index Only Scan using my_incredible_index on my_table t1
                                  Index Cond: (a < 42)
-                           ->  Hash
-                                 ->  Seq Scan on your_table t2
-                                       Filter: (a < 42)
+         ->  Hash
+               ->  Seq Scan on your_table t2
+                     Filter: (a < 42)
  Optimizer: Postgres query optimizer
 (23 rows)
 
@@ -2245,30 +2245,30 @@ IndexOnlyScan(t3 our_amazing_index)
 not used hint:
 duplication hint:
 error hint:
-                                               QUERY PLAN
+                                               QUERY PLAN                                               
 --------------------------------------------------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
    ->  Hash Join
-         Hash Cond: (t3.a = t1.a)
-         ->  Append
-               Partition Selectors: $0
-               ->  Index Only Scan using our_table_1_prt_p1_1_a_idx2 on our_table_1_prt_p1_1 t3_1
-                     Index Cond: (a < 42)
-               ->  Index Only Scan using our_table_1_prt_p1_2_a_idx2 on our_table_1_prt_p1_2 t3_2
-                     Index Cond: (a < 42)
-               ->  Index Only Scan using our_table_1_prt_p1_3_a_idx2 on our_table_1_prt_p1_3 t3_3
-                     Index Cond: (a < 42)
-               ->  Index Only Scan using our_table_1_prt_p1_4_a_idx2 on our_table_1_prt_p1_4 t3_4
-                     Index Cond: (a < 42)
-         ->  Hash
-               ->  Partition Selector (selector id: $0)
-                     ->  Hash Join
-                           Hash Cond: (t1.a = t2.a)
+         Hash Cond: (t1.a = t2.a)
+         ->  Hash Join
+               Hash Cond: (t3.a = t1.a)
+               ->  Append
+                     Partition Selectors: $0
+                     ->  Index Only Scan using our_table_1_prt_p1_1_a_idx2 on our_table_1_prt_p1_1 t3_1
+                           Index Cond: (a < 42)
+                     ->  Index Only Scan using our_table_1_prt_p1_2_a_idx2 on our_table_1_prt_p1_2 t3_2
+                           Index Cond: (a < 42)
+                     ->  Index Only Scan using our_table_1_prt_p1_3_a_idx2 on our_table_1_prt_p1_3 t3_3
+                           Index Cond: (a < 42)
+                     ->  Index Only Scan using our_table_1_prt_p1_4_a_idx2 on our_table_1_prt_p1_4 t3_4
+                           Index Cond: (a < 42)
+               ->  Hash
+                     ->  Partition Selector (selector id: $0)
                            ->  Index Only Scan using my_incredible_index on my_table t1
                                  Index Cond: (a < 42)
-                           ->  Hash
-                                 ->  Seq Scan on your_table t2
-                                       Filter: (a < 42)
+         ->  Hash
+               ->  Seq Scan on your_table t2
+                     Filter: (a < 42)
  Optimizer: Postgres query optimizer
 (23 rows)
 
