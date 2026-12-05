@@ -166,6 +166,7 @@ typedef struct LVRelState
 
 	/* Aggressive VACUUM? (must set relfrozenxid >= FreezeLimit) */
 	bool		aggressive;
+	bool		freeze_age_vacuum; /* aggressive before DISABLE_PAGE_SKIPPING */
 	/* Use visibility map to skip? (disabled by DISABLE_PAGE_SKIPPING) */
 	bool		skipwithvm;
 	/* Consider index vacuuming bypass optimization? */
@@ -206,7 +207,9 @@ typedef struct LVRelState
 	BlockNumber scanned_pages;	/* # pages examined (not skipped via VM) */
 	BlockNumber removed_pages;	/* # pages removed by relation truncation */
 	BlockNumber frozen_pages;	/* # pages with newly frozen tuples */
+	BlockNumber all_visible_pages; /* # pages newly marked all-visible in VM */
 	BlockNumber lpdead_item_pages;	/* # pages with LP_DEAD items */
+	BlockNumber dead_pages;		/* # pages with not-yet-removable tuples */
 	BlockNumber missed_dead_pages;	/* # pages with missed dead tuples */
 	BlockNumber nonempty_pages; /* actually, last nonempty page + 1 */
 
@@ -324,16 +327,16 @@ static void restore_vacuum_error_info(LVRelState *vacrel,
 /*
  * extvac_stats_start - Allocate and snapshot extended instrumentation.
  *
- * Return NULL without allocating anything unless VERBOSE is requested.
- * The caller frees a non-NULL result after reporting the phase, or its
- * vacuum memory context cleans it up on error.
+ * Return NULL without allocating anything when neither VERBOSE nor a hook
+ * consumes the measurements. The caller frees a non-NULL result after
+ * reporting the phase, or its vacuum memory context cleans it up on error.
  */
 LVExtStatCounters *
 extvac_stats_start(Relation rel, bool verbose)
 {
 	LVExtStatCounters *counters;
 
-	if (!verbose)
+	if (!verbose && set_report_vacuum_hook == NULL)
 		return NULL;
 
 	counters = palloc0(sizeof(LVExtStatCounters));
@@ -382,7 +385,8 @@ extvac_stats_end(Relation rel, LVExtStatCounters * counters,
 }
 
 /*
- * Print resource measurements for VACUUM VERBOSE.
+ * Print the same resource measurements consumed by extensions. VERBOSE is
+ * an independent consumer: no shared_preload_libraries entry is required.
  */
 void
 extvac_stats_log(Relation rel, const char *phase, const PgStat_CommonCounts *report)
@@ -423,6 +427,8 @@ extvac_stats_log(Relation rel, const char *phase, const PgStat_CommonCounts *rep
 static void
 accumulate_heap_vacuum_statistics(LVRelState *vacrel, PgStat_VacuumRelationCounts * extVacStats)
 {
+	extVacStats->type = PGSTAT_EXTVAC_TABLE;
+
 	/*
 	 * Subtract index work, including worker usage merged into the leader by
 	 * InstrAccumParallelQuery().  Serial passes contribute individually;
@@ -481,11 +487,13 @@ heap_vacuum_rel(Relation rel, VacuumParams *params,
 				minmulti_updated;
 	BlockNumber orig_rel_pages,
 				new_rel_pages,
-				new_rel_allvisible;
+				new_rel_allvisible,
+				new_rel_allfrozen;
 	PGRUsage	ru0;
 	TimestampTz starttime = 0;
 	PgStat_Counter startreadtime = 0,
 				startwritetime = 0;
+	double		startdelaytime;
 	LVExtStatCounters *extVacCounters;
 	WalUsage	startwalusage = pgWalUsage;
 	BufferUsage startbufferusage = pgBufferUsage;
@@ -498,13 +506,16 @@ heap_vacuum_rel(Relation rel, VacuumParams *params,
 	if (instrument)
 	{
 		pg_rusage_init(&ru0);
-		starttime = GetCurrentTimestamp();
 		if (track_io_timing)
 		{
 			startreadtime = pgStatBlockReadTime;
 			startwritetime = pgStatBlockWriteTime;
 		}
 	}
+
+	/* Used for instrumentation and stats report */
+	starttime = GetCurrentTimestamp();
+	startdelaytime = VacuumDelayTime;
 
 	extVacCounters = extvac_stats_start(rel, verbose);
 
@@ -593,6 +604,7 @@ heap_vacuum_rel(Relation rel, VacuumParams *params,
 	vacrel->scanned_pages = 0;
 	vacrel->removed_pages = 0;
 	vacrel->frozen_pages = 0;
+	vacrel->all_visible_pages = 0;
 	vacrel->lpdead_item_pages = 0;
 	vacrel->missed_dead_pages = 0;
 	vacrel->nonempty_pages = 0;
@@ -629,6 +641,8 @@ heap_vacuum_rel(Relation rel, VacuumParams *params,
 	 * time to time, to increase the number of dead tuples it can prune away.)
 	 */
 	vacrel->aggressive = vacuum_get_cutoffs(rel, params, &vacrel->cutoffs);
+	/* DISABLE_PAGE_SKIPPING alone must not count as a freeze-age run. */
+	vacrel->freeze_age_vacuum = vacrel->aggressive;
 	vacrel->rel_pages = orig_rel_pages = RelationGetNumberOfBlocks(rel);
 	vacrel->vistest = GlobalVisTestFor(rel);
 	/* Initialize state used to track oldest extant XID/MXID */
@@ -740,9 +754,17 @@ heap_vacuum_rel(Relation rel, VacuumParams *params,
 	 * pg_class.relpages to
 	 */
 	new_rel_pages = vacrel->rel_pages;	/* After possible rel truncation */
-	visibilitymap_count(rel, &new_rel_allvisible, NULL);
+	visibilitymap_count(rel, &new_rel_allvisible, &new_rel_allfrozen);
 	if (new_rel_allvisible > new_rel_pages)
 		new_rel_allvisible = new_rel_pages;
+
+	/*
+	 * An all-frozen block _must_ be all-visible. As such, clamp the count of
+	 * all-frozen blocks to the count of all-visible blocks. This matches the
+	 * clamping of relallvisible above.
+	 */
+	if (new_rel_allfrozen > new_rel_allvisible)
+		new_rel_allfrozen = new_rel_allvisible;
 
 	/*
 	 * Now actually update rel's pg_class entry.
@@ -752,9 +774,27 @@ heap_vacuum_rel(Relation rel, VacuumParams *params,
 	 * scan every page that isn't skipped using the visibility map.
 	 */
 	vac_update_relstats(rel, new_rel_pages, vacrel->new_live_tuples,
-						new_rel_allvisible, vacrel->nindexes > 0,
+						new_rel_allvisible,
+						vacrel->nindexes > 0,
 						vacrel->NewRelfrozenXid, vacrel->NewRelminMxid,
 						&frozenxid_updated, &minmulti_updated, false, true);
+
+	/* Core work counters are collected even without an extension hook. */
+	{
+		PgStat_VacuumStats stats = {0};
+
+		stats.tuples_deleted = vacrel->tuples_deleted;
+		stats.dead_tuples = vacrel->recently_dead_tuples + vacrel->missed_dead_tuples;
+		stats.dead_pages = vacrel->dead_pages;
+		stats.freeze_age_vacuum_count = vacrel->freeze_age_vacuum ? 1 : 0;
+		stats.tuples_frozen = vacrel->tuples_frozen;
+		stats.recently_dead_tuples = vacrel->recently_dead_tuples;
+		stats.missed_dead_tuples = vacrel->missed_dead_tuples;
+		stats.pages_scanned = vacrel->scanned_pages;
+		stats.pages_removed = vacrel->removed_pages;
+		stats.missed_dead_pages = vacrel->missed_dead_pages;
+		pgstat_report_vacuum_stats(rel, &stats);
+	}
 
 	/*
 	 * Report results to the cumulative stats system, too.
@@ -766,6 +806,12 @@ heap_vacuum_rel(Relation rel, VacuumParams *params,
 	 * soon in cases where the failsafe prevented significant amounts of heap
 	 * vacuuming.
 	 */
+	/*
+	 * The delay counter covers the whole heap_vacuum_rel() run, matching the
+	 * scope of total_vacuum_time.  In a parallel vacuum it covers the
+	 * leader's sleeps only; parallel workers account their own sleeps to the
+	 * indexes they process.
+	 */
 	if (extVacCounters != NULL)
 	{
 		PgStat_VacuumRelationCounts *extVacReport = &extVacCounters->report;
@@ -776,14 +822,17 @@ heap_vacuum_rel(Relation rel, VacuumParams *params,
 			extvac_stats_log(rel, _("heap (excluding indexes)"),
 							  &extVacReport->common);
 
+		pgstat_report_vacuum_ext(rel, extVacReport);
 		pfree(extVacCounters);
 		pfree(vacrel->extVacReportIdx);
 	}
-	pgstat_report_vacuum(RelationGetRelid(rel),
-						 rel->rd_rel->relisshared,
+	pgstat_report_vacuum(RelationGetRelid(rel), rel->rd_rel->relisshared,
 						 Max(vacrel->new_live_tuples, 0),
-						 vacrel->recently_dead_tuples +
-						 vacrel->missed_dead_tuples);
+						 vacrel->recently_dead_tuples + vacrel->missed_dead_tuples,
+						 starttime,
+						 (PgStat_Counter) rint(VacuumDelayTime - startdelaytime),
+						 VacuumFailsafeActive, vacrel->frozen_pages,
+						 vacrel->all_visible_pages);
 	pgstat_progress_end_command();
 
 	if (instrument)
@@ -882,6 +931,8 @@ heap_vacuum_rel(Relation rel, VacuumParams *params,
 								 _("new relminmxid: %u, which is %d MXIDs ahead of previous value\n"),
 								 vacrel->NewRelminMxid, diff);
 			}
+			appendStringInfo(&buf, _("pages marked all-visible: %u\n"),
+							 vacrel->all_visible_pages);
 			appendStringInfo(&buf, _("frozen: %u pages from table (%.2f%% of total) had %lld tuples frozen\n"),
 							 vacrel->frozen_pages,
 							 orig_rel_pages == 0 ? 100.0 :
@@ -918,8 +969,9 @@ heap_vacuum_rel(Relation rel, VacuumParams *params,
 					continue;
 
 				appendStringInfo(&buf,
-								 _("index \"%s\": pages: %u in total, %u newly deleted, %u currently deleted, %u reusable\n"),
+								 _("index \"%s\": tuples: %.0f removed; pages: %u in total, %u newly deleted, %u currently deleted, %u reusable\n"),
 								 indnames[i],
+								 istat->tuples_removed,
 								 istat->num_pages,
 								 istat->pages_newly_deleted,
 								 istat->pages_deleted,
@@ -1075,7 +1127,7 @@ lazy_scan_heap(LVRelState *vacrel)
 		update_vacuum_error_info(vacrel, NULL, VACUUM_ERRCB_PHASE_SCAN_HEAP,
 								 blkno, InvalidOffsetNumber);
 
-		vacuum_delay_point();
+		vacuum_delay_point(false);
 
 		/*
 		 * Regularly check if wraparound failsafe should trigger.
@@ -1299,6 +1351,12 @@ lazy_scan_heap(LVRelState *vacrel)
 			 */
 			PageSetAllVisible(page);
 			MarkBufferDirty(buf);
+			/*
+			 * Count only new VM marks, using the current bit under the heap
+			 * lock rather than the possibly stale lazy_scan_skip() result.
+			 */
+			if (!VM_ALL_VISIBLE(vacrel->rel, blkno, &vmbuffer))
+				vacrel->all_visible_pages++;
 			visibilitymap_set(vacrel->rel, blkno, buf, InvalidXLogRecPtr,
 							  vmbuffer, prunestate.visibility_cutoff_xid,
 							  flags);
@@ -1315,7 +1373,7 @@ lazy_scan_heap(LVRelState *vacrel)
 		{
 			elog(WARNING, "page is not marked all-visible but visibility map bit is set in relation \"%s\" page %u",
 				 vacrel->relname, blkno);
-			visibilitymap_clear(vacrel->rel, blkno, vmbuffer,
+			visibilitymap_clear_rel(vacrel->rel, blkno, vmbuffer,
 								VISIBILITYMAP_VALID_BITS);
 		}
 
@@ -1340,7 +1398,7 @@ lazy_scan_heap(LVRelState *vacrel)
 				 vacrel->relname, blkno);
 			PageClearAllVisible(page);
 			MarkBufferDirty(buf);
-			visibilitymap_clear(vacrel->rel, blkno, vmbuffer,
+			visibilitymap_clear_rel(vacrel->rel, blkno, vmbuffer,
 								VISIBILITYMAP_VALID_BITS);
 		}
 
@@ -1372,6 +1430,8 @@ lazy_scan_heap(LVRelState *vacrel)
 			 * safe for REDO was logged when the page's tuples were frozen.
 			 */
 			Assert(!TransactionIdIsValid(prunestate.visibility_cutoff_xid));
+			if (!VM_ALL_VISIBLE(vacrel->rel, blkno, &vmbuffer))
+				vacrel->all_visible_pages++;
 			visibilitymap_set(vacrel->rel, blkno, buf, InvalidXLogRecPtr,
 							  vmbuffer, InvalidTransactionId,
 							  VISIBILITYMAP_ALL_VISIBLE |
@@ -1538,7 +1598,7 @@ lazy_scan_skip(LVRelState *vacrel, Buffer *vmbuffer, BlockNumber next_block,
 			skipsallvis = true;
 		}
 
-		vacuum_delay_point();
+		vacuum_delay_point(false);
 		next_unskippable_block++;
 		nskippable_blocks++;
 	}
@@ -1680,6 +1740,8 @@ lazy_scan_new_or_empty(LVRelState *vacrel, Buffer buf, BlockNumber blkno,
 				log_newpage_buffer(buf, true);
 
 			PageSetAllVisible(page);
+			if (!VM_ALL_VISIBLE(vacrel->rel, blkno, &vmbuffer))
+				vacrel->all_visible_pages++;
 			visibilitymap_set(vacrel->rel, blkno, buf, InvalidXLogRecPtr,
 							  vmbuffer, InvalidTransactionId,
 							  VISIBILITYMAP_ALL_VISIBLE | VISIBILITYMAP_ALL_FROZEN);
@@ -2120,6 +2182,8 @@ retry:
 	vacrel->lpdead_items += lpdead_items;
 	vacrel->live_tuples += live_tuples;
 	vacrel->recently_dead_tuples += recently_dead_tuples;
+	if (recently_dead_tuples > 0)
+		vacrel->dead_pages++;
 }
 
 /*
@@ -2354,6 +2418,8 @@ lazy_scan_noprune(LVRelState *vacrel,
 	 */
 	vacrel->live_tuples += live_tuples;
 	vacrel->recently_dead_tuples += recently_dead_tuples;
+	if (recently_dead_tuples > 0)
+		vacrel->dead_pages++;
 	vacrel->missed_dead_tuples += missed_dead_tuples;
 	if (missed_dead_tuples > 0)
 		vacrel->missed_dead_pages++;
@@ -2641,7 +2707,7 @@ lazy_vacuum_heap_rel(LVRelState *vacrel)
 		Page		page;
 		Size		freespace;
 
-		vacuum_delay_point();
+		vacuum_delay_point(false);
 
 		blkno = ItemPointerGetBlockNumber(&vacrel->dead_items->items[index]);
 		vacrel->blkno = blkno;
@@ -2797,6 +2863,8 @@ lazy_vacuum_heap_page(LVRelState *vacrel, BlockNumber blkno, Buffer buffer,
 		}
 
 		PageSetAllVisible(page);
+		if (!VM_ALL_VISIBLE(vacrel->rel, blkno, &vmbuffer))
+			vacrel->all_visible_pages++;
 		visibilitymap_set(vacrel->rel, blkno, buffer, InvalidXLogRecPtr,
 						  vmbuffer, visibility_cutoff_xid, flags);
 	}
@@ -2932,8 +3000,21 @@ lazy_vacuum_one_index(Relation indrel, IndexBulkDeleteResult *istat,
 {
 	IndexVacuumInfo ivinfo;
 	LVSavedErrInfo saved_err_info;
+	TimestampTz istarttime = GetCurrentTimestamp();
+	double		startdelaytime = VacuumDelayTime;
+	double		prev_tuples_removed = 0;
+	BlockNumber prev_pages_newly_deleted = 0;
 	LVExtStatCounters *extVacCounters;
 
+	/*
+	 * Snapshot the running bulkdelete totals: an index may be processed
+	 * several times per vacuum, and the report below covers this pass only.
+	 */
+	if (istat != NULL)
+	{
+		prev_tuples_removed = istat->tuples_removed;
+		prev_pages_newly_deleted = istat->pages_newly_deleted;
+	}
 	extVacCounters = extvac_stats_start(indrel, vacrel->verbose);
 	ivinfo.index = indrel;
 	ivinfo.heaprel = vacrel->rel;
@@ -2958,6 +3039,16 @@ lazy_vacuum_one_index(Relation indrel, IndexBulkDeleteResult *istat,
 
 	/* Do bulk deletion */
 	istat = vac_bulkdel_one_index(&ivinfo, istat, (void *) vacrel->dead_items);
+	vacuum_report_index_stats(indrel, istat, prev_tuples_removed,
+							  prev_pages_newly_deleted, false);
+
+	/* Accumulate this pass into the index's cumulative vacuum times */
+	pgstat_report_index_vacuum_time(indrel,
+									TimestampDifferenceMilliseconds(istarttime,
+																	GetCurrentTimestamp()),
+									(PgStat_Counter) rint(VacuumDelayTime -
+														  startdelaytime),
+									IsAutoVacuumWorkerProcess());
 
 	if (extVacCounters != NULL)
 	{
@@ -2966,6 +3057,8 @@ lazy_vacuum_one_index(Relation indrel, IndexBulkDeleteResult *istat,
 		extvac_stats_end(indrel, extVacCounters, &extVacReport->common);
 		if (vacrel->verbose)
 			extvac_stats_log(indrel, _("index bulk delete"), &extVacReport->common);
+		extVacReport->type = PGSTAT_EXTVAC_INDEX;
+		pgstat_report_vacuum_ext(indrel, extVacReport);
 		accumulate_idxs_vacuum_statistics(vacrel, extVacReport);
 		pfree(extVacCounters);
 	}
@@ -2994,8 +3087,21 @@ lazy_cleanup_one_index(Relation indrel, IndexBulkDeleteResult *istat,
 {
 	IndexVacuumInfo ivinfo;
 	LVSavedErrInfo saved_err_info;
+	TimestampTz istarttime = GetCurrentTimestamp();
+	double		startdelaytime = VacuumDelayTime;
+	double		prev_tuples_removed = 0;
+	BlockNumber prev_pages_newly_deleted = 0;
 	LVExtStatCounters *extVacCounters;
 
+	/*
+	 * Snapshot the running bulkdelete totals: an index may be processed
+	 * several times per vacuum, and the report below covers this pass only.
+	 */
+	if (istat != NULL)
+	{
+		prev_tuples_removed = istat->tuples_removed;
+		prev_pages_newly_deleted = istat->pages_newly_deleted;
+	}
 	extVacCounters = extvac_stats_start(indrel, vacrel->verbose);
 	ivinfo.index = indrel;
 	ivinfo.heaprel = vacrel->rel;
@@ -3020,6 +3126,16 @@ lazy_cleanup_one_index(Relation indrel, IndexBulkDeleteResult *istat,
 							 InvalidBlockNumber, InvalidOffsetNumber);
 
 	istat = vac_cleanup_one_index(&ivinfo, istat);
+	vacuum_report_index_stats(indrel, istat, prev_tuples_removed,
+							  prev_pages_newly_deleted, true);
+
+	/* Accumulate this pass into the index's cumulative vacuum times */
+	pgstat_report_index_vacuum_time(indrel,
+									TimestampDifferenceMilliseconds(istarttime,
+																	GetCurrentTimestamp()),
+									(PgStat_Counter) rint(VacuumDelayTime -
+														  startdelaytime),
+									IsAutoVacuumWorkerProcess());
 
 	if (extVacCounters != NULL)
 	{
@@ -3028,6 +3144,8 @@ lazy_cleanup_one_index(Relation indrel, IndexBulkDeleteResult *istat,
 		extvac_stats_end(indrel, extVacCounters, &extVacReport->common);
 		if (vacrel->verbose)
 			extvac_stats_log(indrel, _("index cleanup"), &extVacReport->common);
+		extVacReport->type = PGSTAT_EXTVAC_INDEX;
+		pgstat_report_vacuum_ext(indrel, extVacReport);
 		accumulate_idxs_vacuum_statistics(vacrel, extVacReport);
 		pfree(extVacCounters);
 	}

@@ -114,6 +114,8 @@
  */
 #include "postgres.h"
 
+#include <math.h>
+
 #include "access/table.h"
 #include "access/aocs_compaction.h"
 #include "access/aomd.h"
@@ -151,24 +153,30 @@ static void vacuum_appendonly_index(Relation indexRelation,
 									Bitmapset *dead_segs,
 									int elevel,
 									BufferAccessStrategy bstrategy,
-									AOVacuumRelStats *vacrelstats);
+									AOVacuumRelStats *vacrelstats,
+									IndexBulkDeleteResult *result);
 
 static bool appendonly_tid_reaped(ItemPointer itemptr, void *state);
 
 static void vacuum_appendonly_fill_stats(Relation aorel, Snapshot snapshot, int elevel,
 										 BlockNumber *rel_pages, double *rel_tuples,
-										 double *dead_tuples, bool *relhasindex, BlockNumber *total_file_segs);
+										 int64 *dead_tuples, bool *relhasindex, BlockNumber *total_file_segs,
+										 int64 *awaiting_drop_segments);
 static int vacuum_appendonly_indexes(Relation aoRelation, int options, Bitmapset *dead_segs,
 									 BufferAccessStrategy bstrategy, AOVacuumRelStats *vacrelstats);
 static void ao_vacuum_rel_recycle_dead_segments(Relation onerel, VacuumParams *params,
 												BufferAccessStrategy bstrategy, AOVacuumRelStats *vacrelstats);
 static AOVacuumRelStats *init_vacrelstats(bool instrument);
 static void cleanup_vacrelstats(AOVacuumRelStats **vacrelstatsp);
+static void ao_report_index_vacuum_time(Relation indrel, TimestampTz starttime,
+										double startdelaytime);
 static void ao_accum_resources(PgStat_CommonCounts *dst,
 							   const PgStat_CommonCounts *src, bool subtract);
-static void ao_measure_index_resources(Relation indrel,
+static void ao_report_index_extstats(Relation indrel,
 									 LVExtStatCounters *counters,
 									 AOVacuumRelStats *vacrelstats, bool verbose);
+static void ao_report_table_extstats(Relation rel,
+									 AOVacuumRelStats *vacrelstats);
 
 static void
 ao_vacuum_rel_pre_cleanup(Relation onerel, VacuumParams *params, BufferAccessStrategy bstrategy, AOVacuumRelStats *vacrelstats)
@@ -243,7 +251,7 @@ ao_vacuum_rel_post_cleanup(Relation onerel, VacuumParams *params, BufferAccessSt
 {
 	BlockNumber	relpages;
 	double		reltuples;
-	double		deadtuples;
+	int64		deadtuples;
 	bool		relhasindex;
 	/* AO/AOCO total file segment number, use type BlockNumber to
 	 * represent same type with num_all_visible_pages in libpq.
@@ -287,7 +295,8 @@ ao_vacuum_rel_post_cleanup(Relation onerel, VacuumParams *params, BufferAccessSt
 								 &reltuples,
 								 &deadtuples,
 								 &relhasindex,
-								 &total_file_segs);
+								 &total_file_segs,
+								 &vacrelstats->awaiting_drop_segments);
 
 	/*
 	 * AO/AOCO tables have no per-tuple xmin/xmax, so freeze limits don't
@@ -308,11 +317,11 @@ ao_vacuum_rel_post_cleanup(Relation onerel, VacuumParams *params, BufferAccessSt
 						false,
 						true /* isvacuum */);
 
-	/* report results to the stats collector, too */
-	pgstat_report_vacuum(RelationGetRelid(onerel),
-						 onerel->rd_rel->relisshared,
-						 reltuples,
-						 deadtuples);
+	vacrelstats->total_file_segs = total_file_segs;
+
+	/* Report once all phase timers have been stopped. */
+	vacrelstats->live_tuples = reltuples;
+	vacrelstats->dead_tuples = deadtuples;
 
 	SIMPLE_FAULT_INJECTOR("vacuum_ao_post_cleanup_end");
 }
@@ -436,9 +445,14 @@ void
 ao_vacuum_rel(Relation rel, VacuumParams *params, BufferAccessStrategy bstrategy)
 {
 	static AOVacuumRelStats *vacrelstats = NULL;
+	instr_time	phase_start;
+	instr_time	phase_end;
+	double		phase_start_delay;
 	LVExtStatCounters *extcounters;
 	bool		verbose = (params->options & VACOPT_VERBOSE) != 0;
+	bool		extstats = verbose || (set_report_vacuum_hook != NULL);
 	PgStat_CommonCounts index_start = {0};
+	AOVacuumRelStats phase_start_stats;
 	Assert(RelationStorageIsAO(rel));
 	Assert(params != NULL);
 
@@ -475,7 +489,7 @@ ao_vacuum_rel(Relation rel, VacuumParams *params, BufferAccessStrategy bstrategy
 		}
 
 		pgstat_progress_start_command(PROGRESS_COMMAND_VACUUM, RelationGetRelid(rel));
-		vacrelstats = init_vacrelstats(verbose);
+		vacrelstats = init_vacrelstats(extstats);
 		vacrelstats->relid = RelationGetRelid(rel);
 	}
 
@@ -483,6 +497,10 @@ ao_vacuum_rel(Relation rel, VacuumParams *params, BufferAccessStrategy bstrategy
 	extcounters = extvac_stats_start(rel, verbose);
 	if (vacrelstats->extstats != NULL)
 		index_start = vacrelstats->extstats->indexes;
+	INSTR_TIME_SET_CURRENT(phase_start);
+	phase_start_delay = VacuumDelayTime;
+	/* Snapshot cumulative progress without resetting it between phases. */
+	phase_start_stats = *vacrelstats;
 
 	/*
 	 * Do the actual work --- either FULL or "lazy" vacuum
@@ -497,11 +515,26 @@ ao_vacuum_rel(Relation rel, VacuumParams *params, BufferAccessStrategy bstrategy
 		/* Do nothing here, we will launch the stages later */
 		Assert(ao_vacuum_phase == 0);
 
+	if (ao_vacuum_phase != 0)
+	{
+		INSTR_TIME_SET_CURRENT(phase_end);
+		INSTR_TIME_SUBTRACT(phase_end, phase_start);
+		/* Publish each completed phase before its QE can be replaced. */
+		pgstat_report_vacuum_phase(rel,
+			(PgStat_Counter) rint(INSTR_TIME_GET_MILLISEC(phase_end)),
+			(PgStat_Counter) rint(VacuumDelayTime - phase_start_delay));
+	}
+
 	if (vacrelstats->extstats != NULL && extcounters != NULL &&
 		ao_vacuum_phase != 0)
 	{
+		PgStat_AOVacuumPhase phase =
+			ao_vacuum_phase == VACOPT_AO_PRE_CLEANUP_PHASE ? PGSTAT_AO_PRE_CLEANUP :
+			ao_vacuum_phase == VACOPT_AO_COMPACT_PHASE ? PGSTAT_AO_COMPACTION :
+			PGSTAT_AO_POST_CLEANUP;
+
 		extvac_stats_end(rel, extcounters, &extcounters->report.common);
-		if (Gp_role != GP_ROLE_DISPATCH)
+		if (verbose && Gp_role != GP_ROLE_DISPATCH)
 		{
 			PgStat_CommonCounts phase_usage = extcounters->report.common;
 			PgStat_CommonCounts index_usage = vacrelstats->extstats->indexes;
@@ -520,16 +553,74 @@ ao_vacuum_rel(Relation rel, VacuumParams *params, BufferAccessStrategy bstrategy
 			ao_accum_resources(&phase_usage, &index_usage, true);
 			extvac_stats_log(rel, phase_name, &phase_usage);
 		}
+		/* Charge index work to its own report, not to the table's phase. */
+		ao_accum_resources(&extcounters->report.common,
+						   &vacrelstats->extstats->indexes, true);
+		ao_accum_resources(&vacrelstats->extstats->phases[phase],
+						   &extcounters->report.common, false);
+		memset(&vacrelstats->extstats->indexes, 0,
+			   sizeof(vacrelstats->extstats->indexes));
+	}
+
+	if (ao_vacuum_phase != 0)
+	{
+		PgStat_VacuumStats stats = {0};
+		int64		removed_bytes = vacrelstats->nbytes_truncated -
+			phase_start_stats.nbytes_truncated;
+		bool		final_sample = (ao_vacuum_phase == VACOPT_AO_POST_CLEANUP_PHASE);
+
+		/* Publish each completed phase before its QE can be replaced. */
+		stats.tuples_deleted = vacrelstats->num_dead_tuples -
+			phase_start_stats.num_dead_tuples;
+		stats.pages_scanned = vacrelstats->pages_scanned -
+			phase_start_stats.pages_scanned;
+		stats.compacted_segments = vacrelstats->compacted_segments -
+			phase_start_stats.compacted_segments;
+		stats.tuples_moved = vacrelstats->tuples_moved -
+			phase_start_stats.tuples_moved;
+		stats.pages_removed = removed_bytes / BLCKSZ + (removed_bytes % BLCKSZ != 0);
+		if (final_sample)
+		{
+			stats.dead_tuples = vacrelstats->dead_tuples;
+			stats.recently_dead_tuples = vacrelstats->dead_tuples;
+			stats.total_file_segs = vacrelstats->total_file_segs;
+		}
+		pgstat_report_vacuum_stats_phase(rel, &stats, final_sample);
 	}
 
 	if (ao_vacuum_phase == VACOPT_AO_POST_CLEANUP_PHASE)
 	{
+		/* Count completion once; phase timings have already been published. */
+		pgstat_report_vacuum_elapsed(RelationGetRelid(rel),
+									 rel->rd_rel->relisshared,
+									 vacrelstats->live_tuples, vacrelstats->dead_tuples,
+									 0, 0,
+									 false, 0, 0); /* AO has no failsafe mode or heap VM. */
+		if (extstats)
+			ao_report_table_extstats(rel, vacrelstats);
 		pgstat_progress_end_command();
 		cleanup_vacrelstats(&vacrelstats);
 	}
 
 	if (extcounters != NULL)
 		pfree(extcounters);
+}
+
+/*
+ * Accumulate one vacuum pass over an index of an append-optimized table
+ * into the index's cumulative vacuum and delay times, as the heap does in
+ * lazy_vacuum_one_index() and lazy_cleanup_one_index().
+ */
+static void
+ao_report_index_vacuum_time(Relation indrel, TimestampTz starttime,
+							double startdelaytime)
+{
+	pgstat_report_index_vacuum_time(indrel,
+									TimestampDifferenceMilliseconds(starttime,
+																	GetCurrentTimestamp()),
+									(PgStat_Counter) rint(VacuumDelayTime -
+														  startdelaytime),
+									IsAutoVacuumWorkerProcess());
 }
 
 /*
@@ -624,11 +715,13 @@ ao_vacuum_insert_index_tuples(ResultRelInfo *resultRelInfo, TupleTableSlot *slot
 }
 
 /*
- * Log one index pass and remember its resource usage so the enclosing AO
- * phase's VERBOSE report does not count the same work again.
+ * Report one pass over an index of an append-optimized table to
+ * set_report_vacuum_hook, as lazy_vacuum_one_index() does for the heap, and
+ * remember its resource usage, which the table's report must not count
+ * again.
  */
 static void
-ao_measure_index_resources(Relation indrel, LVExtStatCounters *counters,
+ao_report_index_extstats(Relation indrel, LVExtStatCounters *counters,
 						 AOVacuumRelStats *vacrelstats, bool verbose)
 {
 	PgStat_VacuumRelationCounts *report = &counters->report;
@@ -636,9 +729,40 @@ ao_measure_index_resources(Relation indrel, LVExtStatCounters *counters,
 	extvac_stats_end(indrel, counters, &report->common);
 	if (verbose)
 		extvac_stats_log(indrel, _("AO index vacuum"), &report->common);
+	report->type = PGSTAT_EXTVAC_INDEX;
+	pgstat_report_vacuum_ext(indrel, report);
 
 	ao_accum_resources(&vacrelstats->extstats->indexes, &report->common, false);
 	pfree(counters);
+}
+
+/*
+ * Report the vacuum of an append-optimized table, all of its phases, to
+ * set_report_vacuum_hook.
+ *
+ * Work counters are reported separately to native pgstat.  The hook carries
+ * phase resources and the extension-only awaiting-drop segment snapshot.
+ */
+static void
+ao_report_table_extstats(Relation rel, AOVacuumRelStats *vacrelstats)
+{
+	PgStat_VacuumRelationCounts report;
+
+	memset(&report, 0, sizeof(report));
+	report.type = PGSTAT_EXTVAC_TABLE;
+	for (int phase = 0; phase < PGSTAT_NUM_AO_PHASES; phase++)
+	{
+		report.table.ao_phases[phase] = vacrelstats->extstats->phases[phase];
+		ao_accum_resources(&report.common, &report.table.ao_phases[phase], false);
+	}
+	report.table.awaiting_drop_segments = vacrelstats->awaiting_drop_segments;
+
+	pgstat_report_vacuum_ext(rel, &report);
+
+	/* Insertions are an aggregate across indexes, not a per-index sample. */
+	report.type = PGSTAT_EXTVAC_DB;
+	report.common = vacrelstats->extstats->index_inserts;
+	pgstat_report_vacuum_ext(rel, &report);
 }
 
 /*
@@ -715,6 +839,8 @@ vacuum_appendonly_indexes(Relation aoRelation, int options, Bitmapset *dead_segs
 	int			i;
 	Relation   *Irel;
 	int			nindexes;
+	bool		final_cleanup =
+		(options & VACUUM_AO_PHASE_MASK) == VACOPT_AO_POST_CLEANUP_PHASE;
 
 	Assert(RelationStorageIsAO(aoRelation));
 
@@ -745,15 +871,21 @@ vacuum_appendonly_indexes(Relation aoRelation, int options, Bitmapset *dead_segs
 		{
 			for (i = 0; i < nindexes; i++)
 			{
+				TimestampTz istarttime = GetCurrentTimestamp();
+				double		startdelaytime = VacuumDelayTime;
 				LVExtStatCounters *extcounters;
+				IndexBulkDeleteResult result = {0};
 
 				extcounters = extvac_stats_start(Irel[i], elevel == INFO);
 				scan_index(Irel[i],
 						   aoRelation,
 						   elevel,
-						   bstrategy);
+						   bstrategy,
+						   &result);
+				vacuum_report_index_stats(Irel[i], &result, 0, 0, final_cleanup);
+				ao_report_index_vacuum_time(Irel[i], istarttime, startdelaytime);
 				if (extcounters != NULL)
-					ao_measure_index_resources(Irel[i], extcounters,
+					ao_report_index_extstats(Irel[i], extcounters,
 											 vacrelstats,
 											 elevel == INFO && Gp_role != GP_ROLE_DISPATCH);
 			}
@@ -762,7 +894,10 @@ vacuum_appendonly_indexes(Relation aoRelation, int options, Bitmapset *dead_segs
 		{
 			for (i = 0; i < nindexes; i++)
 			{
+				TimestampTz istarttime = GetCurrentTimestamp();
+				double		startdelaytime = VacuumDelayTime;
 				LVExtStatCounters *extcounters;
+				IndexBulkDeleteResult result = {0};
 
 				extcounters = extvac_stats_start(Irel[i], elevel == INFO);
 				vacuum_appendonly_index(Irel[i],
@@ -770,9 +905,12 @@ vacuum_appendonly_indexes(Relation aoRelation, int options, Bitmapset *dead_segs
 										dead_segs,
 										elevel,
 										bstrategy,
-										vacrelstats);
+										vacrelstats,
+										&result);
+				vacuum_report_index_stats(Irel[i], &result, 0, 0, final_cleanup);
+				ao_report_index_vacuum_time(Irel[i], istarttime, startdelaytime);
 				if (extcounters != NULL)
-					ao_measure_index_resources(Irel[i], extcounters,
+					ao_report_index_extstats(Irel[i], extcounters,
 											 vacrelstats,
 											 elevel == INFO && Gp_role != GP_ROLE_DISPATCH);
 			}
@@ -781,7 +919,7 @@ vacuum_appendonly_indexes(Relation aoRelation, int options, Bitmapset *dead_segs
 
 	vac_close_indexes(nindexes, Irel, NoLock);
 	pgstat_progress_update_param(PROGRESS_VACUUM_PHASE,
-								 ((options & VACUUM_AO_PHASE_MASK) == VACOPT_AO_POST_CLEANUP_PHASE) ?
+								 final_cleanup ?
 								 PROGRESS_VACUUM_PHASE_AO_POST_CLEANUP : PROGRESS_VACUUM_PHASE_AO_PRE_CLEANUP);
 	return nindexes;
 }
@@ -798,7 +936,8 @@ vacuum_appendonly_index(Relation indexRelation,
 						Bitmapset *dead_segs,
 						int elevel,
 						BufferAccessStrategy bstrategy,
-						AOVacuumRelStats *vacrelstats)
+						AOVacuumRelStats *vacrelstats,
+						IndexBulkDeleteResult *result)
 {
 	IndexBulkDeleteResult *stats;
 	IndexVacuumInfo ivinfo = {0};
@@ -835,6 +974,10 @@ vacuum_appendonly_index(Relation indexRelation,
 
 	if (!stats)
 		return;
+
+	/* Hand the counts of the pass to the caller, for the statistics */
+	if (result)
+		*result = *stats;
 
 	/*
 	 * Now update statistics in pg_class, but only if the index says the count
@@ -899,7 +1042,8 @@ appendonly_tid_reaped(ItemPointer itemptr, void *state)
 static void
 vacuum_appendonly_fill_stats(Relation aorel, Snapshot snapshot, int elevel,
 							 BlockNumber *rel_pages, double *rel_tuples,
-							 double *dead_tuples, bool *relhasindex, BlockNumber *total_file_segs)
+							 int64 *dead_tuples, bool *relhasindex, BlockNumber *total_file_segs,
+							 int64 *awaiting_drop_segments)
 {
 	FileSegTotals *fstotal;
 	BlockNumber nblocks;
@@ -955,6 +1099,7 @@ vacuum_appendonly_fill_stats(Relation aorel, Snapshot snapshot, int elevel,
 	*dead_tuples = hidden_tupcount;
 	*relhasindex = aorel->rd_rel->relhasindex;
 	*total_file_segs = fstotal->totalfilesegs;
+	*awaiting_drop_segments = fstotal->awaiting_drop_segments;
 
 	ereport(elevel,
 			(errmsg("\"%s\": found %.0f rows in %u pages.",
@@ -977,7 +1122,8 @@ cleanup_vacrelstats(AOVacuumRelStats **vacrelstats)
  * We use this when we have no deletions to do.
  */
 void
-scan_index(Relation indrel, Relation aorel, int elevel, BufferAccessStrategy vac_strategy)
+scan_index(Relation indrel, Relation aorel, int elevel, BufferAccessStrategy vac_strategy,
+		   IndexBulkDeleteResult *result)
 {
 	IndexBulkDeleteResult *stats;
 	IndexVacuumInfo ivinfo = {0};
@@ -1004,6 +1150,10 @@ scan_index(Relation indrel, Relation aorel, int elevel, BufferAccessStrategy vac
 
 	if (!stats)
 		return;
+
+	/* Hand the counts of the pass to the caller, for the statistics */
+	if (result)
+		*result = *stats;
 
 	/*
 	 * Now update statistics in pg_class, but only if the index says the count
