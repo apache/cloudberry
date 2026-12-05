@@ -4220,6 +4220,17 @@ setQryDistributionPolicy(ParseState *pstate, IntoClause *into, Query *qry)
 	Assert(into != NULL);
 	Assert(into->distributedBy != NULL);
 
+	/*
+	 * CREATE TABLE AS validates the column-name list while creating the
+	 * relation, but DISTRIBUTED BY needs to map those names to the query's
+	 * target list during parse analysis.  Reject an overlong list here so a
+	 * distribution key cannot index past the target list.
+	 */
+	if (list_length(into->colNames) > list_length(qry->targetList))
+		ereport(ERROR,
+				(errcode(ERRCODE_SYNTAX_ERROR),
+				 errmsg("too many column names were specified")));
+
 	dist = (DistributedBy *)into->distributedBy;
 
 	if (dist->numsegments < 0)
