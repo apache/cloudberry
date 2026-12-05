@@ -42,18 +42,22 @@
 #include "catalog/pg_type.h"
 #include "executor/spi.h"
 #include "funcapi.h"
+#include "parser/parse_type.h"
 #include "utils/array.h"
 #include "utils/builtins.h"
+#include "utils/lsyscache.h"
 #include "utils/memutils.h"
 #include "utils/tuplestore.h"
 
 #include "am_iceberg/pg_iceberg_guc.h"
 #include "am_iceberg/pg_iceberg_options.h"
+#include "am_iceberg/pg_iceberg_partition.h"
 #include "iceberg_volume_fdw/iceberg_volume_option.h"
 #include "common/dl_err.h"
 #include "common/file_system_wrapper.h"
 #include "format/arrow_builder.h"
 #include "format/arrow_decode.h"
+#include "format/decimal.h"
 #include "format/format.h"
 
 PG_FUNCTION_INFO_V1(datalake_parquet_write);
@@ -61,6 +65,7 @@ PG_FUNCTION_INFO_V1(datalake_parquet_read);
 PG_FUNCTION_INFO_V1(datalake_storage_write_text);
 PG_FUNCTION_INFO_V1(datalake_storage_read_text);
 PG_FUNCTION_INFO_V1(datalake_storage_list);
+PG_FUNCTION_INFO_V1(datalake_iceberg_transform);
 PG_FUNCTION_INFO_V1(datalake_storage_delete);
 PG_FUNCTION_INFO_V1(datalake_storage_probe);
 PG_FUNCTION_INFO_V1(datalake_storage_register_bad);
@@ -440,7 +445,14 @@ datalake_parquet_write(PG_FUNCTION_ARGS)
 					 * expanded here, where failing to do so is an ordinary
 					 * error rather than an exception crossing an ABI.
 					 */
-					if (!isnull && attr->attlen == -1)
+					if (!isnull && attr->atttypid == NUMERICOID)
+					{
+						DlDecimal128 *unscaled = palloc(sizeof(DlDecimal128));
+
+						dl_decimal_from_numeric(value, attr->atttypmod, unscaled);
+						value = PointerGetDatum(unscaled);
+					}
+					else if (!isnull && attr->attlen == -1)
 						value = PointerGetDatum(PG_DETOAST_DATUM_PACKED(value));
 
 					values[attno] = value;
@@ -664,6 +676,7 @@ datalake_parquet_read(PG_FUNCTION_ARGS)
 					rc = dl_arrow_decode_value(schema->children[attno],
 											   batch->children[attno], row,
 											   TupleDescAttr(tupdesc, attno)->atttypid,
+											   TupleDescAttr(tupdesc, attno)->atttypmod,
 											   &values[attno], &nulls[attno]);
 					if (rc != DL_OK)
 						dl_error_report(ERROR, rc, "decode_value");
@@ -964,4 +977,26 @@ datalake_storage_register_bad(PG_FUNCTION_ARGS)
 	if (rc == DL_OK)
 		PG_RETURN_TEXT_P(cstring_to_text("accepted"));
 	PG_RETURN_TEXT_P(cstring_to_text(dl_error_get()->message));
+}
+
+Datum
+datalake_iceberg_transform(PG_FUNCTION_ARGS)
+{
+	char	   *transform = text_to_cstring(PG_GETARG_TEXT_PP(0));
+	char	   *value = text_to_cstring(PG_GETARG_TEXT_PP(1));
+	char	   *type = text_to_cstring(PG_GETARG_TEXT_PP(2));
+	Oid			typid;
+	int32		typmod;
+	Oid			input;
+	Oid			ioparam;
+	Datum		datum;
+
+	parseTypeString(type, &typid, &typmod, NULL);
+	getTypeInputInfo(typid, &input, &ioparam);
+	datum = OidInputFunctionCall(input, value, ioparam, typmod);
+	if (get_typlen(typid) == -1)
+		datum = PointerGetDatum(PG_DETOAST_DATUM_PACKED(datum));
+
+	PG_RETURN_TEXT_P(cstring_to_text(pg_iceberg_transform_json(transform, typid,
+															   typmod, datum)));
 }
