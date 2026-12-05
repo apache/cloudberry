@@ -93,4 +93,10 @@ DECLARE_UNIQUE_INDEX(pg_database_datname_index, 2671, on pg_database using btree
 DECLARE_UNIQUE_INDEX_PKEY(pg_database_oid_index, 2672, on pg_database using btree(oid oid_ops));
 #define DatabaseOidIndexId	2672
 
+/*
+ * A database is set to invalid partway through being dropped.  Using
+ * datconnlimit = -2 for this purpose is backpatchable.
+ */
+#define DATCONNLIMIT_INVALID_DB	-2
+
 #endif							/* PG_DATABASE_H */
