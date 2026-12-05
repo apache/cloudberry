@@ -40,6 +40,7 @@
 #include <arrow/api.h>
 #include <arrow/c/bridge.h>
 #include <arrow/io/file.h>
+#include <arrow/util/byte_size.h>
 #include <arrow/util/compression.h>
 #include <parquet/arrow/writer.h>
 #include <parquet/properties.h>
@@ -76,7 +77,9 @@ struct ParquetWriter
 	 */
 	std::vector<std::shared_ptr<arrow::RecordBatch>> pending;
 	int64_t		pending_rows;
+	int64_t		pending_bytes;	/* the pending batches' buffers, in memory */
 	int64_t		row_group_size;
+	int64_t		row_group_bytes;	/* 0: rows alone decide */
 };
 
 /*
@@ -168,6 +171,7 @@ parquet_flush_row_group(ParquetWriter *impl)
 
 	impl->pending.clear();
 	impl->pending_rows = 0;
+	impl->pending_bytes = 0;
 
 	return impl->writer->WriteTable(*table, impl->row_group_size);
 }
@@ -203,6 +207,7 @@ parquet_writer_write_batch(FormatWriter *writer, struct ArrowArray *batch)
 			return DlArrowStatus(imported.status(), "import an Arrow batch");
 
 		int64_t		rows = (*imported)->num_rows();
+		int64_t		bytes = arrow::util::TotalBufferSize(**imported);
 
 		/*
 		 * Flush before the batch that would take the group past its size, not
@@ -210,9 +215,16 @@ parquet_writer_write_batch(FormatWriter *writer, struct ArrowArray *batch)
 		 * as a second, tiny row group -- so a batch size that does not divide
 		 * the row group size would produce exactly the file of many small row
 		 * groups this buffering exists to avoid.
+		 *
+		 * The size is in rows, and in memory when the caller bounds that too:
+		 * a row group of wide rows held until it has a million of them is a
+		 * great deal of memory, and a file whose row group has not been
+		 * written has, as far as bytes_written can tell, no size yet.
 		 */
 		if (impl->pending_rows > 0 &&
-			impl->pending_rows + rows > impl->row_group_size)
+			(impl->pending_rows + rows > impl->row_group_size ||
+			 (impl->row_group_bytes > 0 &&
+			  impl->pending_bytes + bytes > impl->row_group_bytes)))
 		{
 			arrow::Status status = parquet_flush_row_group(impl);
 
@@ -221,6 +233,7 @@ parquet_writer_write_batch(FormatWriter *writer, struct ArrowArray *batch)
 		}
 
 		impl->pending_rows += rows;
+		impl->pending_bytes += bytes;
 		impl->pending.push_back(*imported);
 	}
 	DL_ABI_GUARD_END(result, "write_batch");
@@ -267,8 +280,6 @@ parquet_writer_finish(FormatWriter **writer, FileMeta **meta)
 	if (writer == NULL || *writer == NULL)
 		return DL_ARG_ERROR("finish_writer");
 
-	if (meta != NULL)
-		*meta = NULL;			/* what a commit needs is not collected yet */
 
 	DL_ABI_GUARD_BEGIN
 	{
@@ -294,6 +305,17 @@ parquet_writer_finish(FormatWriter **writer, FileMeta **meta)
 
 		if (status.ok())
 			status = impl->writer->Close();
+
+		/* The footer is written, so the position is the file's size. */
+		if (status.ok() && meta != NULL && *meta != NULL)
+		{
+			arrow::Result<int64_t> size = impl->sink->Tell();
+
+			if (size.ok())
+				(*meta)->file_size = *size;
+			else
+				status = size.status();
+		}
 		if (status.ok())
 			status = impl->sink->Close();
 
@@ -409,7 +431,8 @@ parquet_open_writer(DatalakeFileSystem fs, const char *path, void *tupdesc_arg,
 
 		impl->path = path;
 		impl->schema = DlArrowSchemaFromTupleDesc((TupleDesc) tupdesc_arg,
-												  options != NULL ? options->field_ids : nullptr);
+												  options != NULL ? options->field_ids : nullptr,
+												  options != NULL && options->not_null_required);
 		if (impl->schema == nullptr)
 			return DL_ERR_NOT_SUPPORTED;	/* detail already recorded */
 
@@ -431,7 +454,9 @@ parquet_open_writer(DatalakeFileSystem fs, const char *path, void *tupdesc_arg,
 
 		/* Whether it was asked for or left to Parquet, this is the size. */
 		impl->row_group_size = built->max_row_group_length();
+		impl->row_group_bytes = options != NULL ? options->row_group_bytes : 0;
 		impl->pending_rows = 0;
+		impl->pending_bytes = 0;
 
 		/*
 		 * The storage layer creates it, and refuses if something is already
