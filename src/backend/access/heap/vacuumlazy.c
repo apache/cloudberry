@@ -52,7 +52,9 @@
 #include "access/xact.h"
 #include "access/xlog.h"
 #include "access/xloginsert.h"
+#include "catalog/dependency.h"
 #include "catalog/index.h"
+#include "catalog/pg_depend.h"
 #include "catalog/storage.h"
 #include "commands/dbcommands.h"
 #include "commands/progress.h"
@@ -67,6 +69,7 @@
 #include "storage/freespace.h"
 #include "storage/lmgr.h"
 #include "tcop/tcopprot.h"
+#include "utils/fmgroids.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
 #include "utils/pg_rusage.h"
@@ -463,6 +466,71 @@ accumulate_idxs_vacuum_statistics(LVRelState *vacrel,
 }
 
 /*
+ * Auxiliary heaps have no distribution policy of their own. Follow their
+ * internal ownership dependencies, including TOAST of an AO auxiliary heap,
+ * without opening the owner (which would reverse the usual lock order).
+ * Only the coordinator needs this lookup; local and single-node vacuums count.
+ */
+static bool
+vacuum_count_freeze_on_coordinator(Relation rel)
+{
+	Oid			relid = RelationGetRelid(rel);
+	char		relkind = rel->rd_rel->relkind;
+
+	if (Gp_role != GP_ROLE_DISPATCH || IS_SINGLENODE())
+		return true;
+	if (rel->rd_cdbpolicy)
+		return GpPolicyIsEntry(rel->rd_cdbpolicy);
+
+	while (relkind == RELKIND_TOASTVALUE || relkind == RELKIND_AOSEGMENTS ||
+		   relkind == RELKIND_AOBLOCKDIR || relkind == RELKIND_AOVISIMAP)
+	{
+		Relation	depRel;
+		ScanKeyData keys[2];
+		SysScanDesc scan;
+		HeapTuple	tuple;
+		Oid			owner = InvalidOid;
+
+		depRel = table_open(DependRelationId, AccessShareLock);
+		ScanKeyInit(&keys[0], Anum_pg_depend_classid,
+					BTEqualStrategyNumber, F_OIDEQ,
+					ObjectIdGetDatum(RelationRelationId));
+		ScanKeyInit(&keys[1], Anum_pg_depend_objid,
+					BTEqualStrategyNumber, F_OIDEQ, ObjectIdGetDatum(relid));
+		scan = systable_beginscan(depRel, DependDependerIndexId, true,
+								 NULL, 2, keys);
+		while (HeapTupleIsValid(tuple = systable_getnext(scan)))
+		{
+			Form_pg_depend dep = (Form_pg_depend) GETSTRUCT(tuple);
+
+			if (dep->deptype == DEPENDENCY_INTERNAL &&
+				dep->refclassid == RelationRelationId &&
+				dep->objsubid == 0 && dep->refobjsubid == 0)
+			{
+				owner = dep->refobjid;
+				break;
+			}
+		}
+		systable_endscan(scan);
+		table_close(depRel, AccessShareLock);
+		if (!OidIsValid(owner))
+			return true;
+		relid = owner;
+		relkind = get_rel_relkind(relid);
+	}
+
+	if (relid != RelationGetRelid(rel))
+	{
+		GpPolicy   *policy = GpPolicyFetch(relid);
+		bool		count = GpPolicyIsEntry(policy);
+
+		pfree(policy);
+		return count;
+	}
+	return true;
+}
+
+/*
  *	lazy_vacuum_rel_heap() -- perform VACUUM for one heap relation
  *
  *		This routine sets things up for and then calls lazy_scan_heap, where
@@ -777,8 +845,7 @@ heap_vacuum_rel(Relation rel, VacuumParams *params,
 		stats.dead_pages = vacrel->dead_pages;
 		/* The coordinator's empty copy is not another distributed vacuum. */
 		if (vacrel->freeze_age_vacuum &&
-			!(Gp_role == GP_ROLE_DISPATCH && !IS_SINGLENODE() &&
-			  rel->rd_cdbpolicy && !GpPolicyIsEntry(rel->rd_cdbpolicy)))
+			vacuum_count_freeze_on_coordinator(rel))
 			stats.freeze_age_vacuum_count = 1;
 		stats.tuples_frozen = vacrel->tuples_frozen;
 		stats.recently_dead_tuples = vacrel->recently_dead_tuples;

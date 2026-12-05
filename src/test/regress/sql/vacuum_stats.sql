@@ -102,10 +102,29 @@ SELECT relname, tuples_deleted = 100 AS deleted_matches
 SELECT tuples_deleted = 100 AS index_work_matches
   FROM gp_stat_vacuum_indexes_summary WHERE indexrelname = 'work_stats_dist_pkey';
 -- Native work-only resets preserve other counters and relation scope.
+-- Flush DML counters before taking the reset baseline. Publication is async.
+SELECT gp_stat_force_next_flush();
+DO $$
+DECLARE
+    attempt integer;
+BEGIN
+    FOR attempt IN 1..600 LOOP
+        PERFORM pg_stat_clear_snapshot();
+        PERFORM pg_stat_clear_snapshot() FROM gp_dist_random('gp_id');
+        IF (SELECT count(*) = 2 AND bool_and(ins = 2000 AND del = 100)
+              FROM (SELECT sum(n_tup_ins) AS ins, sum(n_tup_del) AS del
+                      FROM gp_stat_all_tables WHERE relname = 'work_stats_dist'
+                      GROUP BY (gp_segment_id = -1)) totals) THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.1);
+    END LOOP;
+    RAISE EXCEPTION 'DML statistics did not become visible before reset';
+END
+$$;
 CREATE TEMP TABLE work_other_before AS
-  SELECT relid, sum(n_tup_ins) AS n_tup_ins, sum(n_tup_del) AS n_tup_del,
-         sum(vacuum_count) AS vacuum_count, sum(analyze_count) AS analyze_count
-    FROM gp_stat_all_tables WHERE relname = 'work_stats_dist' GROUP BY relid
+  SELECT gp_segment_id AS instance_id, relid, n_tup_ins, n_tup_del, vacuum_count, analyze_count
+    FROM gp_stat_all_tables WHERE relname = 'work_stats_dist'
   DISTRIBUTED BY (relid);
 SELECT gp_stat_reset_vacuum_stats('work_stats_dist'::regclass);
 SELECT count(*) = (SELECT count(*) FROM gp_segment_configuration WHERE role = 'p')
@@ -117,13 +136,14 @@ SELECT tuples_deleted = 100 AS other_relation_preserved
   FROM gp_stat_vacuum_tables_summary WHERE relname = 'work_stats_repl';
 SELECT tuples_deleted = 100 AS index_preserved
   FROM gp_stat_vacuum_indexes_summary WHERE indexrelname = 'work_stats_dist_pkey';
-SELECT s.n_tup_ins = b.n_tup_ins AND s.n_tup_del = b.n_tup_del
-       AND s.vacuum_count = b.vacuum_count AND s.analyze_count = b.analyze_count
-         AS other_counters_preserved
-  FROM (SELECT relid, sum(n_tup_ins) AS n_tup_ins, sum(n_tup_del) AS n_tup_del,
-               sum(vacuum_count) AS vacuum_count, sum(analyze_count) AS analyze_count
-          FROM gp_stat_all_tables WHERE relname = 'work_stats_dist' GROUP BY relid) s
-  JOIN work_other_before b USING (relid);
+SELECT bool_and(s.relid IS NOT NULL AND b.relid IS NOT NULL
+                AND s.n_tup_ins = b.n_tup_ins AND s.n_tup_del = b.n_tup_del
+                AND s.vacuum_count = b.vacuum_count
+                AND s.analyze_count = b.analyze_count) AS other_counters_preserved
+  FROM (SELECT gp_segment_id AS instance_id, relid,
+               n_tup_ins, n_tup_del, vacuum_count, analyze_count
+          FROM gp_stat_all_tables WHERE relname = 'work_stats_dist') s
+  FULL JOIN work_other_before b USING (instance_id, relid);
 DROP TABLE work_other_before;
 DROP TABLE work_stats_dist, work_stats_repl;
 
@@ -221,3 +241,19 @@ SELECT a.columnstore, count(*) >= 2 AND sum(s.tuples_deleted) > 0 AND
                    'work_stats_aoco_repl'::regclass)
  GROUP BY a.columnstore ORDER BY a.columnstore;
 DROP TABLE work_stats_ao_repl, work_stats_aoco_repl;
+
+-- FREEZE must not count empty coordinator copies, including nested auxiliaries.
+CREATE TABLE freeze_heap (a int, b text) DISTRIBUTED BY (a);
+CREATE TABLE freeze_repl (a int, b text) DISTRIBUTED REPLICATED;
+CREATE TABLE freeze_ao (a int, b text) WITH (appendonly=true) DISTRIBUTED BY (a);
+CREATE TABLE freeze_aoco (a int, b text)
+  WITH (appendonly=true, orientation=column) DISTRIBUTED REPLICATED;
+CREATE INDEX freeze_ao_idx ON freeze_ao(a);
+CREATE INDEX freeze_aoco_idx ON freeze_aoco(a);
+SELECT gp_stat_reset_vacuum_stats();
+VACUUM (FREEZE) freeze_heap, freeze_repl, freeze_ao, freeze_aoco;
+SELECT count(*) > 0 AND bool_and(freeze_age_vacuum_count = 0) AS coordinator_freeze_zero
+  FROM pg_stat_vacuum_tables WHERE relid >= 16384;
+SELECT sum(freeze_age_vacuum_count) > 0 AS segment_freeze_counted
+  FROM gp_dist_random('pg_stat_vacuum_tables');
+DROP TABLE freeze_heap, freeze_repl, freeze_ao, freeze_aoco;

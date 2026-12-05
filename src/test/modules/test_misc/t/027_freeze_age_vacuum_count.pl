@@ -73,5 +73,16 @@ $node->safe_psql('postgres', 'VACUUM (FREEZE) freeze_age_heap');
 is($node->safe_psql('postgres', $count_sql), '1',
    'a freeze-age vacuum after reset starts a new total');
 
+# Single-node/utility vacuums must still count auxiliary heap work.
+$node->safe_psql('postgres', q{
+CREATE TABLE freeze_toast (a int, b text);
+VACUUM (FREEZE) freeze_toast;
+});
+is($node->safe_psql('postgres', q{
+SELECT v.freeze_age_vacuum_count FROM pg_stat_vacuum_tables v
+ JOIN pg_class c ON c.reltoastrelid = v.relid
+ WHERE c.oid = 'freeze_toast'::regclass
+}), '1', 'local TOAST freeze is counted');
+
 $node->stop;
 done_testing();

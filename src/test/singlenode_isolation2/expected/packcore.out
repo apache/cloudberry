@@ -24,10 +24,23 @@ corefile = cores[0] corename = os.path.basename(corefile) tarball = 'packcore-{}
 # 'packcore -b postgres core' should work test_packcore([packcore, '--binary={}'.format(postgres), corefile]) test_packcore([packcore, '--binary', postgres, corefile]) test_packcore([packcore, '-b', postgres, corefile]) finally: # WAL and other backend files use paths relative to the data directory. os.chdir(old_cwd) $$;
 DO
 
+-- Emit WAL before switching, even when already at a segment boundary.
+SELECT pg_logical_emit_message(false, 'packcore', 'before switch') IS NOT NULL AS wal_written;
+ wal_written 
+-------------
+ t           
+(1 row)
+
 -- Opening a new WAL segment must still resolve pg_wal under the data directory.
 SELECT pg_switch_wal() IS NOT NULL AS wal_available_after_packcore;
  wal_available_after_packcore 
 ------------------------------
  t                            
+(1 row)
+-- Force this backend to open the segment following the switch.
+SELECT pg_logical_emit_message(false, 'packcore', 'after switch') IS NOT NULL AS wal_written;
+ wal_written 
+-------------
+ t           
 (1 row)
 -- vi: sw=4 et :

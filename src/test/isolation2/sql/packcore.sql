@@ -122,6 +122,10 @@ stderr: {stderr}
         os.chdir(old_cwd)
 $$;
 
+-- Emit WAL before switching, even when already at a segment boundary.
+SELECT pg_logical_emit_message(false, 'packcore', 'before switch') IS NOT NULL AS wal_written;
 -- Opening a new WAL segment must still resolve pg_wal under the data directory.
 SELECT pg_switch_wal() IS NOT NULL AS wal_available_after_packcore;
+-- Force this backend to open the segment following the switch.
+SELECT pg_logical_emit_message(false, 'packcore', 'after switch') IS NOT NULL AS wal_written;
 -- vi: sw=4 et :
