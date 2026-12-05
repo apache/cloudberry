@@ -10,3 +10,11 @@ This product includes software originally developed by VMware.
 
 Greenplum Database
 Copyright (c) 2004-2020 VMware, Inc. or its affiliates. All Rights Reserved.
+
+---------------------------------------------------------------------------
+
+This product includes a file from gRPC, the health service definition in
+contrib/datalake_fdw/test/fake_agent/health.proto.
+
+gRPC (https://github.com/grpc/grpc)
+Copyright 2014 gRPC authors.

@@ -38,3 +38,31 @@ RETURNS void AS 'MODULE_PATHNAME' LANGUAGE C STRICT;
 
 CREATE FOREIGN DATA WRAPPER iceberg_volume_fdw
   VALIDATOR iceberg_volume_fdw_validator;
+
+-- The Builtin catalog's pointers: for each table of a catalog server of type
+-- 'builtin', the metadata file that is its current version.  Written on the
+-- coordinator only, from C, the way a catalog is; the segments' copies stay
+-- empty.  Read it through iceberg_builtin_heads(), which runs where the rows
+-- are.
+--
+-- database_oid is the database that created the table, which alone may use
+-- it: CREATE DATABASE ... TEMPLATE copies these rows but not the files they
+-- point at, and a copy that moved or purged them would change the original's
+-- table.
+CREATE TABLE iceberg_builtin_head (
+	relid oid NOT NULL,
+	table_uuid text NOT NULL,
+	metadata_location text NOT NULL,
+	database_oid oid NOT NULL,
+	CONSTRAINT iceberg_builtin_head_pkey PRIMARY KEY (relid)
+) DISTRIBUTED BY (relid);
+
+REVOKE ALL ON iceberg_builtin_head FROM PUBLIC;
+
+CREATE FUNCTION iceberg_builtin_heads(OUT relid regclass, OUT table_uuid text,
+									  OUT metadata_location text)
+RETURNS SETOF record
+AS 'MODULE_PATHNAME' LANGUAGE C STRICT VOLATILE
+EXECUTE ON COORDINATOR;
+
+REVOKE ALL ON FUNCTION iceberg_builtin_heads() FROM PUBLIC;
