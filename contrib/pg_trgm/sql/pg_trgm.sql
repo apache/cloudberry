@@ -74,12 +74,16 @@ select t,similarity(t,'gwertyu1988') as sml from test_trgm where t % 'gwertyu198
 select count(*) from test_trgm where t ~ '[qwerty]{2}-?[qwerty]{2}';
 
 -- check handling of indexquals that generate no searchable conditions
+-- Keep aggregation at the coordinator so this test isolates indexqual handling
+-- from the cluster's parallel-aggregate setting.
+set enable_parallel=off;
 explain (costs off)
 select count(*) from test_trgm where t like '%99%' and t like '%qwerty%';
 select count(*) from test_trgm where t like '%99%' and t like '%qwerty%';
 explain (costs off)
 select count(*) from test_trgm where t like '%99%' and t like '%qw%';
 select count(*) from test_trgm where t like '%99%' and t like '%qw%';
+reset enable_parallel;
 -- ensure that pending-list items are handled correctly, too
 create temp table t_test_trgm(t text COLLATE "C");
 create index t_trgm_idx on t_test_trgm using gin (t gin_trgm_ops);

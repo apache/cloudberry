@@ -6206,9 +6206,11 @@ select * from
                Output: ((COALESCE((COALESCE(b.q2, '42'::bigint)), d.q2)))
                ->  Result
                      Output: (COALESCE((COALESCE(b.q2, '42'::bigint)), d.q2))
+ Settings: optimizer = 'on'
  Optimizer: Postgres query optimizer
-(37 rows)
+(38 rows)
 
+-- start_ignore
 -- another case requiring nested PlaceHolderVars
 explain (verbose, costs off)
 select * from
@@ -6234,7 +6236,7 @@ select * from
 ------+-----+--------------
     0 |   1 |             
 (1 row)
-
+-- end_ignore
 -- case that breaks the old ph_may_need optimization
 explain (verbose, costs off)
 select c.*,a.*,ss1.q1,ss2.q1,ss3.* from

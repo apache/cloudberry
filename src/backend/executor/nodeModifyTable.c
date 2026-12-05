@@ -1952,9 +1952,20 @@ ExecUpdate(ModifyTableState *mtstate,
 	}
 	else
 	{
+		ItemPointerData lockedtid;
 		LockTupleMode lockmode;
 		bool		partition_constraint_failed;
 		bool		update_indexes;
+
+		/*
+		 * If we generate a new candidate tuple after EvalPlanQual testing, we
+		 * must loop back here to try again.  (We don't need to redo triggers,
+		 * however.  If there are any BEFORE triggers then trigger.c will have
+		 * done table_tuple_lock to lock the correct tuple, so there's no need
+		 * to do them again.)
+		 */
+lreplace:
+		lockedtid = *tupleid;
 
 		/*
 		 * Constraints and GENERATED expressions might reference the tableoid
@@ -1979,8 +1990,6 @@ ExecUpdate(ModifyTableState *mtstate,
 		 * triggers then trigger.c will have done table_tuple_lock to lock the
 		 * correct tuple, so there's no need to do them again.)
 		 */
-lreplace:;
-
 		/* ensure slot is independent, consider e.g. EPQ */
 		ExecMaterializeSlot(slot);
 
@@ -2149,6 +2158,14 @@ lreplace:;
 							if (unlikely(!resultRelInfo->ri_projectNewInfoValid))
 								ExecInitUpdateProjection(mtstate, resultRelInfo);
 
+							if (resultRelInfo->ri_needLockTagTuple)
+							{
+								UnlockTuple(resultRelationDesc,
+											&lockedtid, InplaceUpdateTupleLock);
+								LockTuple(resultRelationDesc,
+										  tupleid, InplaceUpdateTupleLock);
+							}
+
 							/* Fetch the most recent version of old tuple. */
 							oldSlot = resultRelInfo->ri_oldTupleSlot;
 							if (!table_tuple_fetch_row_version(resultRelationDesc,
@@ -2290,6 +2307,14 @@ ExecOnConflictUpdate(ModifyTableState *mtstate,
 	Datum		xminDatum;
 	TransactionId xmin;
 	bool		isnull;
+
+	/*
+	 * Parse analysis should have blocked ON CONFLICT for all system
+	 * relations, which includes these.  There's no fundamental obstacle to
+	 * supporting this; we'd just need to handle LOCKTAG_TUPLE like the other
+	 * ExecUpdate() caller.
+	 */
+	Assert(!resultRelInfo->ri_needLockTagTuple);
 
 	/* Determine lock mode to use */
 	lockmode = ExecUpdateLockMode(estate, resultRelInfo);
@@ -2656,6 +2681,7 @@ ExecModifyTable(PlanState *pstate)
 	PartitionTupleRouting *proute = node->mt_partition_tuple_routing;
 	List	   *relinfos = NIL;
 	ListCell   *lc;
+	bool		tuplock;
 
 	CHECK_FOR_INTERRUPTS();
 
@@ -2938,6 +2964,7 @@ ExecModifyTable(PlanState *pstate)
 								  estate, node->canSetTag, false /* splitUpdate */);
 				break;
 			case CMD_UPDATE:
+				tuplock = false;
 				if (!AttributeNumberIsValid(action_attno))
 				{
 					/* normal non-split UPDATE */
@@ -2952,6 +2979,7 @@ ExecModifyTable(PlanState *pstate)
 					oldSlot = resultRelInfo->ri_oldTupleSlot;
 					if (oldtuple != NULL)
 					{
+						Assert(!resultRelInfo->ri_needLockTagTuple);
 						/* Use the wholerow junk attr as the old tuple. */
 						ExecForceStoreHeapTuple(oldtuple, oldSlot, false);
 					}
@@ -2961,18 +2989,26 @@ ExecModifyTable(PlanState *pstate)
 						Relation	relation = resultRelInfo->ri_RelationDesc;
 
 						Assert(tupleid != NULL);
+						if (resultRelInfo->ri_needLockTagTuple)
+						{
+							LockTuple(relation, tupleid, InplaceUpdateTupleLock);
+							tuplock = true;
+						}
 						if (!table_tuple_fetch_row_version(relation, tupleid,
-														   SnapshotAny,
-														   oldSlot))
+											   SnapshotAny,
+											   oldSlot))
 							elog(ERROR, "failed to fetch tuple being updated");
 					}
 					slot = ExecGetUpdateNewTuple(resultRelInfo, planSlot,
-												 oldSlot);
+											 oldSlot);
 
 					/* Now apply the update. */
 					slot = ExecUpdate(node, resultRelInfo, tupleid, oldtuple, slot,
-									  planSlot, &node->mt_epqstate, estate,
-									  segid, node->canSetTag);
+								  planSlot, &node->mt_epqstate, estate,
+								  segid, node->canSetTag);
+					if (tuplock)
+						UnlockTuple(resultRelInfo->ri_RelationDesc, tupleid,
+									  InplaceUpdateTupleLock);
 				}
 				else if (action == DML_INSERT)
 				{
@@ -2989,12 +3025,12 @@ ExecModifyTable(PlanState *pstate)
 				else if (action == DML_DELETE)
 				{
 					slot = ExecDelete(node, resultRelInfo, tupleid, oldtuple,
-									  planSlot, &node->mt_epqstate, estate, segid,
-									  false,	/* processReturning */
-									  false,	/* canSetTag */
-									  true,	/* changingPart */
-									  true,	/* splitUpdate */
-									  NULL, NULL);
+								  planSlot, &node->mt_epqstate, estate, segid,
+								  false,	/* processReturning */
+								  false,	/* canSetTag */
+								  true,	/* changingPart */
+								  true,	/* splitUpdate */
+								  NULL, NULL);
 				}
 				else
 					ereport(ERROR, (errmsg("unknown action = %d", action)));
