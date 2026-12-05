@@ -384,6 +384,9 @@ jobs:
                                "src/test/modules/test_rbtree:install installcheck",
                                "src/test/modules/test_regex:install installcheck",
                                "src/test/modules/test_shm_mq:install installcheck"]
+              },
+              {"test": "ic-mcxt_mem_tracker",
+               "make_configs":["src/test/modules/test_mcxt_mem_tracker:installcheck"]
               }
             ]
           }'
