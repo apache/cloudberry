@@ -4666,19 +4666,21 @@ select count(*) from test_trgm where t ~ '[qwerty]{2}-?[qwerty]{2}';
 (1 row)
 
 -- check handling of indexquals that generate no searchable conditions
+-- Keep aggregation at the coordinator so this test isolates indexqual handling
+-- from the cluster's parallel-aggregate setting.
+set enable_parallel=off;
 explain (costs off)
 select count(*) from test_trgm where t like '%99%' and t like '%qwerty%';
                                        QUERY PLAN                                        
 -----------------------------------------------------------------------------------------
- Finalize Aggregate
+ Aggregate
    ->  Gather Motion 3:1  (slice1; segments: 3)
-         ->  Partial Aggregate
-               ->  Bitmap Heap Scan on test_trgm
-                     Recheck Cond: ((t ~~ '%99%'::text) AND (t ~~ '%qwerty%'::text))
-                     ->  Bitmap Index Scan on trgm_idx
-                           Index Cond: ((t ~~ '%99%'::text) AND (t ~~ '%qwerty%'::text))
+         ->  Bitmap Heap Scan on test_trgm
+               Recheck Cond: ((t ~~ '%99%'::text) AND (t ~~ '%qwerty%'::text))
+               ->  Bitmap Index Scan on trgm_idx
+                     Index Cond: ((t ~~ '%99%'::text) AND (t ~~ '%qwerty%'::text))
  Optimizer: Postgres query optimizer
-(8 rows)
+(7 rows)
 
 select count(*) from test_trgm where t like '%99%' and t like '%qwerty%';
  count 
@@ -4690,21 +4692,21 @@ explain (costs off)
 select count(*) from test_trgm where t like '%99%' and t like '%qw%';
                                      QUERY PLAN                                      
 -------------------------------------------------------------------------------------
- Finalize Aggregate
+ Aggregate
    ->  Gather Motion 3:1  (slice1; segments: 3)
-         ->  Partial Aggregate
-               ->  Bitmap Heap Scan on test_trgm
-                     Recheck Cond: ((t ~~ '%99%'::text) AND (t ~~ '%qw%'::text))
-                     ->  Bitmap Index Scan on trgm_idx
-                           Index Cond: ((t ~~ '%99%'::text) AND (t ~~ '%qw%'::text))
+         ->  Bitmap Heap Scan on test_trgm
+               Recheck Cond: ((t ~~ '%99%'::text) AND (t ~~ '%qw%'::text))
+               ->  Bitmap Index Scan on trgm_idx
+                     Index Cond: ((t ~~ '%99%'::text) AND (t ~~ '%qw%'::text))
  Optimizer: Postgres query optimizer
-(8 rows)
+(7 rows)
 
 select count(*) from test_trgm where t like '%99%' and t like '%qw%';
  count 
 -------
     19
 (1 row)
+reset enable_parallel;
 
 -- ensure that pending-list items are handled correctly, too
 create temp table t_test_trgm(t text COLLATE "C");

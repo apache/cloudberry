@@ -226,8 +226,9 @@ sub post_pg_rewind_tests
 	#partial wal file is still archived
 	wait_until_file_exists($archived_partial_wal_file, "latest partial wal file from the old timeline to be archived");
 
-	#assert that 0000100004 does not exist on primary
-	ok(!-f "$latest_wal_filepath_old_timeline", 'latest wal file from the old timeline should not exist on standby');
+	# pg_rewind preserves target WAL segments needed for recovery.
+	# They can be absent from the source after the timeline switch.
+	ok(-f "$latest_wal_filepath_old_timeline", 'latest wal file from the old timeline is preserved on primary');
 	#assert that 0000100004.done does not exist on primary
 	ok(!-f $node_primary->data_dir . $latest_done_old_timeline, 'latest done file from the old timeline should not exist on primary');
 
