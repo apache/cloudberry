@@ -30,7 +30,7 @@ all:
 	$(MAKE) -C contrib/try_convert all
 	$(MAKE) -C contrib/passwordcheck all
 	$(MAKE) -C contrib/pg_buffercache all
-ifeq ($(with_openssl), yes)
+ifeq ($(with_ssl), openssl)
 	$(MAKE) -C contrib/sslinfo all
 endif
 ifeq ($(enable_pax), yes)
@@ -84,7 +84,7 @@ install:
 ifeq ($(enable_pax), yes)
 	$(MAKE) -C contrib/pax_storage $@
 endif
-ifeq ($(with_openssl), yes)
+ifeq ($(with_ssl), openssl)
 	$(MAKE) -C contrib/sslinfo $@
 endif
 ifeq ($(enable_ic_udp2),yes)
@@ -195,7 +195,7 @@ ifeq ($(enable_pax), yes)
 ICW_TARGETS += contrib/pax_storage
 endif
 # sslinfo depends on openssl
-ifeq ($(with_openssl), yes)
+ifeq ($(with_ssl), openssl)
 ICW_TARGETS += contrib/sslinfo
 endif
 ICW_TARGETS += gpcontrib gpMgmt/bin

@@ -361,6 +361,7 @@ jobs:
                                "src/bin/pgbench:installcheck",
                                "src/bin/scripts:installcheck",
                                "src/interfaces/libpq:installcheck",
+                               "src/test/crypto:installcheck",
                                "src/test/postmaster:installcheck",
                                "src/test/modules/ssl_passphrase_callback:install installcheck",
                                "src/test/modules/test_custom_rmgrs:install installcheck",

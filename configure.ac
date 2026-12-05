@@ -1852,8 +1852,8 @@ AC_MSG_RESULT([checking whether to build with openssl-redirect... $enable_openss
 AC_SUBST(enable_openssl_redirect)
 
 if test "$enable_openssl_redirect" = yes; then
-  if test "$with_openssl" = no; then
-    AC_MSG_ERROR([--enable-openssl-redirect must specify --with-ssl])
+  if test "$with_ssl" != openssl; then
+    AC_MSG_ERROR([--enable-openssl-redirect must specify --with-ssl=openssl])
   fi
 
   AC_DEFINE([OPENSSL_ALLOW_REDIRECT], [1], [Define to 1 if you want to allow OpenSSL redirects.])

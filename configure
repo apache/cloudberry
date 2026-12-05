@@ -16035,8 +16035,8 @@ $as_echo "checking whether to build with openssl-redirect... $enable_openssl_red
 
 
 if test "$enable_openssl_redirect" = yes; then
-  if test "$with_openssl" = no; then
-    as_fn_error $? "--enable-openssl-redirect must specify --with-ssl" "$LINENO" 5
+  if test "$with_ssl" != openssl; then
+    as_fn_error $? "--enable-openssl-redirect must specify --with-ssl=openssl" "$LINENO" 5
   fi
 
 
