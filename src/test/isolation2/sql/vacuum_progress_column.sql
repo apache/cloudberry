@@ -23,9 +23,13 @@ CREATE INDEX on vacuum_progress_ao_column(j);
 2: INSERT INTO vacuum_progress_ao_column SELECT 0, i FROM generate_series(1, 100000) i;
 -- Abort so that segno 2 has dead tuples after its logical EOF
 2: ABORT;
+-- Flush in each writer: the statistics reader cannot publish another backend's
+-- pending counters, and closing a session does not wait for backend exit.
+2: SELECT pg_stat_force_next_flush();
 2q:
 -- Abort so that segno 1 has logical EOF = 0.
 1: ABORT;
+1: SELECT pg_stat_force_next_flush();
 
 -- Wait on the coordinator for the statistics of both aborted inserts, since
 -- the following pg_stat_all_tables query also runs there. Read before DELETE
