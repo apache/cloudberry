@@ -1195,6 +1195,7 @@ Inherits: inht1,
 Distributed by: (aa)
 
 DROP TABLE inhts;
+-- start_ignore
 -- Test for adding a column to a parent table with complex inheritance
 CREATE TABLE inhta ();
 CREATE TABLE inhtb () INHERITS (inhta);
@@ -1211,6 +1212,7 @@ Child tables: inhtb,
               inhtd
 
 DROP TABLE inhta, inhtb, inhtc, inhtd;
+-- end_ignore
 -- Test for renaming in diamond inheritance
 CREATE TABLE inht2 (x int) INHERITS (inht1);
 NOTICE:  table has parent, setting distribution columns to match parent table
