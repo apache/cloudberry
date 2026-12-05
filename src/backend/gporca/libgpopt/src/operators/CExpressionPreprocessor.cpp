@@ -12,7 +12,6 @@
 
 #include "gpopt/operators/CExpressionPreprocessor.h"
 
-#include "gpopt/gpdbwrappers.h"
 #include "gpos/base.h"
 #include "gpos/common/CAutoRef.h"
 #include "gpos/common/CAutoTimer.h"
@@ -3212,33 +3211,19 @@ CExpressionPreprocessor::FHashPartitionPruned(
 	pexprCnstr->Release();
 
 	// satisfies_hash_partition() over constants should always fold to a boolean,
-	// but if evaluation fails, conservatively keep the partition. PostgreSQL
-	// errors from this optional probe are cleared below, except query cancellation
-	// which must still abort the statement.
+	// but if the evaluator cannot fold it, conservatively keep the partition.
 	CExpression *pexprResult = nullptr;
-	MemoryContext oldcontext = CurrentMemoryContext;
 	GPOS_TRY
 	{
 		pexprResult = pceeval->PexprEval(pexprTest);
 	}
 	GPOS_CATCH_EX(ex)
 	{
+		// A PostgreSQL error must reach the backend error handler. Swallowing
+		// its GPOS wrapper would leave the PostgreSQL ErrorData stack populated.
 		if (GPOS_MATCH_EX(ex, gpdxl::ExmaGPDB, gpdxl::ExmiGPDBError))
 		{
-			// errfinish(ERROR) leaves CurrentMemoryContext set to ErrorContext
-			// and the ErrorData frame for the caller to clean up. This probe
-			// deliberately ignores evaluation errors, so restore the context and
-			// clear that frame before dropping the GPOS exception.
-			MemoryContextSwitchTo(oldcontext);
-
-			// Do not swallow query cancellation (including statement_timeout).
-			if (HaveCompleteError() &&
-				geterrcode() == ERRCODE_QUERY_CANCELED)
-			{
-				GPOS_RETHROW(ex);
-			}
-
-			FlushErrorState();
+			GPOS_RETHROW(ex);
 		}
 		GPOS_RESET_EX;
 	}
