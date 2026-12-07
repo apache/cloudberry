@@ -1007,6 +1007,37 @@ $node->command_checks_all(
 
 $node->psql('postgres', "DROP TABLESPACE too_long_tablespace;");
 
+# Cloudberry: the server sends the link target without the "/<dbid>"
+# suffix, so a location of 99 characters fits in the tar header and a
+# location of 100 characters does not.
+foreach my $len (99, 100)
+{
+	my $prefix = "$sys_tempdir/ts$len" . "_";
+	my $location = $prefix . ('x' x ($len - length($prefix)));
+	my $backup_dir = "$tempdir/backup_ts$len";
+	is(length($location), $len, "tablespace location has $len characters");
+
+	mkdir $location;
+	$node->safe_psql('postgres',
+		"CREATE TABLESPACE tblspc_len$len LOCATION '$location';");
+	if ($len < 100)
+	{
+		$node->command_ok(
+			[ @pg_basebackup_defs, '-D', $backup_dir, '--target-gp-dbid', '99' ],
+			"basebackup with a $len-character tablespace location");
+	}
+	else
+	{
+		$node->command_fails_like(
+			[ @pg_basebackup_defs, '-D', $backup_dir, '--target-gp-dbid', '99' ],
+			qr/symbolic link ".*" target is too long and will not be added to the backup/,
+			"basebackup with a $len-character tablespace location fails");
+	}
+	rmtree($backup_dir);
+	$node->safe_psql('postgres', "DROP TABLESPACE tblspc_len$len;");
+	rmtree($location);
+}
+
 #
 # GPDB: Exclude some files with the --exclude-from option
 #

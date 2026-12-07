@@ -1509,17 +1509,29 @@ sendDir(bbsink *sink, const char *path, int basepathlen, bool sizeonly,
 						(errcode_for_file_access(),
 						 errmsg("could not read symbolic link \"%s\": %m",
 								pathbuf)));
-			if (rllen >= MAX_TARABLE_SYMLINK_PATH_LENGTH)
+			if (rllen >= sizeof(linkpath))
 				ereport(ERROR,
 						(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
-						 errmsg("symbolic link \"%s\" target is too long and will not be added to the backup",
-								pathbuf),
-						 errdetail("The symbolic link with target \"%s\" is too long. Symlink targets with length greater than %d characters would be truncated.", pathbuf, MAX_TARABLE_SYMLINK_PATH_LENGTH)));
+						 errmsg("symbolic link \"%s\" target is too long",
+								pathbuf)));
 			linkpath[rllen] = '\0';
 
 			/* Lop off the dbid before sending the link target. */
 			char *file_sep_before_dbid_in_link_path = strrchr(linkpath, '/');
 			*file_sep_before_dbid_in_link_path = '\0';
+
+			/*
+			 * Cloudberry: check the length only after the dbid is removed.
+			 * The tar header gets the target without the dbid, so a
+			 * location that fits there must not fail because of the
+			 * "/<dbid>" suffix.
+			 */
+			if (strlen(linkpath) >= MAX_TARABLE_SYMLINK_PATH_LENGTH)
+				ereport(ERROR,
+						(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
+						 errmsg("symbolic link \"%s\" target is too long and will not be added to the backup",
+								pathbuf),
+						 errdetail("The symbolic link with target \"%s\" is too long. Symlink targets with length greater than %d characters would be truncated.", pathbuf, MAX_TARABLE_SYMLINK_PATH_LENGTH)));
 
 			size += _tarWriteHeader(sink, pathbuf + basepathlen + 1, linkpath,
 									&statbuf, sizeonly);
