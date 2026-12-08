@@ -23,30 +23,30 @@ create index bfv_tab1_idx1 on bfv_tab1 using btree(unique1);
 -- GPDB_12_MERGE_FIXME: Non default collation
 explain select * from bfv_tab1, (values(147, 'RFAAAA'), (931, 'VJAAAA')) as v (i, j)
     WHERE bfv_tab1.unique1 = v.i and bfv_tab1.stringu1 = v.j;
-                                                  QUERY PLAN                                                   
----------------------------------------------------------------------------------------------------------------
- Gather Motion 3:1  (slice1; segments: 3)  (cost=0.00..431.00 rows=1 width=256)
-   ->  Hash Join  (cost=0.00..431.00 rows=1 width=256)
-         Hash Cond: ((bfv_tab1.unique1 = "Values".column1) AND ((bfv_tab1.stringu1)::text = "Values".column2))
-         ->  Seq Scan on bfv_tab1  (cost=0.00..431.00 rows=1 width=244)
-         ->  Hash  (cost=0.00..0.00 rows=1 width=12)
-               ->  Values Scan on "Values"  (cost=0.00..0.00 rows=1 width=12)
- Optimizer: GPORCA
+                                                    QUERY PLAN                                                     
+-------------------------------------------------------------------------------------------------------------------
+ Gather Motion 3:1  (slice1; segments: 3)  (cost=0.06..93.80 rows=14 width=280)
+   ->  Hash Join  (cost=0.06..93.62 rows=5 width=280)
+         Hash Cond: ((bfv_tab1.unique1 = "*VALUES*".column1) AND (bfv_tab1.stringu1 = ("*VALUES*".column2)::text))
+         ->  Seq Scan on bfv_tab1  (cost=0.00..73.67 rows=3967 width=244)
+         ->  Hash  (cost=0.03..0.03 rows=2 width=36)
+               ->  Values Scan on "*VALUES*"  (cost=0.00..0.03 rows=2 width=36)
+ Optimizer: Postgres query optimizer
 (7 rows)
 
 set gp_enable_relsize_collection=on;
 -- GPDB_12_MERGE_FIXME: Non default collation
 explain select * from bfv_tab1, (values(147, 'RFAAAA'), (931, 'VJAAAA')) as v (i, j)
     WHERE bfv_tab1.unique1 = v.i and bfv_tab1.stringu1 = v.j;
-                                                  QUERY PLAN                                                   
----------------------------------------------------------------------------------------------------------------
- Gather Motion 3:1  (slice1; segments: 3)  (cost=0.00..431.00 rows=2 width=256)
-   ->  Hash Join  (cost=0.00..431.00 rows=1 width=256)
-         Hash Cond: ((bfv_tab1.unique1 = "Values".column1) AND ((bfv_tab1.stringu1)::text = "Values".column2))
-         ->  Seq Scan on bfv_tab1  (cost=0.00..431.00 rows=1 width=244)
-         ->  Hash  (cost=0.00..0.00 rows=1 width=12)
-               ->  Values Scan on "Values"  (cost=0.00..0.00 rows=1 width=12)
- Optimizer: GPORCA
+                                                    QUERY PLAN                                                     
+-------------------------------------------------------------------------------------------------------------------
+ Gather Motion 3:1  (slice1; segments: 3)  (cost=0.03..0.12 rows=3 width=280)
+   ->  Hash Join  (cost=0.03..0.08 rows=1 width=280)
+         Hash Cond: (("*VALUES*".column1 = bfv_tab1.unique1) AND (("*VALUES*".column2)::text = bfv_tab1.stringu1))
+         ->  Values Scan on "*VALUES*"  (cost=0.00..0.03 rows=2 width=36)
+         ->  Hash  (cost=0.01..0.01 rows=1 width=244)
+               ->  Seq Scan on bfv_tab1  (cost=0.00..0.01 rows=1 width=244)
+ Optimizer: Postgres query optimizer
 (7 rows)
 
 -- Test that we do not choose to perform an index scan if indisvalid=false.
