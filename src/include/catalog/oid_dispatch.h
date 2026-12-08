@@ -77,6 +77,8 @@ extern Oid GetNewOidForOperatorClass(Relation relation, Oid indexId, AttrNumber 
 									 Oid opcmethod, char *opcname, Oid opcnamespace);
 extern Oid GetNewOidForOperatorFamily(Relation relation, Oid indexId, AttrNumber oidcolumn,
 									  Oid opfmethod, char *opfname, Oid opfnamespace);
+extern Oid GetNewOidForParameterAcl(Relation relation, Oid indexId, AttrNumber oidcolumn,
+									char *parname);
 extern Oid GetNewOidForPolicy(Relation relation, Oid indexId, AttrNumber oidcolumn,
 							  Oid polrelid, char *polname);
 extern Oid GetNewOidForProcedure(Relation relation, Oid indexId, AttrNumber oidcolumn,
