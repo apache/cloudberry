@@ -75,16 +75,20 @@ use Test::More;
 #    xx                     t_bits: x			offset = 23		C
 #    xx xx xx xx xx xx xx xx   'a': xxxxxxxx	offset = 24		LL
 #    xx xx xx xx xx xx xx xx   'b': xxxxxxxx	offset = 32		CCCCCCCC
-#    xx xx xx xx xx xx xx xx   'c': xxxxxxxx	offset = 40		CCllLL
+#    xx xx xx xx xx xx xx xx   'c': xxxxxxxx	offset = 40		CCx2llLL
 #    xx xx xx xx xx xx xx xx      : xxxxxxxx	 ...continued
-#    xx xx                        : xx			 ...continued
+#    xx xx xx xx                  : xxxx		 ...continued
+#
+# Cloudberry: the TOAST pointer in 'c' has two bytes of alignment padding
+# (va_padding in varattrib_1b_e) between its tag and its varatt_external, so
+# it is 20 bytes rather than 18, and the tuple is 60 bytes rather than 58.
 #
 # We could choose to read and write columns 'b' and 'c' in other ways, but
 # it is convenient enough to do it this way.  We define packing code
 # constants here, where they can be compared easily against the layout.
 
-use constant HEAPTUPLE_PACK_CODE => 'LLLSSSSSCCLLCCCCCCCCCCllLL';
-use constant HEAPTUPLE_PACK_LENGTH => 58;    # Total size
+use constant HEAPTUPLE_PACK_CODE => 'LLLSSSSSCCLLCCCCCCCCCCx2llLL';
+use constant HEAPTUPLE_PACK_LENGTH => 60;    # Total size
 
 # Read a tuple of our table from a heap page.
 #
@@ -304,17 +308,12 @@ $node->safe_psql(
 	));
 
 # Need one in-progress transaction to test few corruption in HOT chains.
-# We are creating PREPARE TRANSACTION here as these will not be aborted
-# even if we stop the node.
-$node->safe_psql(
-	'postgres', qq(
-		BEGIN;
-		PREPARE TRANSACTION 'in_progress_tx';
-	));
-my $in_progress_xid = $node->safe_psql(
-	'postgres', qq(
-		SELECT transaction FROM pg_prepared_xacts;
-	));
+# Cloudberry: PostgreSQL uses a prepared transaction here, as it survives the
+# restarts below, but PREPARE TRANSACTION is not supported in utility mode.
+# Instead, the XID that the next transaction will get is read just before the
+# node is stopped for the corruption, and a background session takes that XID
+# after the node is started again and holds it while pg_amcheck runs.
+my $in_progress_xid;
 
 my $relfrozenxid = $node->safe_psql('postgres',
 	q(select relfrozenxid from pg_class where relname = 'test'));
@@ -391,6 +390,12 @@ $node->command_ok(
 # Check that pg_amcheck runs against the uncorrupted table and index without error.
 $node->command_ok([ 'pg_amcheck', '-p', $port, 'postgres' ],
 	'pg_amcheck test table and index, prior to corruption');
+
+# Cloudberry: see above.  Nothing consumes an XID from here on, and a clean
+# shutdown keeps the next XID, so the first transaction after the restart gets
+# this one.
+$in_progress_xid = $node->safe_psql('postgres',
+	q(SELECT pg_snapshot_xmax(pg_current_snapshot())));
 
 $node->stop;
 
@@ -494,7 +499,7 @@ for (my $tupidx = 0; $tupidx < $ROWCOUNT; $tupidx++)
 		$tup->{t_hoff} += 128;
 
 		push @expected,
-		  qr/${$header}data begins at offset 152 beyond the tuple length 58/,
+		  qr/${$header}data begins at offset 152 beyond the tuple length 60/,
 		  qr/${$header}tuple data should begin at byte 24, but actually begins at byte 152 \(3 attributes, no nulls\)/;
 	}
 	elsif ($offnum == 6)
@@ -750,15 +755,19 @@ close($file)
   or BAIL_OUT("close failed: $!");
 $node->start;
 
+# Cloudberry: take the XID read before the restart, and keep it in progress.
+my $in_progress_tx = $node->background_psql('postgres');
+my $got_xid = $in_progress_tx->query_safe(
+	q(BEGIN; SELECT pg_current_xact_id();));
+is($got_xid, $in_progress_xid, 'in-progress transaction has the expected XID');
+
 # Run pg_amcheck against the corrupt table with epoch=0, comparing actual
 # corruption messages against the expected messages
 $node->command_checks_all(
 	[ 'pg_amcheck', '--no-dependent-indexes', '-p', $port, 'postgres' ],
 	2, [@expected], [], 'Expected corruption message output');
-$node->safe_psql(
-	'postgres', qq(
-                        COMMIT PREPARED 'in_progress_tx';
-        ));
+$in_progress_tx->query_safe('COMMIT');
+$in_progress_tx->quit;
 
 $node->teardown_node;
 $node->clean_node;

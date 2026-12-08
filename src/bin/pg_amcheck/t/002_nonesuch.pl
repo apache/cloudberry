@@ -295,9 +295,11 @@ $node->command_checks_all(
 #########################################
 # Test that an invalid / partially dropped database won't be targeted
 
+# Cloudberry: DML on a system catalog needs allow_system_table_mods.
 $node->safe_psql(
 	'postgres', q(
 	CREATE DATABASE regression_invalid;
+	SET allow_system_table_mods = on;
 	UPDATE pg_database SET datconnlimit = -2 WHERE datname = 'regression_invalid';
 ));
 
@@ -365,11 +367,16 @@ $node->command_checks_all(
 # Test schema exclusion patterns
 
 # Check with only schema exclusion patterns
+#
+# Cloudberry: also exclude pg_ext_aux, a system schema that holds heap tables
+# and btree indexes from initdb on (the PAX catalog tables pg_pax_tables and
+# pg_pax_fastsequence).
 $node->command_checks_all(
 	[
 		'pg_amcheck', '--all', '--no-strict-names', '-S',
 		'public', '-S', 'pg_catalog', '-S',
 		'pg_toast', '-S', 'information_schema',
+		'-S', 'pg_ext_aux',
 	],
 	1,
 	[qr/^$/],
