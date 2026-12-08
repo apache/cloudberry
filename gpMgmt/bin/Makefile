@@ -90,9 +90,16 @@ PYYAML_VERSION=6.0.1
 PYGRESQL_SHA256=3bfbae14f74a2b121abcd04898a5f420899e26a285993362b1ed7e2b67944353
 PSUTIL_SHA256=0746f5f8d406af344fd547f1c8daa5f5c33dbc293bb8d6a16d80b4bb88f59372
 PYYAML_SHA256=bfdf460b1736c775f2ba9f6a92bca30bc2095067b8a9d77876d1fad6cc3b4a43
+# sha256sum comes from GNU coreutils; macOS ships shasum instead.  Both accept
+# the same "<digest>  <file>" check format.
+SHA256SUM := $(shell command -v sha256sum 2>/dev/null || { command -v shasum >/dev/null 2>&1 && echo 'shasum -a 256'; })
 
 download-python-deps:
 	@echo "--- Downloading Python dependencies for gpMgmt modules"
+	@if [ -z "$(SHA256SUM)" ]; then \
+		echo "ERROR: sha256sum or shasum is required to verify downloads" >&2; \
+		exit 1; \
+	fi
 	@mkdir -p $(PYLIB_SRC_EXT)
 	# Download psutil using curl (only if not exists)
 	@if [ ! -f $(PYLIB_SRC_EXT)/psutil-$(PSUTIL_VERSION).tar.gz ]; then \
@@ -101,7 +108,7 @@ download-python-deps:
 	else \
 		echo "psutil-$(PSUTIL_VERSION).tar.gz already exists, skipping download"; \
 	fi
-	@echo "$(PSUTIL_SHA256)  $(PYLIB_SRC_EXT)/psutil-$(PSUTIL_VERSION).tar.gz" | sha256sum -c - || { rm -f $(PYLIB_SRC_EXT)/psutil-$(PSUTIL_VERSION).tar.gz; exit 1; }
+	@echo "$(PSUTIL_SHA256)  $(PYLIB_SRC_EXT)/psutil-$(PSUTIL_VERSION).tar.gz" | $(SHA256SUM) -c - || { rm -f $(PYLIB_SRC_EXT)/psutil-$(PSUTIL_VERSION).tar.gz; exit 1; }
 	# Download PyYAML using curl (only if not exists)
 	@if [ ! -f $(PYLIB_SRC_EXT)/PyYAML-$(PYYAML_VERSION).tar.gz ]; then \
 		echo "Downloading PyYAML-$(PYYAML_VERSION).tar.gz..."; \
@@ -109,7 +116,7 @@ download-python-deps:
 	else \
 		echo "PyYAML-$(PYYAML_VERSION).tar.gz already exists, skipping download"; \
 	fi
-	@echo "$(PYYAML_SHA256)  $(PYLIB_SRC_EXT)/PyYAML-$(PYYAML_VERSION).tar.gz" | sha256sum -c - || { rm -f $(PYLIB_SRC_EXT)/PyYAML-$(PYYAML_VERSION).tar.gz; exit 1; }
+	@echo "$(PYYAML_SHA256)  $(PYLIB_SRC_EXT)/PyYAML-$(PYYAML_VERSION).tar.gz" | $(SHA256SUM) -c - || { rm -f $(PYLIB_SRC_EXT)/PyYAML-$(PYYAML_VERSION).tar.gz; exit 1; }
 	# Download PyGreSQL using curl (only if not exists)
 	@if [ ! -f $(PYLIB_SRC_EXT)/PyGreSQL-$(PYGRESQL_VERSION).tar.gz ]; then \
 		echo "Downloading PyGreSQL-$(PYGRESQL_VERSION).tar.gz..."; \
@@ -117,7 +124,7 @@ download-python-deps:
 	else \
 		echo "PyGreSQL-$(PYGRESQL_VERSION).tar.gz already exists, skipping download"; \
 	fi
-	@echo "$(PYGRESQL_SHA256)  $(PYLIB_SRC_EXT)/PyGreSQL-$(PYGRESQL_VERSION).tar.gz" | sha256sum -c - || { rm -f $(PYLIB_SRC_EXT)/PyGreSQL-$(PYGRESQL_VERSION).tar.gz; exit 1; }
+	@echo "$(PYGRESQL_SHA256)  $(PYLIB_SRC_EXT)/PyGreSQL-$(PYGRESQL_VERSION).tar.gz" | $(SHA256SUM) -c - || { rm -f $(PYLIB_SRC_EXT)/PyGreSQL-$(PYGRESQL_VERSION).tar.gz; exit 1; }
 	# Install wheel and cython for PyYAML building (only if not exists)
 	@if python3 -c "import wheel" >/dev/null 2>&1; then \
 		echo "wheel already exists, skipping installation"; \
