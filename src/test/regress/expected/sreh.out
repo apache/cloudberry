@@ -150,6 +150,28 @@ WITH error_log AS (SELECT gp_read_error_log('sreh_copy')) select count(*) from e
 (1 row)
 
 --
+-- HEADER MATCH mismatch is not a bad data row, so it is not skipped
+--
+CREATE TABLE sreh_header(id int, b int, a int) distributed by(id);
+-- wrong column names: error
+COPY sreh_header FROM STDIN WITH (FORMAT csv, HEADER MATCH) LOG ERRORS SEGMENT REJECT LIMIT 10 ROWS;
+ERROR:  column name mismatch in header line field 2: got "a", expected "b"
+CONTEXT:  COPY sreh_header, line 1: "id,a,b"
+-- wrong number of columns: error
+COPY sreh_header FROM STDIN WITH (FORMAT csv, HEADER MATCH) LOG ERRORS SEGMENT REJECT LIMIT 10 ROWS;
+ERROR:  wrong number of fields in header line: got 2, expected 3
+CONTEXT:  COPY sreh_header, line 1: "id,b"
+-- matching header: bad data rows are still skipped
+COPY sreh_header FROM STDIN WITH (FORMAT csv, HEADER MATCH) LOG ERRORS SEGMENT REJECT LIMIT 10 ROWS;
+NOTICE:  found 1 data formatting errors (1 or more input rows), rejected related input data
+SELECT id, a, b FROM sreh_header;
+ id | a  | b  
+----+----+----
+  1 | 20 | 10
+(1 row)
+
+DROP TABLE sreh_header;
+--
 -- constraint errors - data is rolled back (CHECK)
 --
 CREATE TABLE sreh_constr(a int check (a > 10));
