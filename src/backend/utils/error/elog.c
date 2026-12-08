@@ -2754,7 +2754,30 @@ check_log_destination(char **newval, void **extra, GucSource source)
 void
 assign_log_destination(const char *newval, void *extra)
 {
-	Log_destination = *((int *) extra);
+	/*
+	 * Cloudberry: the logging collector always writes the main server log,
+	 * in the format chosen by gp_log_format, and the gp_toolkit log views
+	 * and gplogfilter read that log.  So "stderr" is always on.  Of the
+	 * other destinations, only "jsonlog" is supported: it writes a copy of
+	 * each message, in JSON, to a separate .json file.  "csvlog", "syslog"
+	 * and "eventlog" are accepted but ignored, as they were when the whole
+	 * option was defunct.
+	 */
+	int			requested = *((int *) extra);
+
+	Log_destination = LOG_DESTINATION_STDERR |
+		(requested & LOG_DESTINATION_JSONLOG);
+
+	/*
+	 * Say so when a value is ignored, or a user coming from PostgreSQL may
+	 * think that it works.  Only the postmaster reports it, so the message
+	 * appears once per start or reload and not once per process.
+	 */
+	if ((requested & ~(LOG_DESTINATION_STDERR | LOG_DESTINATION_JSONLOG)) &&
+		IsPostmasterEnvironment && !IsUnderPostmaster)
+		ereport(LOG,
+				(errmsg("\"log_destination\" values other than \"stderr\" and \"jsonlog\" are ignored"),
+				 errdetail("The server log is always written in the format set by gp_log_format.")));
 }
 
 /*
@@ -4533,6 +4556,16 @@ send_message_to_server_log(ErrorData *edata)
 				write_syslogger_in_csv(edata, false);
 			}
 
+			/*
+			 * Cloudberry: the CSV log is written above, so we return early
+			 * and do not reach the jsonlog code below.  Write the JSON copy
+			 * here.  Before the logging collector is running there is no
+			 * JSON file, and the message is already in the main log.
+			 */
+			if ((Log_destination & LOG_DESTINATION_JSONLOG) &&
+				(redirection_done || MyBackendType == B_LOGGER))
+				write_jsonlog(edata);
+
 			return;
 		}
 	}
@@ -4852,7 +4885,9 @@ write_pipe_chunks(char *data, int len, int dest)
 	p.hdr.thid = mythread();
 	p.hdr.main_thid = mainthread();
 	p.hdr.chunk_no = 0;
-	p.hdr.log_format = (dest == LOG_DESTINATION_CSVLOG ? 'c' : 't');
+	/* Cloudberry: 'j' tells the logging collector to use the JSON file */
+	p.hdr.log_format = (dest == LOG_DESTINATION_CSVLOG ? 'c' :
+						dest == LOG_DESTINATION_JSONLOG ? 'j' : 't');
 	p.hdr.is_segv_msg = 'f';
 	p.hdr.next = -1;
 

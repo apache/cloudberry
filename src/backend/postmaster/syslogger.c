@@ -91,9 +91,11 @@ static bool pipe_eof_seen = false;
 static bool rotation_disabled = false;
 static FILE *syslogFile = NULL;
 static FILE *csvlogFile = NULL;
+static FILE *jsonlogFile = NULL;
 NON_EXEC_STATIC pg_time_t first_syslogger_file_time = 0;
 static char *last_file_name = NULL;
 static char *last_csv_file_name = NULL;
+static char *last_json_file_name = NULL;
 
 /*
  * Buffers for saving partial messages from different backends.
@@ -138,7 +140,8 @@ ignore_returned_result(long long int result)
 static bool chunk_is_postgres_chunk(PipeProtoHeader *hdr)
 {
     return hdr->zero == 0 && hdr->pid != 0 && hdr->thid != 0 &&
-		(hdr->log_format == 't' || hdr->log_format == 'c') &&
+		(hdr->log_format == 't' || hdr->log_format == 'c' ||
+		 hdr->log_format == 'j') &&
 		(hdr->is_last == 't' || hdr->is_last == 'f');
 }
 
@@ -166,6 +169,7 @@ static bool logfile_rotate(bool time_based_rotation, bool size_based_rotation, c
 						   const char *log_directory, const char *log_filename,
                            FILE **fh, char **last_log_file_name);
 static char *logfile_getname(pg_time_t timestamp, const char *suffix, const char *log_directory, const char *log_file_pattern);
+static bool jsonlog_rotate(bool time_based_rotation, bool size_based_rotation);
 static void set_next_rotation_time(void);
 static void sigUsr1Handler(SIGNAL_ARGS);
 static void update_metainfo_datafile(void);
@@ -299,6 +303,8 @@ SysLoggerMain(int argc, char *argv[])
 	last_file_name = logfile_getname(first_syslogger_file_time, NULL, Log_directory, Log_filename);
 	if (csvlogFile != NULL)
 		last_csv_file_name = logfile_getname(first_syslogger_file_time, ".csv", Log_directory, Log_filename);
+	if (jsonlogFile != NULL)
+		last_json_file_name = logfile_getname(first_syslogger_file_time, ".json", Log_directory, Log_filename);
 
 	/* remember active logfile parameters */
 	currentLogDir = pstrdup(Log_directory);
@@ -394,6 +400,11 @@ SysLoggerMain(int argc, char *argv[])
 				(csvlogFile != NULL))
 				rotation_requested = true;
 
+			/* Likewise for JSONLOG output */
+			if (((Log_destination & LOG_DESTINATION_JSONLOG) != 0) !=
+				(jsonlogFile != NULL))
+				rotation_requested = true;
+
 			/*
 			 * If rotation time parameter changed, reset next rotation time,
 			 * but don't immediately force a rotation.
@@ -447,6 +458,12 @@ SysLoggerMain(int argc, char *argv[])
 				rotation_requested = true;
 				size_rotation_for |= LOG_DESTINATION_CSVLOG;
 			}
+			if (jsonlogFile != NULL &&
+				ftell(jsonlogFile) >= Log_RotationSize * 1024L)
+			{
+				rotation_requested = true;
+				size_rotation_for |= LOG_DESTINATION_JSONLOG;
+			}
 		}
 
 		all_rotations_occurred = rotation_requested;
@@ -458,7 +475,8 @@ SysLoggerMain(int argc, char *argv[])
 			 * was sent by pg_rotate_logfile() or "pg_ctl logrotate".
 			 */
 			if (!time_based_rotation && size_rotation_for == 0)
-				size_rotation_for = LOG_DESTINATION_STDERR | LOG_DESTINATION_CSVLOG;
+				size_rotation_for = LOG_DESTINATION_STDERR | LOG_DESTINATION_CSVLOG |
+					LOG_DESTINATION_JSONLOG;
 
 			rotation_requested = false;
 
@@ -470,6 +488,9 @@ SysLoggerMain(int argc, char *argv[])
 				logfile_rotate(time_based_rotation, (size_rotation_for & LOG_DESTINATION_CSVLOG) != 0,
 							   ".csv", Log_directory, Log_filename,
 							   &csvlogFile, &last_csv_file_name);
+			all_rotations_occurred &=
+				jsonlog_rotate(time_based_rotation,
+							   (size_rotation_for & LOG_DESTINATION_JSONLOG) != 0);
 		}
 
 		/*
@@ -689,6 +710,16 @@ SysLogger_Start(void)
 		pfree(filename);
 	}
 
+	/* Likewise for the initial JSON log file, if that's enabled */
+	if (Log_destination & LOG_DESTINATION_JSONLOG)
+	{
+		filename = logfile_getname(first_syslogger_file_time, ".json", Log_directory, Log_filename);
+
+		jsonlogFile = logfile_open(filename, "a", false);
+
+		pfree(filename);
+	}
+
 #ifdef EXEC_BACKEND
 	switch ((sysloggerPid = syslogger_forkexec()))
 #else
@@ -785,6 +816,11 @@ SysLogger_Start(void)
 			{
 				fclose(csvlogFile);
 				csvlogFile = NULL;
+			}
+			if (jsonlogFile != NULL)
+			{
+				fclose(jsonlogFile);
+				jsonlogFile = NULL;
 			}
 			return (int) sysloggerPid;
 	}
@@ -1329,6 +1365,11 @@ void syslogger_log_chunk_data(PipeProtoHeader* p, char *data, int len)
 		/* text format chunk data always ended with '\0' */
 		write_syslogger_file(data, len, LOG_DESTINATION_STDERR);
 	}
+	else if (p->log_format == 'j')
+	{
+		/* Cloudberry: a JSON copy of a message, see write_jsonlog() */
+		write_syslogger_file(data, len, LOG_DESTINATION_JSONLOG);
+	}
 	else 
 	{
 		GpErrorData errorData;
@@ -1759,6 +1800,19 @@ void write_syslogger_file_binary(const char *buffer, int count, int destination)
 	 * destination should always be LOG_DESTINATION_CSVLOG
 	 * or LOG_DESTINATION_STDERR.
 	 */
+	/*
+	 * Cloudberry: JSON output is only a copy of what the main log already
+	 * has, and the main log must stay parseable by the gp_toolkit log views
+	 * and gplogfilter.  So if jsonlogFile is not open, drop the JSON data
+	 * instead of falling back to syslogFile as PostgreSQL does.
+	 */
+	if (destination == LOG_DESTINATION_JSONLOG)
+	{
+		if (jsonlogFile != NULL)
+			write_binary_to_file(buffer, count, jsonlogFile);
+		return;
+	}
+
 	logfile = (destination == LOG_DESTINATION_CSVLOG &&
 			   csvlogFile != NULL) ? csvlogFile : syslogFile;
 
@@ -2066,6 +2120,77 @@ logfile_rotate(bool time_based_rotation, bool size_based_rotation,
 
 
 /*
+ * Cloudberry: open, rotate or close the JSON log file.
+ *
+ * This follows the PostgreSQL rules for the csvlog file: if JSONLOG output
+ * was just turned on, open the file even if no rotation is due, appending
+ * to it; if it was just turned off, close the file.  Returns false if a
+ * needed file could not be opened, like logfile_rotate().
+ */
+static bool
+jsonlog_rotate(bool time_based_rotation, bool size_based_rotation)
+{
+	char	   *filename;
+	pg_time_t	fntime;
+	FILE	   *fh;
+
+	if (!(Log_destination & LOG_DESTINATION_JSONLOG))
+	{
+		if (jsonlogFile != NULL)
+		{
+			/* JSONLOG was just turned off, so close the old file */
+			fclose(jsonlogFile);
+			jsonlogFile = NULL;
+			if (last_json_file_name != NULL)
+				pfree(last_json_file_name);
+			last_json_file_name = NULL;
+		}
+		return true;
+	}
+
+	if (jsonlogFile != NULL && !time_based_rotation && !size_based_rotation)
+		return true;
+
+	if (time_based_rotation)
+		fntime = next_rotation_time;
+	else
+		fntime = time(NULL);
+	filename = logfile_getname(fntime, ".json", Log_directory, Log_filename);
+
+	if (Log_truncate_on_rotation && time_based_rotation &&
+		last_json_file_name != NULL &&
+		strcmp(filename, last_json_file_name) != 0)
+		fh = logfile_open(filename, "w", true);
+	else
+		fh = logfile_open(filename, "a", true);
+
+	if (!fh)
+	{
+		/* See logfile_rotate() */
+		if (errno != ENFILE && errno != EMFILE)
+		{
+			ereport(LOG,
+					(errmsg("disabling automatic rotation (use SIGHUP to re-enable)")));
+			rotation_disabled = true;
+		}
+		pfree(filename);
+		return false;
+	}
+
+	if (jsonlogFile != NULL)
+		fclose(jsonlogFile);
+	jsonlogFile = fh;
+
+	/* instead of pfree'ing filename, remember it for next time */
+	if (last_json_file_name != NULL)
+		pfree(last_json_file_name);
+	last_json_file_name = filename;
+
+	return true;
+}
+
+
+/*
  * construct logfile name using timestamp information
  *
  * In Postgres, if suffix isn't NULL, append it to the name, replacing any ".log"
@@ -2084,6 +2209,7 @@ logfile_getname(pg_time_t timestamp, const char *suffix,
 	char	   *tmp_suffix;
 #define CSV_SUFFIX ".csv"
 #define LOG_SUFFIX ".log"
+#define JSON_SUFFIX ".json"
 
 	filename = palloc(MAXPGPATH);
 
@@ -2126,6 +2252,20 @@ logfile_getname(pg_time_t timestamp, const char *suffix,
 	if (gp_log_format == 1 && pg_strcasecmp(tmp_suffix, CSV_SUFFIX) != 0)
 	{
 		snprintf(tmp_suffix, sizeof(CSV_SUFFIX), CSV_SUFFIX);
+	}
+
+	/*
+	 * Cloudberry: the JSON log uses the main log file's name, with ".json"
+	 * in place of its ".csv" or ".log" suffix, or appended if it has
+	 * neither.
+	 */
+	if (suffix != NULL && strcmp(suffix, JSON_SUFFIX) == 0)
+	{
+		if (pg_strcasecmp(tmp_suffix, CSV_SUFFIX) != 0 &&
+			pg_strcasecmp(tmp_suffix, LOG_SUFFIX) != 0)
+			tmp_suffix = filename + strlen(filename);
+		snprintf(tmp_suffix, MAXPGPATH - (tmp_suffix - filename),
+				 JSON_SUFFIX);
 	}
 
 	return filename;
@@ -2176,7 +2316,8 @@ update_metainfo_datafile(void)
 	mode_t		oumask;
 
 	if (!(Log_destination & LOG_DESTINATION_STDERR) &&
-		!(Log_destination & LOG_DESTINATION_CSVLOG))
+		!(Log_destination & LOG_DESTINATION_CSVLOG) &&
+		!(Log_destination & LOG_DESTINATION_JSONLOG))
 	{
 		if (unlink(LOG_METAINFO_DATAFILE) < 0 && errno != ENOENT)
 			ereport(LOG,
@@ -2225,6 +2366,19 @@ update_metainfo_datafile(void)
 	if (last_csv_file_name && (Log_destination & LOG_DESTINATION_CSVLOG))
 	{
 		if (fprintf(fh, "csvlog %s\n", last_csv_file_name) < 0)
+		{
+			ereport(LOG,
+					(errcode_for_file_access(),
+					 errmsg("could not write file \"%s\": %m",
+							LOG_METAINFO_DATAFILE_TMP)));
+			fclose(fh);
+			return;
+		}
+	}
+
+	if (last_json_file_name && (Log_destination & LOG_DESTINATION_JSONLOG))
+	{
+		if (fprintf(fh, "jsonlog %s\n", last_json_file_name) < 0)
 		{
 			ereport(LOG,
 					(errcode_for_file_access(),
