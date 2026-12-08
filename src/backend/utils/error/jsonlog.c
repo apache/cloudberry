@@ -16,6 +16,8 @@
 #include "postgres.h"
 
 #include "access/xact.h"
+#include "cdb/cdbtm.h"
+#include "cdb/cdbvars.h"
 #include "libpq/libpq.h"
 #include "lib/stringinfo.h"
 #include "miscadmin.h"
@@ -116,6 +118,7 @@ write_jsonlog(ErrorData *edata)
 
 	/* static counter for line numbers */
 	static long log_line_number = 0;
+	char		log_time_buf[128];
 
 	/* Has the counter been reset in the current process? */
 	static int	log_my_pid = 0;
@@ -140,6 +143,28 @@ write_jsonlog(ErrorData *edata)
 
 	/* timestamp with milliseconds */
 	log_time = get_formatted_log_time();
+
+	/*
+	 * Cloudberry: get_formatted_log_time() leaves room for microseconds but
+	 * fills in milliseconds only, so several spaces precede the time zone.
+	 * Keep one, so that the value parses as an ordinary timestamp.
+	 */
+	{
+		const char *src = log_time;
+		char	   *dst = log_time_buf;
+
+		while (*src && dst < log_time_buf + sizeof(log_time_buf) - 1)
+		{
+			if (*src == ' ' && src[1] == ' ')
+			{
+				src++;
+				continue;
+			}
+			*dst++ = *src++;
+		}
+		*dst = '\0';
+		log_time = log_time_buf;
+	}
 
 	/*
 	 * First property does not use appendJSONKeyValue as it does not have
@@ -288,6 +313,30 @@ write_jsonlog(ErrorData *edata)
 	/* query id */
 	appendJSONKeyValueFmt(&buf, "query_id", false, "%lld",
 						  (long long) pgstat_get_my_query_id());
+
+	/*
+	 * Cloudberry: the MPP fields that the main CSV log also has, so that a
+	 * message can be tied to its session, command, segment and slice.
+	 */
+	{
+		appendJSONKeyValueFmt(&buf, "gp_session_id", false, "%d",
+							  gp_session_id);
+		appendJSONKeyValueFmt(&buf, "gp_command_count", false, "%d",
+							  gp_command_count);
+		appendJSONKeyValueFmt(&buf, "gp_segment_id", false, "%d",
+							  GpIdentity.segindex);
+		appendJSONKeyValueFmt(&buf, "slice_id", false, "%d",
+							  currentSliceId);
+		/* as in write_message_to_server_log(), not in the logger itself */
+		if (MyBackendType != B_LOGGER)
+		{
+			DistributedTransactionId dist_xid = getDistributedTransactionId();
+
+			if (dist_xid != InvalidDistributedTransactionId)
+				appendJSONKeyValueFmt(&buf, "dist_txid", false, UINT64_FORMAT,
+									  (uint64) dist_xid);
+		}
+	}
 
 	/* Finish string */
 	appendStringInfoChar(&buf, '}');
