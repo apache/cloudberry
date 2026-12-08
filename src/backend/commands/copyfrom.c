@@ -3220,6 +3220,16 @@ HandleCopyError(CopyFromState cstate)
 		/* re-throw error and abort */
 		PG_RE_THROW();
 	}
+	/*
+	 * HEADER MATCH verifies the file's layout, so a mismatch is not a bad
+	 * data row. Skipping it would load the data by position into the wrong
+	 * columns.
+	 */
+	if (cstate->opts.header_line == COPY_HEADER_MATCH && cstate->cur_lineno == 1)
+	{
+		/* re-throw error and abort */
+		PG_RE_THROW();
+	}
 	/* SREH must only handle data errors. all other errors must not be caught */
 	if (ERRCODE_TO_CATEGORY(elog_geterrcode()) != ERRCODE_DATA_EXCEPTION)
 	{
