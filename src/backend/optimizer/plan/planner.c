@@ -2707,8 +2707,18 @@ grouping_planner(PlannerInfo *root, double tuple_fraction)
 		{
 			Path	   *partial_path = (Path *) lfirst(lc);
 
-			if (CdbPathLocus_IsPartitioned(partial_path->locus) &&
-				(limit_needed(parse) || must_gather))
+			/*
+			 * A SegmentGeneralWorkers path (parallel scan of a replicated
+			 * table) is split among the workers of a segment, so like a
+			 * partitioned path it must be gathered to a single stream before
+			 * the final Limit. Otherwise the Limit would end up above the
+			 * final Motion (e.g. a Redistribute Motion for CTAS ... DISTRIBUTED
+			 * BY) and be applied once per receiving segment.
+			 */
+			if ((CdbPathLocus_IsPartitioned(partial_path->locus) &&
+				 (limit_needed(parse) || must_gather)) ||
+				(CdbPathLocus_IsSegmentGeneralWorkers(partial_path->locus) &&
+				 limit_needed(parse)))
 			{
 				CdbPathLocus locus;
 				List	   *pathkeys;

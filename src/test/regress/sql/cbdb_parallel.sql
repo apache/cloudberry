@@ -1208,6 +1208,28 @@ select count(*) from (pj_t1 full join pj_t2 using (id)) fj full join pj_t3 using
 
 abort;
 
+--
+-- CTAS ... ORDER BY ... LIMIT from a parallel scan of a replicated table.
+-- The SegmentGeneralWorkers path must be gathered before the Limit, and the
+-- Limit must run below the Redistribute Motion to the target distribution;
+-- otherwise every receiving segment applies the Limit and we get
+-- numsegments * LIMIT rows.
+--
+begin;
+create table rt_limit(x int) with(parallel_workers=2) distributed replicated;
+insert into rt_limit select i from generate_series(1, 100000) i;
+analyze rt_limit;
+set local optimizer = off;
+set local enable_parallel = on;
+set local parallel_setup_cost = 0;
+set local min_parallel_table_scan_size = 0;
+set local max_parallel_workers_per_gather = 2;
+explain (costs off)
+create table rt_limit_ctas as select x from rt_limit order by x limit 50 distributed by (x);
+create table rt_limit_ctas as select x from rt_limit order by x limit 50 distributed by (x);
+select count(*), count(distinct x), min(x), max(x) from rt_limit_ctas;
+abort;
+
 -- start_ignore
 drop schema test_parallel cascade;
 -- end_ignore
