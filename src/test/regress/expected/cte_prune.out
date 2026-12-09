@@ -1744,6 +1744,81 @@ select * from x where f1 = 1;
   1
 (2 rows)
 
+-- The alias needs the source column even when neither consumer selects it by name.
+create temp table cte_alias_client (id bigint, clienttype varchar(15))
+using ao_column distributed by (id);
+insert into cte_alias_client values (1, 'Retail'), (2, 'Corporate');
+create temp table cte_alias_account (accountid bigint, clientid bigint, rid bigint)
+using ao_column distributed by (rid);
+insert into cte_alias_account values (1, 2, 1), (2, null, 2);
+\pset format unaligned
+with clients as (
+    select id, clienttype, clienttype as clienttype_alias
+    from cte_alias_client
+)
+select r.rid, b.clienttype_alias
+from cte_alias_account r
+join clients a on a.id = r.accountid
+left join clients b on b.id = r.clientid
+order by r.rid;
+rid|clienttype_alias
+1|Corporate
+2|
+(2 rows)
+\pset format aligned
+-- Check the scan projection with GPORCA even in the planner regression run.
+begin;
+set local optimizer = on;
+set local optimizer_cte_inlining = off;
+create function pg_temp.cte_alias_plan(query text) returns jsonb
+language plpgsql as $$
+declare
+    plan jsonb;
+begin
+    execute 'explain (verbose, costs off, format json) ' || query into plan;
+    return plan;
+end
+$$;
+set local optimizer_trace_fallback = off;
+\pset format unaligned
+select plan #>> '{0,Settings,Optimizer}' = 'GPORCA'
+    and jsonb_path_exists(plan, '$.** ? (@."Relation Name" == "cte_alias_client")."Output"')
+    and not jsonb_path_exists(plan,
+        '$.** ? (@."Relation Name" == "cte_alias_client")."Output"[*] ? (@ like_regex "clienttype$")')
+    as unused_source_pruned
+from pg_temp.cte_alias_plan($query$
+    with src as (
+        select id, clienttype from cte_alias_client
+    ), clients as (
+        select id, clienttype, clienttype as clienttype_alias from src
+    )
+    select r.rid, b.id, s.id
+    from cte_alias_account r
+    join clients a on a.id = r.accountid
+    left join clients b on b.id = r.clientid
+    left join src s on s.id = r.rid
+$query$) as plan;
+unused_source_pruned
+t
+(1 row)
+set local optimizer_trace_fallback = on;
+with src as (
+    select id, clienttype, clienttype as src_alias from cte_alias_client
+), clients as (
+    select id, src_alias, src_alias as clienttype_alias from src
+)
+select r.rid, b.clienttype_alias
+from cte_alias_account r
+join clients a on a.id = r.accountid
+left join clients b on b.id = r.clientid
+left join src s on s.id = r.rid
+order by r.rid;
+rid|clienttype_alias
+1|Corporate
+2|
+(2 rows)
+\pset format aligned
+commit;
 -- start_ignore
 drop table t5;
 drop table t6;
