@@ -221,6 +221,9 @@ jobs:
               {"test":"ic-walrep",
                "make_configs":["src/test/walrep:installcheck"]
               },
+              {"test":"ic-icudp",
+               "make_configs":["src/test/regress:installcheck-icudp"]
+              },
               {"test":"ic-pl-modules",
                "make_configs":["src/pl/plperl:installcheck",
                                "src/test/modules/dummy_index_am:install installcheck",
