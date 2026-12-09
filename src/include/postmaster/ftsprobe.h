@@ -14,6 +14,9 @@
 #ifndef FTSPROBE_H
 #define FTSPROBE_H
 #include "access/xlogdefs.h"
+#ifdef USE_INTERNAL_FTS
+#include "datatype/timestamp.h"
+#endif
 
 typedef struct
 {
@@ -69,6 +72,8 @@ typedef enum PMRestartState
 		state == FTS_SYNCREP_OFF_SUCCESS || state == FTS_PROMOTE_SUCCESS)
 #define IsFtsMessageStateFailed(state) (state == FTS_PROBE_FAILED || \
 		state == FTS_SYNCREP_OFF_FAILED || state == FTS_PROMOTE_FAILED)
+#define IsFtsMessageStateRetryWait(state) (state == FTS_PROBE_RETRY_WAIT || \
+		state == FTS_SYNCREP_OFF_RETRY_WAIT || state == FTS_PROMOTE_RETRY_WAIT)
 typedef struct
 {
 	/*
@@ -90,7 +95,11 @@ typedef struct
 	short poll_revents;
 	int16 fd_index;               /* index into PollFds array */
 	pg_time_t startTime;          /* probe start timestamp */
+#ifdef USE_INTERNAL_FTS
+	TimestampTz retryStartTime;   /* time at which retry wait started */
+#else
 	pg_time_t retryStartTime;     /* time at which next retry attempt can start */
+#endif
 	int16 probe_errno;            /* saved errno from the latest system call */
 	struct pg_conn *conn;         /* libpq connection object */
 	int retry_count;

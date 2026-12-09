@@ -391,13 +391,12 @@ void FtsLoop()
 							gp_fts_probe_interval - elapsed;
 
 		/*
-		 * In above code we might update gp_segment_configuration and then wal
-		 * is generated. While synchronizing wal to standby, we need to wait on
-		 * MyLatch also in SyncRepWaitForLSN(). The set latch introduced by
-		 * outside fts probe trigger (e.g. gp_request_fts_probe_scan() or
-		 * FtsNotifyProber()) might be consumed by it so we do not WaitLatch()
-		 * here with a long timeout here else we may block for that long
-		 * timeout, so we recheck probe_requested here before waitLatch().
+		 * In above code we might wait on MyLatch (for example during probe
+		 * retry waits or in SyncRepWaitForLSN() after updating
+		 * gp_segment_configuration). That wait can consume a latch wakeup from
+		 * an external probe request (e.g. gp_request_fts_probe_scan() or
+		 * FtsNotifyProber()) or SIGHUP, so recheck probe_requested and
+		 * got_SIGHUP here before sleeping for timeout.
 		 */
 		if (probe_requested)
 		{
@@ -405,6 +404,10 @@ void FtsLoop()
 				   "FTS: run the probe due to external request, even if the remaining time for the next probe is %ds",
 				   (int) timeout);
 
+			timeout = 0;
+		}
+		else if (got_SIGHUP)
+		{
 			timeout = 0;
 		}
 
