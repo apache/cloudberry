@@ -1244,11 +1244,15 @@ pgss_store(const char *query, uint64 queryId,
 	if (!pgss || !pgss_hash)
 		return;
 
-	/* Query Executor does not need to run pgss_store. Because the query string
-	 * is truncated when buildGpQueryString, then the Assert for strlen(query)
-	 * below will fail.
+	/*
+	 * Cloudberry: skip Query Executors.  The QD records the statement, and
+	 * buildGpQueryString() may truncate the query string it dispatches, so
+	 * query_location could point past its end in CleanQuerytext().
+	 *
+	 * Utility-mode sessions (including a single-node instance) get the full
+	 * text from the client, like plain PostgreSQL, so record them.
 	 */
-	if (Gp_role != GP_ROLE_DISPATCH)
+	if (Gp_role == GP_ROLE_EXECUTE)
 		return;
 
 	/*
