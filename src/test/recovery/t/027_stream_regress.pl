@@ -211,21 +211,14 @@ command_ok(
 	],
 	'compare primary and standby catalog dumps');
 
-SKIP:
-{
-	# Cloudberry: pg_stat_statements stores entries only on a coordinator in
-	# dispatch mode, so it stays empty on this utility-mode node.  The
-	# regression run above still jumbles every query (compute_query_id).
-	skip "pg_stat_statements records nothing in utility mode", 1;
-
-	# Check some data from pg_stat_statements.
-	$node_primary->safe_psql('postgres', 'CREATE EXTENSION pg_stat_statements');
-	# This gathers data based on the first characters for some common query types,
-	# checking that reports are generated for SELECT, DMLs, and DDL queries with
-	# CREATE.
-	my $result = $node_primary->safe_psql(
-		'postgres',
-		qq{WITH select_stats AS
+# Check some data from pg_stat_statements.
+$node_primary->safe_psql('postgres', 'CREATE EXTENSION pg_stat_statements');
+# This gathers data based on the first characters for some common query types,
+# checking that reports are generated for SELECT, DMLs, and DDL queries with
+# CREATE.
+my $result = $node_primary->safe_psql(
+	'postgres',
+	qq{WITH select_stats AS
   (SELECT upper(substr(query, 1, 6)) AS select_query
      FROM pg_stat_statements
      WHERE upper(substr(query, 1, 6)) IN ('SELECT', 'UPDATE',
@@ -234,12 +227,11 @@ SKIP:
   SELECT select_query, count(select_query) > 1 AS some_rows
     FROM select_stats
     GROUP BY select_query ORDER BY select_query;});
-	is( $result, qq(CREATE|t
+is( $result, qq(CREATE|t
 DELETE|t
 INSERT|t
 SELECT|t
 UPDATE|t), 'check contents of pg_stat_statements on regression database');
-}
 
 $node_standby_1->stop;
 $node_primary->stop;
