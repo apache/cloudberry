@@ -1477,10 +1477,16 @@ estimateRTT(UDPConn *conn , uint32_t mrtt)
 /*
  * addCRC
  * 		add CRC field to the packet.
+ *
+ * Cloudberry: the CRC is computed with the crc field zeroed, as checkCRC()
+ * expects, so that it is safe to call this again on a packet that already
+ * carries one (a retransmitted data packet, or a control message copied
+ * from conn_info).
  */
 static void
 addCRC(icpkthdr *pkt)
 {
+	pkt->crc = 0;
 	pkt->crc = ComputeCRC(pkt, pkt->len);
 }
 
@@ -4135,11 +4141,11 @@ UDPConn::prepareXmit()
 	/* increase the sequence no */
 	this->conn_info.seq++;
 
-	if (session_param.gp_interconnect_full_crc)
-	{
-		icpkthdr *pkt = (icpkthdr *)this->pBuff;
-		addCRC(pkt);
-	}
+	/*
+	 * Cloudberry: the CRC is added in sendOnce(), not here, because the
+	 * send_time, recv_time and retry_times header fields are rewritten
+	 * right before every (re)transmission.
+	 */
 }
 
  /*
@@ -4236,6 +4242,15 @@ UDPConn::sendOnce(icpkthdr *pkt)
 	Assert(pkt->motNodeId == entry_->motNodeId);
 	LOG(DEBUG3, "UDPConn::sendOnce(): icid: %d, motNodeId: %d, srcSeg: %d, dstSeg: %d, srcPid: %d, dstPid: %d, seq: %d, len: %d, flags: %s",
 			pkt->icId, pkt->motNodeId, pkt->srcContentId, pkt->dstContentId, pkt->srcPid, pkt->dstPid, pkt->seq, pkt->len, flags2txt(pkt->flags));
+
+	/*
+	 * Cloudberry: compute the CRC last, after the callers have stamped
+	 * send_time, recv_time and retry_times into the header. A CRC computed
+	 * earlier no longer matches, the receiver drops every data packet as
+	 * corrupt, and the query hangs in retransmission.
+	 */
+	if (session_param.gp_interconnect_full_crc)
+		addCRC(pkt);
 
     char errDetail[256];
     snprintf(errDetail, sizeof(errDetail), "For Remote Connection: contentId=%d at %s",

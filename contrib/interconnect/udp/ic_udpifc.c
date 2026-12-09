@@ -5335,12 +5335,18 @@ handleAcks(ChunkTransportState *transportStates, ChunkTransportStateEntry *pChun
 /*
  * addCRC
  * 		add CRC field to the packet.
+ *
+ * Cloudberry: the CRC is computed with the crc field zeroed, as checkCRC()
+ * expects, so that it is safe to call this again on a packet that already
+ * carries one (a retransmitted data packet, or a control message copied
+ * from conn_info).
  */
 static inline void
 addCRC(icpkthdr *pkt)
 {
 	pg_crc32c	local_crc;
 
+	pkt->crc = 0;
 	INIT_CRC32C(local_crc);
 	COMP_CRC32C(local_crc, pkt, pkt->len);
 	FIN_CRC32C(local_crc);
@@ -5393,12 +5399,11 @@ prepareXmit(MotionConn *mConn)
 	/* increase the sequence no */
 	conn->conn_info.seq++;
 
-	if (gp_interconnect_full_crc)
-	{
-		icpkthdr   *pkt = (icpkthdr *) conn->mConn.pBuff;
-
-		addCRC(pkt);
-	}
+	/*
+	 * Cloudberry: the CRC is added in sendOnce(), not here, because the
+	 * send_time, recv_time and retry_times header fields are rewritten
+	 * right before every (re)transmission.
+	 */
 }
 
 /*
@@ -5426,6 +5431,15 @@ sendOnce(ChunkTransportState *transportStates, ChunkTransportStateEntry *pChunkE
 		return;
 	}
 #endif
+
+	/*
+	 * Cloudberry: compute the CRC last, after the callers have stamped
+	 * send_time, recv_time and retry_times into the header. A CRC computed
+	 * earlier no longer matches, the receiver drops every data packet as
+	 * corrupt, and the query hangs in retransmission.
+	 */
+	if (gp_interconnect_full_crc)
+		addCRC(buf->pkt);
 
 xmit_retry:
 	n = sendto(pEntry->txfd, buf->pkt, buf->pkt->len, 0,
