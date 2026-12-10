@@ -27,10 +27,18 @@
 #include "access/xact.h"
 #include "cdb/cdbfts.h"
 #include "cdb/cdbvars.h"
+#include "miscadmin.h"
+#include "pgstat.h"
 #include "postmaster/fts.h"
 #include "postmaster/ftsprobe.h"
 #include "postmaster/postmaster.h"
+#include "storage/ipc.h"
+#include "storage/latch.h"
 #include "utils/snapmgr.h"
+#include "utils/timestamp.h"
+
+/* Delay (in milliseconds) before retrying a failed FTS message attempt. */
+#define FTS_PROBE_RETRY_WAIT_MS 1000
 
 static struct pollfd *PollFds;
 
@@ -433,6 +441,71 @@ ftsCheckTimeout(fts_segment_info *ftsInfo, pg_time_t now)
 	}
 }
 
+/*
+ * Wait until the earliest retry-wait segment is due for another attempt,
+ * provided no other segment has work ready right now.
+ */
+static void
+ftsWaitForRetry(fts_context *context)
+{
+	int			i;
+	bool		has_retry_wait = false;
+	TimestampTz earliest_retry = 0;
+	long		timeout_ms;
+	int			rc;
+
+	for (i = 0; i < context->num_pairs; i++)
+	{
+		fts_segment_info *ftsInfo = &context->perSegInfos[i];
+
+		if (IsFtsMessageStateRetryWait(ftsInfo->state))
+		{
+			TimestampTz retry_time =
+				TimestampTzPlusMilliseconds(ftsInfo->retryStartTime,
+											FTS_PROBE_RETRY_WAIT_MS);
+
+			if (!has_retry_wait || retry_time < earliest_retry)
+			{
+				earliest_retry = retry_time;
+				has_retry_wait = true;
+			}
+		}
+		else if (ftsInfo->state != FTS_RESPONSE_PROCESSED)
+		{
+			/* Another segment can make progress without waiting. */
+			return;
+		}
+	}
+
+	if (!has_retry_wait)
+		return;
+
+	timeout_ms = TimestampDifferenceMilliseconds(GetCurrentTimestamp(),
+												 earliest_retry);
+	if (timeout_ms <= 0)
+		return;
+
+	/*
+	 * Cap each WaitLatch() sleep to one retry interval so a backward system
+	 * clock jump cannot block a single wait call arbitrarily long and prevent
+	 * the loop from noticing clock recovery or !FtsIsActive().
+	 */
+	if (timeout_ms > FTS_PROBE_RETRY_WAIT_MS)
+		timeout_ms = FTS_PROBE_RETRY_WAIT_MS;
+
+	rc = WaitLatch(MyLatch,
+				   WL_LATCH_SET | WL_TIMEOUT | WL_POSTMASTER_DEATH,
+				   timeout_ms,
+				   WAIT_EVENT_FTS_PROBE_MAIN);
+	ResetLatch(MyLatch);
+
+	/* emergency bailout if postmaster has died */
+	if (rc & WL_POSTMASTER_DEATH)
+		proc_exit(1);
+
+	CHECK_FOR_INTERRUPTS();
+}
+
 static void
 ftsPoll(fts_context *context)
 {
@@ -457,7 +530,10 @@ ftsPoll(fts_context *context)
 									 */
 	}
 	if (nfds == 0)
+	{
+		ftsWaitForRetry(context);
 		return;
+	}
 
 	nready = poll(PollFds, nfds, 50);
 	if (nready < 0)
@@ -793,7 +869,7 @@ ftsReceive(fts_context *context)
 }
 
 static void
-retryForFtsFailed(fts_segment_info *ftsInfo, pg_time_t now)
+retryForFtsFailed(fts_segment_info *ftsInfo, TimestampTz now)
 {
 	if (ftsInfo->retry_count == gp_fts_probe_retries)
 	{
@@ -837,7 +913,7 @@ processRetry(fts_context *context)
 {
 	fts_segment_info *ftsInfo;
 	int i;
-	pg_time_t now = (pg_time_t) time(NULL);
+	TimestampTz now = GetCurrentTimestamp();
 
 	for (i = 0; i < context->num_pairs; i++)
 	{
@@ -863,7 +939,8 @@ processRetry(fts_context *context)
 			case FTS_SYNCREP_OFF_RETRY_WAIT:
 			case FTS_PROMOTE_RETRY_WAIT:
 				/* Wait for 1 second before making another attempt. */
-				if ((int) (now - ftsInfo->retryStartTime) < 1)
+				if (!TimestampDifferenceExceeds(ftsInfo->retryStartTime, now,
+												FTS_PROBE_RETRY_WAIT_MS))
 					break;
 				/*
 				 * We have remained in retry state for over a second, it's time
