@@ -3757,6 +3757,70 @@ select count(*) from (pj_t1 full join pj_t2 using (id)) fj full join pj_t3 using
 (26 rows)
 
 abort;
+--
+-- A window function over a parallel scan of a replicated table must not run
+-- on the scan directly: each worker sees only part of every partition. The
+-- rows have to be redistributed on the PARTITION BY keys first.
+--
+begin;
+create table pw_repl(k int, x int) using heap with (parallel_workers = 2) distributed replicated;
+create table pw_key(k int) using heap distributed by (k);
+insert into pw_repl select g % 10, g from generate_series(1, 100000) g;
+insert into pw_key select generate_series(0, 9);
+analyze pw_repl;
+analyze pw_key;
+set local optimizer = off;
+set local enable_parallel = on;
+set local parallel_setup_cost = 0;
+set local min_parallel_table_scan_size = 0;
+set local max_parallel_workers_per_gather = 2;
+explain(costs off)
+select count(*), max(rk)
+from (select k, rank() over (partition by k order by x) as rk from pw_repl) w join pw_key using (k);
+                                     QUERY PLAN                                     
+------------------------------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 6:1  (slice1; segments: 6)
+         ->  Partial Aggregate
+               ->  Parallel Hash Join
+                     Hash Cond: (pw_repl.k = pw_key.k)
+                     ->  WindowAgg
+                           Partition By: pw_repl.k
+                           Order By: pw_repl.x
+                           ->  Sort
+                                 Sort Key: pw_repl.k, pw_repl.x
+                                 ->  Redistribute Motion 2:6  (slice2; segments: 2)
+                                       Hash Key: pw_repl.k
+                                       Hash Module: 3
+                                       ->  Parallel Seq Scan on pw_repl
+                     ->  Parallel Hash
+                           ->  Parallel Seq Scan on pw_key
+ Optimizer: Postgres query optimizer
+(17 rows)
+
+select count(*), max(rk)
+from (select k, rank() over (partition by k order by x) as rk from pw_repl) w join pw_key using (k);
+ count  |  max  
+--------+-------
+ 100000 | 10000
+(1 row)
+
+-- GROUP BY over the parallel replicated scan must not leave partial groups either
+select count(*), min(c), max(c) from (select k, count(*) c from pw_repl group by k) g;
+ count |  min  |  max  
+-------+-------+-------
+    10 | 10000 | 10000
+(1 row)
+
+set local enable_parallel = off;
+select count(*), max(rk)
+from (select k, rank() over (partition by k order by x) as rk from pw_repl) w join pw_key using (k);
+ count  |  max  
+--------+-------
+ 100000 | 10000
+(1 row)
+
+abort;
 -- start_ignore
 drop schema test_parallel cascade;
 NOTICE:  drop cascades to 6 other objects

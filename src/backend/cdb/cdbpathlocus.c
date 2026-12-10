@@ -1048,6 +1048,17 @@ cdbpathlocus_is_hashed_on_tlist(CdbPathLocus locus, List *tlist,
 	if (CdbPathLocus_IsHashedWorkers(locus))
 		return false;
 
+	/*
+	 * A parallel scan of a replicated table (SegmentGeneralWorkers), or
+	 * replicated data split among workers (ReplicatedWorkers), has each
+	 * segment's copy of the rows divided among its workers. Rows of one
+	 * group can be in different workers, so grouping (or a window
+	 * PARTITION BY) can't be done in place.
+	 */
+	if (CdbPathLocus_IsSegmentGeneralWorkers(locus) ||
+		CdbPathLocus_IsReplicatedWorkers(locus))
+		return false;
+
 	if (CdbPathLocus_IsHashed(locus) || CdbPathLocus_IsHashedOJ(locus))
 	{
 		foreach(distkeycell, locus.distkey)
