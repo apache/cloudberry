@@ -385,7 +385,8 @@ jobs:
                                "src/test/modules/test_planner:install installcheck",
                                "src/test/modules/test_rbtree:install installcheck",
                                "src/test/modules/test_regex:install installcheck",
-                               "src/test/modules/test_shm_mq:install installcheck"]
+                               "src/test/modules/test_shm_mq:install installcheck",
+                               "src/test/fsync:installcheck"]
               }
             ]
           }'
