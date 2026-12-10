@@ -416,25 +416,25 @@ QUERY PLAN
   Triggers: 
   Slice statistics: 
     - Slice: 0
-      Executor Memory: 195920
+      Executor Memory: 192
     - Slice: 1
       Executor Memory: 
-        Average: 97488
+        Average: 96
         Workers: 3
         Subworkers: 0
-        Maximum Memory Used: 97488
+        Maximum Memory Used: 96
     - Slice: 2
       Executor Memory: 
-        Average: 97488
+        Average: 96
         Workers: 3
         Subworkers: 0
-        Maximum Memory Used: 97488
+        Maximum Memory Used: 96
     - Slice: 3
       Executor Memory: 
-        Average: 60624
+        Average: 60
         Workers: 3
         Subworkers: 0
-        Maximum Memory Used: 60624
+        Maximum Memory Used: 60
   Statement statistics: 
     Memory used: 128000
   Execution Time: 3.332
