@@ -1379,3 +1379,14 @@ COPY issue_14353_multi_dist FROM '/tmp/issue_14353_multi_dist_<SEGID>.csv' WITH 
 -- Test that gpdb emits an error message saying the data distribution is malformed.
 \! cp /tmp/issue_14353_multi_dist_1.csv /tmp/issue_14353_multi_dist_0.csv
 COPY issue_14353_multi_dist FROM '/tmp/issue_14353_multi_dist_<SEGID>.csv' WITH CSV DELIMITER ',' ON SEGMENT;
+
+-- COPY TO with HEADER in text format must escape column names as text,
+-- so that HEADER MATCH accepts the file
+CREATE TABLE copy_text_header ("a\b" int, "c""d" int) DISTRIBUTED BY ("a\b");
+INSERT INTO copy_text_header SELECT i, i FROM generate_series(1, 6) i;
+COPY copy_text_header TO '/tmp/copy_text_header.txt' (HEADER);
+COPY copy_text_header FROM '/tmp/copy_text_header.txt' (HEADER MATCH);
+COPY (SELECT * FROM copy_text_header) TO '/tmp/copy_text_header<SEGID>.txt' (HEADER, ON_SEGMENT);
+COPY copy_text_header FROM '/tmp/copy_text_header<SEGID>.txt' (HEADER MATCH, ON_SEGMENT);
+SELECT count(*) FROM copy_text_header;
+DROP TABLE copy_text_header;
