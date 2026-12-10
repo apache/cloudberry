@@ -2051,7 +2051,7 @@ gpexplain_formatSlicesOutput(struct CdbExplain_ShowStatCtx *showstatctx,
             }
             else
             {
-                ExplainPropertyInteger("Executor Memory", "kB", ss->peakmemused.vmax, es);
+				ExplainPropertyInteger("Executor Memory", "kB", kb(ss->peakmemused.vmax), es);
             }
         }
         else if (ss->peakmemused.vcnt > 1)
@@ -2071,10 +2071,10 @@ gpexplain_formatSlicesOutput(struct CdbExplain_ShowStatCtx *showstatctx,
             else
             {
                 ExplainOpenGroup("Executor Memory", "Executor Memory", true, es);
-                ExplainPropertyInteger("Average", "kB", cdbexplain_agg_avg(&ss->peakmemused), es);
+				ExplainPropertyInteger("Average", "kB", kb(cdbexplain_agg_avg(&ss->peakmemused)), es);
                 ExplainPropertyInteger("Workers", NULL, ss->peakmemused.vcnt, es);
                 ExplainPropertyInteger("Subworkers", NULL, ss->workers->nworkers_launched, es);
-                ExplainPropertyInteger("Maximum Memory Used", "kB", ss->peakmemused.vmax, es);
+				ExplainPropertyInteger("Maximum Memory Used", "kB", kb(ss->peakmemused.vmax), es);
                 ExplainCloseGroup("Executor Memory", "Executor Memory", true, es);
             }
         }
@@ -2109,7 +2109,7 @@ gpexplain_formatSlicesOutput(struct CdbExplain_ShowStatCtx *showstatctx,
                 }
                 else
                 {
-                    ExplainPropertyInteger("Virtual Memory", "kB", ss->vmem_reserved.vmax, es);
+					ExplainPropertyInteger("Virtual Memory", "kB", kb(ss->vmem_reserved.vmax), es);
                 }
             }
             else if (ss->vmem_reserved.vcnt > 1)
@@ -2129,10 +2129,10 @@ gpexplain_formatSlicesOutput(struct CdbExplain_ShowStatCtx *showstatctx,
                 else
                 {
                     ExplainOpenGroup("Virtual Memory", "Virtual Memory", true, es);
-                    ExplainPropertyInteger("Average", "kB", cdbexplain_agg_avg(&ss->vmem_reserved), es);
+					ExplainPropertyInteger("Average", "kB", kb(cdbexplain_agg_avg(&ss->vmem_reserved)), es);
                     ExplainPropertyInteger("Workers", NULL, ss->vmem_reserved.vcnt, es);
                     ExplainPropertyInteger("Subworkers", NULL, ss->workers->nworkers_launched, es);
-                    ExplainPropertyInteger("Maximum Memory Used", "kB", ss->vmem_reserved.vmax, es);
+					ExplainPropertyInteger("Maximum Memory Used", "kB", kb(ss->vmem_reserved.vmax), es);
                     ExplainCloseGroup("Virtual Memory", "Virtual Memory", true, es);
                 }
 
@@ -2156,7 +2156,7 @@ gpexplain_formatSlicesOutput(struct CdbExplain_ShowStatCtx *showstatctx,
             }
             else
             {
-                ExplainPropertyInteger("Work Maximum Memory", "kB", ss->workmemused_max, es);
+				ExplainPropertyInteger("Work Maximum Memory", "kB", kb(ss->workmemused_max), es);
             }
         }
 
