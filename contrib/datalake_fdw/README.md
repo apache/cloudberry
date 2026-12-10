@@ -78,6 +78,9 @@ happens to exist on each host separately will produce a table whose files
 exist in several places and nowhere in full.  Nothing checks this; it is
 yours to arrange.
 
+Tables of a Builtin catalog need an S3 volume: `CREATE TABLE` of one on a
+`file://` volume is refused, before anything is written to it.
+
 ## Building with S3 support
 
 S3 needs the AWS SDK for C++.  No distribution packages it, so unless you are
@@ -111,6 +114,48 @@ a prefix that has no SDK in it is an error rather than a silent fallback.
 
 Arrow itself needs no S3 support: this extension does not use Arrow's S3
 filesystem, which is just as well, because no RPM of Arrow is built with it.
+
+## The metadata agent
+
+A lake table's metadata -- which snapshot is current, which files make it up
+-- lives in an Iceberg catalog, and the extension reaches the catalog through
+`datalake_agent`, a service on the same host, over gRPC.  The contract
+between the two is `contrib/datalake_agent/proto`.
+
+| Setting | |
+|---|---|
+| `datalake_fdw.agent_address` | `unix:///path` for the agent's socket on this host -- by default `unix:///tmp/.s.cloudberry-datalake-agent`, where the agent listens unless told otherwise -- or `host:port` for TCP. |
+| `datalake_fdw.agent_token_file` | Required for TCP: a file whose first line is the bearer token.  A file readable by group or others is refused. |
+| `datalake_fdw.agent_tls_ca_file` | For TCP: the certificate authorities the agent's certificate is checked against.  Empty uses the system's. |
+| `datalake_fdw.agent_timeout` | How long each call may take, 30 s by default.  A cancel ends a call at once, whatever this says. |
+
+The first call on a connection asks the agent's health service whether it is
+serving and which contract version it speaks, so an agent this client cannot
+work with is refused, with both versions named, before anything is sent to
+it.  An agent's error is reported with what the agent said about it: its
+message, its error class, and its correlation id.  The id finds the call in
+the agent's log: at the agent's default level, a line with the call's code
+and message, and its stack trace only when the agent logs at DEBUG or the
+failure was unexpected.  A few refusals, such as a wrong bearer token, are
+not logged at the default level; "Logging" in
+`contrib/datalake_agent/README.md` lists them.  While a call is in flight
+the backend shows the wait event `Extension`.
+
+Building the client needs gRPC for C++ and protobuf, with `protoc` and
+`grpc_cpp_plugin`: `grpc-devel`, `grpc-plugins`, `protobuf-devel` and
+`protobuf-compiler` on Rocky and RHEL, from EPEL and CRB.  The stubs are
+generated at build time.  Without gRPC the extension still builds -- the build
+says so -- and every call to the agent then fails with a message saying why.
+`DATALAKE_GRPC=yes` makes a missing gRPC a build error instead.
+
+The regression suite runs the same metadata engine scenarios against the stub
+engine and against the agent, and the agent's plumbing -- handshake, versions,
+errors, deadline, cancel, an agent that is down, TCP -- against a test agent
+under `test/fake_agent` that `make installcheck` starts for the run.  Set
+`DATALAKE_TEST_AGENT_ENDPOINT` to run the scenarios against a real agent
+instead.  The cluster has to be started with
+`datalake_fdw.meta_engine_for_testing = 'stub'`, because the DDL tests run
+where there is no agent.
 
 ## Writing a storage backend
 
@@ -227,3 +272,16 @@ package as the extension.
   locally, that overhead stays flat as the object grows -- 7.9 MiB for a 2 MB
   file, 14.8 MiB for a 149 MB one -- so it is a per-process constant, not a
   cost per byte.
+* A database that holds lake tables cannot serve as a template.  `CREATE
+  DATABASE ... TEMPLATE` fails with the default strategy, because a lake
+  table has no local files to copy.  With `STRATEGY file_copy` it succeeds,
+  but the copy gets each Builtin table's pointer and not its files, which stay
+  the database's that created the table: the copy refuses to use the table,
+  and dropping it there removes the pointer and leaves the files alone.
+* `DROP TABLE` of a table with `purge_on_drop` deletes the table's files once
+  the drop has committed, and what is still to be deleted is kept only in the
+  memory of the backend that ran it.  A backend that exits between the commit
+  and the purge, or a storage error part-way through it (reported as a
+  warning), leaves the files that were not deleted in the volume, and nothing
+  records them to try again.  Nothing references them any more; removing them
+  is the job of an orphan file cleanup that does not exist yet.
