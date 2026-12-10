@@ -366,7 +366,9 @@ jobs:
                                "src/test/modules/ssl_passphrase_callback:install installcheck",
                                "src/test/modules/test_custom_rmgrs:install installcheck",
                                "src/test/modules/test_escape:all installcheck",
-                               "src/test/modules/test_misc:installcheck PROVE_TESTS=t/029_vacuum_resource_verbose.pl"]
+                               "src/test/modules/test_misc:installcheck PROVE_TESTS=t/029_vacuum_resource_verbose.pl",
+                               "src/test/kerberos:installcheck PG_TEST_EXTRA=kerberos"],
+               "test_packages":"krb5-server krb5-workstation"
               },
               {"test":"ic-pl-modules",
                "make_configs":["src/pl/plperl:installcheck",
@@ -1363,6 +1365,26 @@ jobs:
           df -kh /
           echo "Exact KB:"
           df -k /
+
+      # Some tests need programs that the build image does not carry, such as
+      # the Kerberos KDC that src/test/kerberos starts.  A matrix entry lists
+      # them in "test_packages", and they are installed here from the
+      # distribution's own repositories.
+      - name: Install packages for the tests
+        if: success() && matrix.test_packages != ''
+        env:
+          TEST_PACKAGES: ${{ matrix.test_packages }}
+        run: |
+          set -eo pipefail
+          {
+            echo "=== Installing test packages: ${TEST_PACKAGES} ==="
+            # Word splitting is wanted: the value is a list of package names.
+            # shellcheck disable=SC2086
+            if ! time dnf install -y --setopt=retries=10 --releasever=${{ matrix.rocky_version }} ${TEST_PACKAGES}; then
+              echo "::error::Installing test packages failed"
+              exit 1
+            fi
+          } 2>&1 | tee -a build-logs/details/test-packages-installation.log
 
       - name: Extract source tarball
         if: success()
