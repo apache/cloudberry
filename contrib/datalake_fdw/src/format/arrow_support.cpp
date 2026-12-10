@@ -45,6 +45,7 @@
 extern "C"
 {
 #include "catalog/pg_type.h"
+#include "format/decimal.h"
 #include "mb/pg_wchar.h"
 #include "utils/uuid.h"
 }
@@ -113,7 +114,7 @@ DlArrowStatus(const arrow::Status &status, const char *operation)
 }
 
 std::shared_ptr<arrow::DataType>
-DlArrowTypeForPgType(Oid atttypid)
+DlArrowTypeForPgType(Oid atttypid, int32 atttypmod)
 {
 	switch (atttypid)
 	{
@@ -172,6 +173,20 @@ DlArrowTypeForPgType(Oid atttypid)
 		case UUIDOID:
 			return arrow::fixed_size_binary(UUID_LEN);
 
+			/*
+			 * A numeric is a decimal of the precision and scale it declares,
+			 * and only a numeric that declares them has one.
+			 */
+		case NUMERICOID:
+			{
+				int			precision;
+				int			scale;
+
+				if (!dl_decimal_typmod(atttypmod, &precision, &scale))
+					return nullptr;
+				return arrow::decimal128(precision, scale);
+			}
+
 		default:
 			return nullptr;
 	}
@@ -188,10 +203,31 @@ dl_format_type_refusal(Oid typid, int32 typmod)
 		return "has a length limit, and a lake table has no way to store one; "
 			"use text or varchar without a length";
 
-	if (DlArrowTypeForPgType(typid) == nullptr)
+	if (DlArrowTypeForPgType(typid, typmod) == nullptr)
+	{
+		if (typid == NUMERICOID)
+			return typmod < 0
+				? "has no declared precision, and a lake table stores a numeric as a "
+				"decimal of fixed precision and scale; declare numeric(p,s) with p "
+				"at most 38, or use float8"
+				: "is not one a lake table can store: a decimal has a precision of "
+				"1 to 38 and a scale from 0 to the precision";
 		return "cannot be stored in a lake table";
+	}
 
 	return nullptr;
+}
+
+extern "C" const char *
+dl_format_encoding_refusal(char *buf, size_t size)
+{
+	if (GetDatabaseEncoding() == PG_UTF8)
+		return nullptr;
+
+	snprintf(buf, size,
+			 "a lake table stores strings and column names as UTF-8, and "
+			 "this database's encoding is %s", GetDatabaseEncodingName());
+	return buf;
 }
 
 std::shared_ptr<arrow::Schema>
@@ -207,11 +243,8 @@ DlArrowSchemaFromTupleDesc(TupleDesc tupdesc, const int32_t *field_ids)
 	 * other encoding would be written under a label that lies about them, so
 	 * the question is settled once, here, for the whole descriptor.
 	 */
-	if (GetDatabaseEncoding() != PG_UTF8)
+	if (dl_format_encoding_refusal(message, sizeof(message)) != nullptr)
 	{
-		snprintf(message, sizeof(message),
-				 "a lake table stores strings and column names as UTF-8, and "
-				 "this database's encoding is %s", GetDatabaseEncodingName());
 		dl_error_set(DL_ERR_NOT_SUPPORTED, "arrow schema", nullptr, message);
 		return nullptr;
 	}
@@ -264,7 +297,8 @@ DlArrowSchemaFromTupleDesc(TupleDesc tupdesc, const int32_t *field_ids)
 		 * against files already on disk.
 		 */
 		fields.push_back(arrow::field(NameStr(attr->attname),
-									  DlArrowTypeForPgType(attr->atttypid),
+									  DlArrowTypeForPgType(attr->atttypid,
+														   attr->atttypmod),
 									  /* nullable */ true,
 									  arrow::key_value_metadata(
 										  {DL_ARROW_FIELD_ID_KEY},

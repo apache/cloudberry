@@ -120,10 +120,27 @@ typedef struct WriterOptions
 	 * has evolved has to say what its ids are.
 	 */
 	const int32_t *field_ids;
+
+	/*
+	 * A bound on a row group in memory as well as in rows; 0 leaves it to the
+	 * row count.  A writer holds a whole row group before it can write one, so
+	 * this is what bounds its memory with wide rows, and what lets a file that
+	 * rolls by size see its size grow.
+	 */
+	int64_t		row_group_bytes;
 } WriterOptions;
 
 typedef struct RowGroupFilterSet RowGroupFilterSet;
-typedef struct FileMeta FileMeta;
+
+/*
+ * What a finished file is, as a commit reports it.  The caller owns it:
+ * finish() fills the one *meta points to, so no allocation crosses the format
+ * boundary.
+ */
+typedef struct FileMeta
+{
+	int64_t		file_size;		/* bytes, footer included */
+} FileMeta;
 typedef struct DeleteFileSet DeleteFileSet;
 
 /* Readers/writers are INSTANCES (ops + impl); configuration travels with the instance.
@@ -162,7 +179,8 @@ typedef struct FormatWriterOps {
 	DlErrCode (*bytes_written)(FormatWriter *, int64_t *out);
 	/* Reportable close-time errors surface ONLY here.  The writer is consumed
 	 * and the caller's handle cleared whether or not it succeeds: a file whose
-	 * footer could not be written is not one anything can retry against. */
+	 * footer could not be written is not one anything can retry against.
+	 * When meta and *meta are not NULL, the caller's FileMeta is filled in. */
 	DlErrCode (*finish)(FormatWriter **, FileMeta **meta);
 	/* void cleanup ABI, as for close() above: discards the file being written
 	 * and clears the caller's handle. */
@@ -187,6 +205,9 @@ typedef struct FormatRoutine {
 							 /* TupleDesc */ void *tupdesc,
 							 const WriterOptions *, FormatWriter **out);
 } FormatRoutine;
+
+/* The formats GetFormatRoutine knows, by the name a table or fragment gives. */
+#define DL_FORMAT_PARQUET "parquet"
 
 extern const FormatRoutine *GetFormatRoutine(const char *format);
 
