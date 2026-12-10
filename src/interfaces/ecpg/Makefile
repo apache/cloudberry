@@ -29,10 +29,3 @@ clean distclean maintainer-clean:
 checktcp: | temp-install
 check checktcp installcheck:
 	$(MAKE) -C test $@
-
-# FIXME: ecpg seems to never run before, some dependent scripts are not
-# setup well. We SKIP ecpg now and will fix it someday.
-installcheck installcheck-world:
-	@echo "==================================================="
-	@echo "[SKIP]: We SKIP ecpg test now, will fix it later"
-	@echo "==================================================="

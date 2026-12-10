@@ -49,7 +49,7 @@ int main()
 
     EXEC SQL connect to REGRESSDB1;
 
-    EXEC SQL create table customers (c varchar(50), p int);
+    EXEC SQL create table customers (c varchar(50), p int) distributed replicated;
     EXEC SQL insert into customers values ('John Doe', '12345');
     EXEC SQL insert into customers values ('Jane Doe', '67890');
 

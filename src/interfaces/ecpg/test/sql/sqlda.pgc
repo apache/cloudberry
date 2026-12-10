@@ -92,7 +92,7 @@ exec sql end declare section;
 		d2 float8,
 		c char(10),
 		big bigint
-		);
+		) distributed replicated;
 
 	strcpy(msg, "insert");
 	exec sql insert into t1 values

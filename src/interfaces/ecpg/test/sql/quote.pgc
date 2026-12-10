@@ -17,7 +17,7 @@ int main() {
   EXEC SQL WHENEVER SQLWARNING SQLPRINT;
   EXEC SQL WHENEVER SQLERROR STOP;
 
-  EXEC SQL CREATE TABLE "My_Table" ( Item1 int, Item2 text );
+  EXEC SQL CREATE TABLE "My_Table" ( Item1 int, Item2 text ) DISTRIBUTED REPLICATED;
 
   EXEC SQL SET standard_conforming_strings TO off;
 

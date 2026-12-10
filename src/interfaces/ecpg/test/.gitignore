@@ -1,4 +1,9 @@
 /pg_regress
+/gpdiff.pl
+/gpstringsubs.pl
+/atmsort.pm
+/explain.pm
+/GPTest.pm
 # Exclude subdirectories
 /log/
 /results/
