@@ -111,4 +111,11 @@ DECLARE_INDEX(pg_authid_rolresgroup_index, 6440, AuthIdRolResGroupIndexId, on pg
 DECLARE_INDEX(pg_authid_rolprofile_index, 6441, AuthIdRolProfileIndexId, on pg_authid using btree(rolprofile oid_ops));
 DECLARE_INDEX(pg_auth_time_constraint_authid_index, 6449, AuthTimeConstraintAuthIdIndexId, on pg_auth_time_constraint using btree(authid oid_ops));
 
+/*
+ * REL_2_STABLE's gp_toolkit 1.7 creates mdb_admin at this fixed OID.
+ * Binary upgrades from Cloudberry 2.x preserve it, so do not reuse it here.
+ * This reserves the OID without creating the role in new clusters.
+ */
+DECLARE_OID_DEFINING_MACRO(Rel2MdbAdminRoleOid, 8067);
+
 #endif							/* PG_AUTHID_H */
