@@ -79,11 +79,15 @@ github:
   # waiting for a committer's manual approval.  This speeds up the
   # feedback loop for people who contribute regularly.
   collaborators:
-    - Alena0704
     - andr-sokolov
     - Vlasdislav
     - fairyfar
     - MutableFire
+    - congxuebin
+    - protectione055
+    - doefimov
+    - Waloid24
+    - krylosov-aa
 
   # Branch protection rules
   protected_branches:
