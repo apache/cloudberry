@@ -131,7 +131,8 @@ static HeapTuple get_tuple_of_interest(Relation rel, int *pkattnums, int pknumat
 static Relation get_rel_from_relname(text *relname_text, LOCKMODE lockmode, AclMode aclmode);
 static char *generate_relation_name(Relation rel);
 static char *dblink_connstr_check(char *connstr);
-static char *dblink_connstr_has_pw(const char *connstr);
+static bool dblink_connstr_has_pw(const char *connstr);
+static bool dblink_connstr_has_host(const char *connstr);
 static void dblink_security_check(PGconn *conn, remoteConn *rconn, const char *connstr);
 static void dblink_res_error(PGconn *conn, const char *conname, PGresult *res,
 							 bool fail, const char *fmt,...) pg_attribute_printf(5, 6);
@@ -2776,13 +2777,8 @@ dblink_security_check(PGconn *conn, remoteConn *rconn, const char *connstr)
 	if (superuser())
 		return;
 
-	/* Difference with upstream, return type is str not bool.
-	* dblink_connstr_has_pw also never returns of missing password
-	*/
-	(void) dblink_connstr_has_pw(connstr);
-
 	/* If password was used to connect, make sure it was one provided */
-	if (PQconnectionUsedPassword(conn))
+	if (PQconnectionUsedPassword(conn) && dblink_connstr_has_pw(connstr))
 		return;
 
 #ifdef ENABLE_GSS
@@ -2809,72 +2805,114 @@ dblink_security_check(PGconn *conn, remoteConn *rconn, const char *connstr)
  * is using a provided password and not one picked up from the
  * environment.
  */
-static char *
+static bool
 dblink_connstr_has_pw(const char *connstr)
 {
 	PQconninfoOption *options;
 	PQconninfoOption *option;
 	bool		connstr_gives_password = false;
-	bool		username_is_set = false;
-	bool		host_is_set = false;
-	char		*connstr_modified = (char *) connstr;
 
 	options = PQconninfoParse(connstr, NULL);
 	if (options)
 	{
 		for (option = options; option->keyword != NULL; option++)
 		{
-
-			if (strcmp(option->keyword, "host") == 0)
-			{
-				if (option->val != NULL && option->val[0] != '\0')
-				{
-					host_is_set = true;
-				}
-			}
-
-			if (strcmp(option->keyword, "user") == 0)
-			{
-				if (option->val == NULL || option->val[0] == '\0')
-				{
-					char *username = GetUserNameFromId(GetUserId(), false);
-
-					/* 7 is strlen("user= ") + length of '\0' */
-					connstr_modified = palloc0(7 + strlen(username) + strlen(connstr));
-					sprintf(connstr_modified, "user=%s %s", username, connstr);
-				}
-
-				username_is_set = true;
-			}
-
-
 			if (strcmp(option->keyword, "password") == 0)
 			{
 				if (option->val != NULL && option->val[0] != '\0')
 				{
 					connstr_gives_password = true;
+					break;
 				}
 			}
-
-			if (host_is_set && username_is_set && connstr_gives_password)
-				break;
 		}
 		PQconninfoFree(options);
 	}
 
-	if (!host_is_set)
-		ereport(ERROR,
-				(errcode(ERRCODE_S_R_E_PROHIBITED_SQL_STATEMENT_ATTEMPTED),
-					errmsg("host is required"),
-					errdetail("Non-superusers must provide a host in the connection string.")));
+	return connstr_gives_password;
+}
 
-	if (!connstr_gives_password)
-		ereport(ERROR,
-				(errcode(ERRCODE_S_R_E_PROHIBITED_SQL_STATEMENT_ATTEMPTED),
-					errmsg("password is required"),
-					errdetail("Non-superusers must provide a password in the connection string.")));
+/*
+ * Cloudberry: check if the connection string includes an explicit host.
+ *
+ * Without one, libpq connects over the Unix-domain socket, where local
+ * connections are often trusted.  A non-superuser who relies on a password
+ * must therefore name a host, so that the connection does not go over the
+ * socket.  This is on top of dblink_security_check, which rejects a
+ * connection that did not use the password from the connection string.
+ */
+static bool
+dblink_connstr_has_host(const char *connstr)
+{
+	PQconninfoOption *options;
+	PQconninfoOption *option;
+	bool		connstr_gives_host = false;
 
-	return connstr_modified;
+	options = PQconninfoParse(connstr, NULL);
+	if (options)
+	{
+		for (option = options; option->keyword != NULL; option++)
+		{
+			if (strcmp(option->keyword, "host") == 0)
+			{
+				if (option->val != NULL && option->val[0] != '\0')
+				{
+					connstr_gives_host = true;
+					break;
+				}
+			}
+		}
+		PQconninfoFree(options);
+	}
+
+	return connstr_gives_host;
+}
+
+/*
+ * Cloudberry: if the connection string does not name a user, add the current
+ * user to it.  libpq would otherwise fall back to PGUSER or the operating
+ * system user, which on a Cloudberry cluster is the superuser that runs the
+ * server, not the user calling dblink.
+ *
+ * The new connection string is built from the parsed options, quoted, so
+ * that this works for URIs as well as for keyword/value strings, and for
+ * user names with spaces or quotes in them.  An unparsable string is
+ * returned as it is, and libpq reports the error when connecting.
+ */
+static char *
+dblink_connstr_add_user(char *connstr)
+{
+	PQconninfoOption *options;
+	PQconninfoOption *option;
+	StringInfoData buf;
+
+	options = PQconninfoParse(connstr, NULL);
+	if (options == NULL)
+		return connstr;
+
+	for (option = options; option->keyword != NULL; option++)
+	{
+		if (strcmp(option->keyword, "user") == 0 &&
+			option->val != NULL && option->val[0] != '\0')
+		{
+			PQconninfoFree(options);
+			return connstr;
+		}
+	}
+
+	initStringInfo(&buf);
+	appendStringInfo(&buf, "user='%s'",
+					 escape_param_str(GetUserNameFromId(GetUserId(), false)));
+	for (option = options; option->keyword != NULL; option++)
+	{
+		if (option->val == NULL || strcmp(option->keyword, "user") == 0)
+			continue;
+		appendStringInfo(&buf, " %s='%s'", option->keyword,
+						 escape_param_str(option->val));
+	}
+	PQconninfoFree(options);
+
+	return buf.data;
 }
 
 /*
@@ -2885,9 +2923,12 @@ dblink_connstr_has_pw(const char *connstr)
  * service file, the environment, etc.  We don't want the postgres user's
  * passwords or Kerberos credentials to be accessible to non-superusers.
  *
- * For Cloudberry, dblink uses built libpq to construct conninfo, whose user is
- * environment variable PGUSER, which is wrong, modifies this function to add
- * the session's username into connstr.
+ * Cloudberry: returns the connection string to use, which names the current
+ * user if the given one names no user (see dblink_connstr_add_user).  A
+ * non-superuser who relies on a password must also name a host (see
+ * dblink_connstr_has_host).  Delegated GSSAPI credentials can only be used
+ * over TCP anyway, and dblink_security_check rejects a connection that used
+ * neither them nor the password from the connection string.
  */
 static char *
 dblink_connstr_check(char *connstr)
@@ -2895,24 +2936,27 @@ dblink_connstr_check(char *connstr)
 	if (superuser())
 		return connstr;
 
-	/* Difference with upstream, return type is str not bool.
-	* dblink_connstr_has_pw also never returns of missing password
-	*/
-	char *res = dblink_connstr_has_pw(connstr);
+	connstr = dblink_connstr_add_user(connstr);
+
+	if (dblink_connstr_has_pw(connstr))
+	{
+		if (!dblink_connstr_has_host(connstr))
+			ereport(ERROR,
+					(errcode(ERRCODE_S_R_E_PROHIBITED_SQL_STATEMENT_ATTEMPTED),
+					 errmsg("host is required"),
+					 errdetail("Non-superusers must provide a host in the connection string.")));
+		return connstr;
+	}
 
 #ifdef ENABLE_GSS
 	if (be_gssapi_get_delegation(MyProcPort))
-		return res;
+		return connstr;
 #endif
 
-	/* see `dblink_connstr_has_pw` */
-	return res;
-#if 0
 	ereport(ERROR,
 			(errcode(ERRCODE_S_R_E_PROHIBITED_SQL_STATEMENT_ATTEMPTED),
 			 errmsg("password or GSSAPI delegated credentials required"),
 			 errdetail("Non-superusers must provide a password in the connection string or send delegated GSSAPI credentials.")));
-#endif
 }
 
 /*

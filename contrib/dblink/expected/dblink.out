@@ -1135,10 +1135,17 @@ GRANT USAGE ON FOREIGN SERVER fdtest TO regress_dblink_user;
 GRANT EXECUTE ON FUNCTION dblink_connect_u(text, text) TO regress_dblink_user;
 SET SESSION AUTHORIZATION regress_dblink_user;
 -- should fail
--- GPDB: We also check for hostname in connection string which is checked first
 SELECT dblink_connect('myconn', 'fdtest');
-DETAIL:  Non-superusers must provide a host in the connection string.
+ERROR:  password or GSSAPI delegated credentials required
+DETAIL:  Non-superusers must provide a password in the connection string or send delegated GSSAPI credentials.
+-- Cloudberry: should fail, a password needs a host to go with it
+SELECT dblink_connect('myconn', 'dbname=' || current_database() || ' password=foo');
 ERROR:  host is required
+DETAIL:  Non-superusers must provide a host in the connection string.
+-- Cloudberry: same for a URI; the current user is added without breaking it
+SELECT dblink_connect('myconn', 'postgresql:///' || current_database() || '?password=foo');
+ERROR:  host is required
+DETAIL:  Non-superusers must provide a host in the connection string.
 -- should succeed
 SELECT dblink_connect_u('myconn', 'fdtest');
  dblink_connect_u 
