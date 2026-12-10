@@ -47,7 +47,7 @@ create temp table copytest4 (
 	"colname with tab: 	" text);
 copy copytest4 from stdin (header);
 copy copytest4 to stdout (header);
-c1	"colname with tab: 	"
+c1	colname with tab: \t
 2	b
 1	a
 -- test copy from with a partitioned table
