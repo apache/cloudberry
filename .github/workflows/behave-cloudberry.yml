@@ -49,7 +49,8 @@
 # - **Primary Test Scope**: `gpMgmt/test/behave/mgmt_utils`
 #
 # Notes:
-# - Trigger mode: push, pull_request, and manual `workflow_dispatch`.
+# - Trigger mode: pull_request and manual `workflow_dispatch`. It does not
+#   run on push: a PR runs the same suites before it merges.
 # - Behave tests are split by command to reduce cross-feature environment
 #   pollution.
 # - This workflow currently focuses on single-host CI-compatible Behave tests.
@@ -59,8 +60,6 @@
 name: Apache Cloudberry Behave
 
 on:
-  push:
-    branches: [main, REL_2_STABLE]
   pull_request:
     branches: [main, REL_2_STABLE]
     types: [opened, synchronize, reopened]
@@ -81,8 +80,8 @@ on:
         type: string
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -96,40 +95,8 @@ env:
   ENABLE_DEBUG: false
 
 jobs:
-  ## ======================================================================
-  ## Job: check-skip
-  ## Honour the [skip ci] markers documented in the PR template, the same
-  ## way build-cloudberry.yml does. Without this a doc-only PR still pays
-  ## for a full hour of Behave.
-  ## ======================================================================
-  check-skip:
-    runs-on: ubuntu-22.04
-    outputs:
-      should_skip: ${{ steps.skip-check.outputs.should_skip }}
-    steps:
-      - id: skip-check
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          PR_TITLE: ${{ github.event.pull_request.title || '' }}
-          PR_BODY: ${{ github.event.pull_request.body || '' }}
-        run: |
-          echo "should_skip=false" >> "$GITHUB_OUTPUT"
-
-          if [[ "$EVENT_NAME" == "pull_request" ]]; then
-            MESSAGE="${PR_TITLE}\n${PR_BODY}"
-            ESCAPED_MESSAGE=$(printf "%s" "$MESSAGE")
-            if echo -e "$ESCAPED_MESSAGE" | grep -qEi '\[skip[ -]ci\]|\[ci[ -]skip\]|\[no[ -]ci\]'; then
-              echo "should_skip=true" >> "$GITHUB_OUTPUT"
-            fi
-          else
-            echo "Skip logic is not applied for $EVENT_NAME events."
-          fi
-
   prepare-behave-matrix:
     runs-on: ubuntu-22.04
-    needs: check-skip
-    if: needs.check-skip.outputs.should_skip != 'true'
     outputs:
       behave-matrix: ${{ steps.set-matrix.outputs.matrix }}
     steps:
@@ -216,8 +183,69 @@ jobs:
                "behave_features":["test/behave/mgmt_utils/replication_slots.feature"],
                "behave_args":"--tags ~@extended"
               },
-              {"test":"ic-unit-segment-reconfigurer",
-               "unittest_modules":["gppylib.operations.test.unit.test_unit_segment_reconfigurer"]
+              {"test":"ic-unit-gpmgmt",
+               "unittest_modules":[
+                "gppylib.commands.test.unit.test_unit_base",
+                "gppylib.commands.test.unit.test_unit_gp",
+                "gppylib.commands.test.unit.test_unit_pg_base_backup",
+                "gppylib.db.test.unit.test_cluster_dbconn",
+                "gppylib.db.test.unit.test_unit_dbconn",
+                "gppylib.operations.test.unit.test_unit_buildMirrorSegments",
+                "gppylib.operations.test.unit.test_unit_configurationImplGpdb",
+                "gppylib.operations.test.unit.test_unit_deletesystem",
+                "gppylib.operations.test.unit.test_unit_initstandby",
+                "gppylib.operations.test.unit.test_unit_ping",
+                "gppylib.operations.test.unit.test_unit_reload",
+                "gppylib.operations.test.unit.test_unit_segment_reconfigurer",
+                "gppylib.operations.test.unit.test_unit_segment_tablespace_locations",
+                "gppylib.operations.test.unit.test_unit_update_pg_hba_on_segments",
+                "gppylib.programs.test.unit.test_cluster_clsrecoversegment",
+                "gppylib.programs.test.unit.test_cluster_clsrecoversegment_triples",
+                "gppylib.test.unit.test_cluster_gpcheckcat",
+                "gppylib.test.unit.test_cluster_gpsegstart",
+                "gppylib.test.unit.test_cluster_gpsegstop",
+                "gppylib.test.unit.test_unit_command",
+                "gppylib.test.unit.test_unit_commands_unix",
+                "gppylib.test.unit.test_unit_compare_segment_guc",
+                "gppylib.test.unit.test_unit_database_segment_guc",
+                "gppylib.test.unit.test_unit_file_segment_guc",
+                "gppylib.test.unit.test_unit_foreign_key_check",
+                "gppylib.test.unit.test_unit_gp",
+                "gppylib.test.unit.test_unit_gp_era",
+                "gppylib.test.unit.test_unit_gpactivatestandby",
+                "gppylib.test.unit.test_unit_gpaddmirrors",
+                "gppylib.test.unit.test_unit_gpcheckcat",
+                "gppylib.test.unit.test_unit_gpcheckperf",
+                "gppylib.test.unit.test_unit_gpconfig",
+                "gppylib.test.unit.test_unit_gpdeletesystem",
+                "gppylib.test.unit.test_unit_gpexpand",
+                "gppylib.test.unit.test_unit_gpexpand_status",
+                "gppylib.test.unit.test_unit_gpinitsystem",
+                "gppylib.test.unit.test_unit_gpload",
+                "gppylib.test.unit.test_unit_gplog",
+                "gppylib.test.unit.test_unit_gppkg",
+                "gppylib.test.unit.test_unit_gpsegrecovery",
+                "gppylib.test.unit.test_unit_gpsegsetuprecovery",
+                "gppylib.test.unit.test_unit_gpsegstart",
+                "gppylib.test.unit.test_unit_gpssh",
+                "gppylib.test.unit.test_unit_gpstate",
+                "gppylib.test.unit.test_unit_gpstop",
+                "gppylib.test.unit.test_unit_heapchecksum",
+                "gppylib.test.unit.test_unit_info",
+                "gppylib.test.unit.test_unit_leaked_schema_dropper",
+                "gppylib.test.unit.test_unit_mainUtils",
+                "gppylib.test.unit.test_unit_package",
+                "gppylib.test.unit.test_unit_parseutils",
+                "gppylib.test.unit.test_unit_rebalance_segment",
+                "gppylib.test.unit.test_unit_recoveryinfo",
+                "gppylib.test.unit.test_unit_repair",
+                "gppylib.test.unit.test_unit_repair_missing_extraneous",
+                "gppylib.test.unit.test_unit_seg_update_pg_hba",
+                "gppylib.test.unit.test_unit_unique_index_violation_check",
+                "gppylib.test.unit.test_unit_userinput",
+                "gppylib.test.unit.test_unit_workerpool",
+                "gppylib.util.test.unit.test_cluster_ssh_utils"
+               ]
               }
             ]
           }'
@@ -275,8 +303,6 @@ jobs:
 
   build:
     name: Build Apache Cloudberry RPM
-    needs: check-skip
-    if: needs.check-skip.outputs.should_skip != 'true'
     env:
       JOB_TYPE: build
     runs-on: ubuntu-22.04
@@ -292,25 +318,25 @@ jobs:
         -v /usr/local:/host_usr_local
         -v /opt:/host_opt
     steps:
-      - name: Free Disk Space
-        run: |
-          echo "=== Disk space before cleanup ==="
-          df -h /
-
-          rm -rf /host_opt/hostedtoolcache || true
-          rm -rf /host_usr_local/lib/android || true
-          rm -rf /host_usr_share/dotnet || true
-          rm -rf /host_opt/ghc || true
-          rm -rf /host_usr_local/.ghcup || true
-          rm -rf /host_usr_share/swift || true
-          rm -rf /host_usr_local/share/powershell || true
-          rm -rf /host_usr_local/share/chromium || true
-          rm -rf /host_usr_share/miniconda || true
-          rm -rf /host_opt/az || true
-          rm -rf /host_usr_share/sbt || true
-
-          echo "=== Disk space after cleanup ==="
-          df -h /
+      # - name: Free Disk Space
+      #   run: |
+      #     echo "=== Disk space before cleanup ==="
+      #     df -h /
+      #
+      #     rm -rf /host_opt/hostedtoolcache || true
+      #     rm -rf /host_usr_local/lib/android || true
+      #     rm -rf /host_usr_share/dotnet || true
+      #     rm -rf /host_opt/ghc || true
+      #     rm -rf /host_usr_local/.ghcup || true
+      #     rm -rf /host_usr_share/swift || true
+      #     rm -rf /host_usr_local/share/powershell || true
+      #     rm -rf /host_usr_local/share/chromium || true
+      #     rm -rf /host_usr_share/miniconda || true
+      #     rm -rf /host_opt/az || true
+      #     rm -rf /host_usr_share/sbt || true
+      #
+      #     echo "=== Disk space after cleanup ==="
+      #     df -h /
 
       - name: Set build timestamp
         id: set_timestamp
@@ -439,10 +465,9 @@ jobs:
 
   behave:
     name: ${{ matrix.test }}
-    needs: [check-skip, build, prepare-behave-matrix]
+    needs: [build, prepare-behave-matrix]
     if: |
       !cancelled() &&
-      needs.check-skip.outputs.should_skip != 'true' &&
       needs.prepare-behave-matrix.result == 'success' &&
       needs.build.result == 'success'
     runs-on: ubuntu-22.04
@@ -464,25 +489,25 @@ jobs:
         -v /usr/local:/host_usr_local
         -v /opt:/host_opt
     steps:
-      - name: Free Disk Space
-        run: |
-          echo "=== Disk space before cleanup ==="
-          df -h /
-
-          rm -rf /host_opt/hostedtoolcache || true
-          rm -rf /host_usr_local/lib/android || true
-          rm -rf /host_usr_share/dotnet || true
-          rm -rf /host_opt/ghc || true
-          rm -rf /host_usr_local/.ghcup || true
-          rm -rf /host_usr_share/swift || true
-          rm -rf /host_usr_local/share/powershell || true
-          rm -rf /host_usr_local/share/chromium || true
-          rm -rf /host_usr_share/miniconda || true
-          rm -rf /host_opt/az || true
-          rm -rf /host_usr_share/sbt || true
-
-          echo "=== Disk space after cleanup ==="
-          df -h /
+      # - name: Free Disk Space
+      #   run: |
+      #     echo "=== Disk space before cleanup ==="
+      #     df -h /
+      #
+      #     rm -rf /host_opt/hostedtoolcache || true
+      #     rm -rf /host_usr_local/lib/android || true
+      #     rm -rf /host_usr_share/dotnet || true
+      #     rm -rf /host_opt/ghc || true
+      #     rm -rf /host_usr_local/.ghcup || true
+      #     rm -rf /host_usr_share/swift || true
+      #     rm -rf /host_usr_local/share/powershell || true
+      #     rm -rf /host_usr_local/share/chromium || true
+      #     rm -rf /host_usr_share/miniconda || true
+      #     rm -rf /host_opt/az || true
+      #     rm -rf /host_usr_share/sbt || true
+      #
+      #     echo "=== Disk space after cleanup ==="
+      #     df -h /
 
       - name: Cloudberry Environment Initialization
         env:
@@ -663,10 +688,84 @@ jobs:
             done
 
             # The same PYTHONPATH as "make -C gpMgmt/bin unitdevel", so the
-            # tests use the gppylib of the source tree.
+            # tests use the gppylib of the source tree.  unitdevel runs
+            # "unittest discover -s gppylib", which puts gppylib itself on
+            # sys.path; the modules under gppylib/test/unit rely on that
+            # ("from gparray import ..."), so add it here too.
+            #
+            # gpdemo-env.sh is sourced because some modules read PGPORT or
+            # COORDINATOR_DATA_DIRECTORY, or connect to the demo cluster.
+            #
+            # Each module runs in its own interpreter.  Several modules change
+            # os.environ or module globals without restoring them, so one
+            # "python3 -m unittest" over all of them fails tests that pass on
+            # their own.  The per-module results are summed into one
+            # "Ran N tests" line and one OK/FAILED line at the end of the log,
+            # which is what "Parse Behave Results" reads.
+            #
+            # A module that hangs is stopped after unit_timeout seconds and
+            # counts as failed, so the other modules and the summary still
+            # run.  The slowest module takes about 30 seconds.
             bin_dir="${SRC_DIR}/gpMgmt/bin"
-            if ! time su - gpadmin -c "cd ${bin_dir} && source /usr/local/cloudberry-db/cloudberry-env.sh && PYTHONPATH=${bin_dir}:${bin_dir}/../sbin:\$PYTHONPATH:${bin_dir}/ext:${bin_dir}/lib python3 -m unittest -v $unittest_modules" \
-                 2>&1 | tee -a "$config_log"; then
+            unit_timeout=600
+            unit_total=0; unit_failures=0; unit_errors=0; unit_skipped=0
+            failed_modules=()
+            unit_start=$(date +%s)
+            for module in $unittest_modules; do
+              module_log=$(mktemp)
+              su - gpadmin -c "cd ${bin_dir} && source /usr/local/cloudberry-db/cloudberry-env.sh && source ${SRC_DIR}/gpAux/gpdemo/gpdemo-env.sh && PYTHONPATH=${bin_dir}:${bin_dir}/../sbin:\$PYTHONPATH:${bin_dir}/ext:${bin_dir}/lib:${bin_dir}/gppylib timeout -k 30 ${unit_timeout} python3 -m unittest -v ${module}" \
+                   > "$module_log" 2>&1
+              module_rc=$?
+              # timeout exits with 124 after SIGTERM, or 137 when it had to
+              # send SIGKILL.
+              if [[ $module_rc -eq 124 || $module_rc -eq 137 ]]; then
+                # unittest may be in the middle of a line; GitHub reads
+                # "::error::" only at the start of one.
+                printf '\n::error::%s did not finish in %ss and was stopped\n' "$module" "$unit_timeout" >> "$module_log"
+              fi
+              cat "$module_log" | tee -a "$config_log"
+
+              ran=$(sed -nE 's/^Ran ([0-9]+) tests? in .*/\1/p' "$module_log" | tail -n 1)
+              result=$(grep -E '^(OK|FAILED)( \(.*\))?$' "$module_log" | tail -n 1)
+              rm -f "$module_log"
+              count() { echo "$result" | grep -oE "$1=[0-9]+" | cut -d= -f2 || true; }
+              f=$(count failures); e=$(count errors); s=$(count skipped)
+              # A module that dies before unittest prints its summary (for
+              # example on an import-time exception) counts as one error.
+              if [[ -z "$ran" || -z "$result" ]]; then
+                ran=1; e=1
+              elif [[ $module_rc -ne 0 && "$result" == OK* ]]; then
+                e=1
+              fi
+              unit_total=$(( unit_total + ran ))
+              unit_failures=$(( unit_failures + ${f:-0} ))
+              unit_errors=$(( unit_errors + ${e:-0} ))
+              unit_skipped=$(( unit_skipped + ${s:-0} ))
+              if [[ $module_rc -ne 0 || "$result" != OK* ]]; then
+                failed_modules+=("$module")
+              fi
+            done
+
+            read -ra module_list <<< "$unittest_modules"
+            {
+              echo "----------------------------------------------------------------------"
+              echo "Modules run: ${#module_list[@]}, failed: ${#failed_modules[@]}"
+              for module in "${failed_modules[@]}"; do
+                echo "  FAILED MODULE: $module"
+              done
+              echo "Ran ${unit_total} tests in $(( $(date +%s) - unit_start ))s"
+              summary=""
+              [[ $unit_failures -gt 0 ]] && summary="failures=${unit_failures}"
+              [[ $unit_errors -gt 0 ]] && summary="${summary:+$summary, }errors=${unit_errors}"
+              [[ $unit_skipped -gt 0 ]] && summary="${summary:+$summary, }skipped=${unit_skipped}"
+              if [[ ${#failed_modules[@]} -eq 0 ]]; then
+                echo "OK${summary:+ ($summary)}"
+              else
+                echo "FAILED (${summary:-errors=${#failed_modules[@]}})"
+              fi
+            } | tee -a "$config_log"
+
+            if [[ ${#failed_modules[@]} -gt 0 ]]; then
               echo "::warning::Unit test execution reported failures"
               behave_rc=1
             fi
@@ -778,7 +877,8 @@ jobs:
           behave_cmd="behave --tags ~@needs_fix ${{ matrix.behave_args || '' }} ${{ join(matrix.behave_features, ' ') }}"
           unittest_modules="${{ join(matrix.unittest_modules, ' ') }}"
           if [[ -n "$unittest_modules" ]]; then
-            behave_cmd="python3 -m unittest -v ${unittest_modules}"
+            read -ra module_list <<< "$unittest_modules"
+            behave_cmd="python3 -m unittest -v <module>, once for each of ${#module_list[@]} modules"
           fi
           if [ ! -f "$config_log" ]; then
             {
@@ -833,9 +933,24 @@ jobs:
             exit 1
           fi
 
-          features_line=$(grep -E '^[0-9]+ feature(s)? passed, [0-9]+ failed, [0-9]+ skipped$' "$config_log" | tail -n 1)
-          scenarios_line=$(grep -E '^[0-9]+ scenario(s)? passed, [0-9]+ failed, [0-9]+ skipped(, [0-9]+ untested)?$' "$config_log" | tail -n 1)
-          steps_line=$(grep -E '^[0-9]+ step(s)? passed, [0-9]+ failed, [0-9]+ skipped, [0-9]+ undefined(, [0-9]+ untested)?$' "$config_log" | tail -n 1)
+          # Behave prints "<n> <kind>s passed, <n> failed" followed by
+          # ", <n> <status>" for each further status. Which statuses appear
+          # depends on the version: 1.2 always prints "skipped" and, for
+          # steps, "undefined"; 1.3 drops zero counts other than "skipped"
+          # and adds "error", "hook_error" and "cleanup_error". Match the
+          # shape and read each count by name.
+          summary_line() {
+            grep -E "^[0-9]+ $1(s)? passed, [0-9]+ failed(, [0-9]+ [a-z_]+)*\$" "$config_log" | tail -n 1
+          }
+          count_of() {
+            local n
+            n=$(sed -nE "s/^(.*, )?([0-9]+) $2(, .*)?\$/\2/p" <<< "$1")
+            echo "${n:-0}"
+          }
+
+          features_line=$(summary_line feature)
+          scenarios_line=$(summary_line scenario)
+          steps_line=$(summary_line step)
 
           if [[ -z "$scenarios_line" ]]; then
             {
@@ -849,9 +964,12 @@ jobs:
             exit 1
           fi
 
-          scenario_counts=$(echo "$scenarios_line" | sed -E 's/^([0-9]+) scenario(s)? passed, ([0-9]+) failed, ([0-9]+) skipped(, ([0-9]+) untested)?$/\1 \3 \4 \6/')
-          read -r scenarios_passed scenarios_failed scenarios_skipped scenarios_untested <<< "$scenario_counts"
-          scenarios_untested=${scenarios_untested:-0}
+          scenarios_passed=${scenarios_line%% *}
+          # An errored scenario (undefined step, hook error) did not pass
+          # either, so count it as failed.
+          scenarios_failed=$(( $(count_of "$scenarios_line" failed) + $(count_of "$scenarios_line" error) + $(count_of "$scenarios_line" hook_error) + $(count_of "$scenarios_line" cleanup_error) ))
+          scenarios_skipped=$(count_of "$scenarios_line" skipped)
+          scenarios_untested=$(count_of "$scenarios_line" untested)
           total_scenarios=$((scenarios_passed + scenarios_failed + scenarios_skipped))
 
           {
@@ -976,8 +1094,8 @@ jobs:
 
   report:
     name: Generate Apache Cloudberry Behave Report
-    needs: [check-skip, build, prepare-behave-matrix, behave]
-    if: always() && needs.check-skip.outputs.should_skip != 'true'
+    needs: [build, prepare-behave-matrix, behave]
+    if: always()
     runs-on: ubuntu-22.04
     steps:
       - name: Generate Final Report

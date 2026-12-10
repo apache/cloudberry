@@ -27,6 +27,9 @@ PGFILEDESC = "pax - PAX table access method"
 PAX_REGRESS_DIR = src/test/regress
 PAX_ISOLATION2_DIR = src/test/isolation2
 
+# CMake builds pax.so. PGXS has no PAX objects to install as LLVM bitcode.
+with_llvm = no
+
 ifdef USE_PGXS
 PG_CONFIG = pg_config
 PGXS := $(shell $(PG_CONFIG) --pgxs)
@@ -88,7 +91,7 @@ build: $(SRC) $(CSRC)
 			$(PAX_GTEST_OPT) \
 			.. ; \
 	fi
-	cd build && make -j8
+	$(MAKE) -C build
 # CMake emits libpax.so on both platforms (Linux SHARED, macOS MODULE).
 	@cp -f build/src/cpp/libpax.so pax.so
 
@@ -105,7 +108,7 @@ install-data: build
 install: install-data
 	$(INSTALL_SHLIB) pax.so '$(DESTDIR)$(pkglibdir)/pax.so'
 	@if [ -f build/src/cpp/pax_dump ]; then $(INSTALL_PROGRAM) build/src/cpp/pax_dump '$(DESTDIR)$(bindir)/pax_dump'; fi;
-	make -j10 -C build install
+	$(MAKE) -C build install
 
 .PHONY: pax-test
 pax-test: 

@@ -68,8 +68,8 @@ typedef struct TableFunctionContext
 
 Datum directory_table(PG_FUNCTION_ARGS);
 
-static Oid
-chooseTableSpace(CreateDirectoryTableStmt *stmt)
+Oid
+GetDirectoryTableTablespace(CreateDirectoryTableStmt *stmt)
 {
 	Oid tablespaceId = InvalidOid;
 
@@ -91,7 +91,7 @@ chooseTableSpace(CreateDirectoryTableStmt *stmt)
 		tablespaceId = GetDefaultTablespace(stmt->base.relation->relpersistence, false);
 
 	if (!OidIsValid(tablespaceId))
-		tablespaceId = tablespaceId ? tablespaceId : MyDatabaseTableSpace;
+		tablespaceId = MyDatabaseTableSpace;
 
 	/* Check permissions except when using database's default */
 	if (OidIsValid(tablespaceId) && tablespaceId != MyDatabaseTableSpace)
@@ -115,14 +115,14 @@ chooseTableSpace(CreateDirectoryTableStmt *stmt)
 }
 
 void
-CreateDirectoryTable(CreateDirectoryTableStmt *stmt, Oid relId)
+CreateDirectoryTable(CreateDirectoryTableStmt *stmt, Oid relId, Oid tablespaceId)
 {
 	Relation 	dirRelation;
 	Datum 		values[Natts_pg_directory_table];
 	bool 		nulls[Natts_pg_directory_table];
 	HeapTuple	tuple;
 	char 		*dirTablePath;
-	Oid 		spcId = chooseTableSpace(stmt);
+	Oid 		spcId = tablespaceId;
 
 	if (stmt->location)
 	{

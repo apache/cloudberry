@@ -222,7 +222,21 @@ CLogicalCTEProducer::PopCopyWithRemappedColumns(
 	CColRefArray *colref_array =
 		CUtils::PdrgpcrRemap(mp, m_pdrgpcr, colref_mapping, must_exist);
 
-	return GPOS_NEW(mp) CLogicalCTEProducer(mp, m_id, colref_array);
+	CLogicalCTEProducer *popCopy =
+		GPOS_NEW(mp) CLogicalCTEProducer(mp, m_id, colref_array, m_cbp);
+
+	// keep the used mask, otherwise the copy's shared scan would emit every
+	// column while the consumers only expose the pruned ones
+	if (nullptr != m_umask)
+	{
+		const ULONG size = m_pdrgpcr->Size();
+		BOOL *umask = GPOS_NEW_ARRAY(mp, BOOL, size);
+		clib::Memcpy(umask, m_umask, size * sizeof(BOOL));
+		// takes ownership of umask
+		popCopy->RecalOutputColumns(umask, size);
+	}
+
+	return popCopy;
 }
 
 //---------------------------------------------------------------------------

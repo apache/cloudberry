@@ -437,6 +437,9 @@ max_prepared_transactions = 250		# can be 0 or more
 #jit_optimize_above_cost = 500000	# use expensive JIT optimizations if
 					# query is more expensive than this;
 					# -1 disables
+#optimizer_jit_above_cost = -1		# the same three for plans from
+#optimizer_jit_inline_above_cost = -1	# GPORCA, whose costs are on a
+#optimizer_jit_optimize_above_cost = -1	# different scale; -1 disables
 
 #min_parallel_table_scan_size = 8MB
 #min_parallel_index_scan_size = 512kB
@@ -646,6 +649,7 @@ optimizer_analyze_root_partition = on # stats collection on root partitions
 #track_activities = on
 #track_activity_query_size = 1024	# (change requires restart)
 #track_counts = off
+#track_cost_delay_timing = off
 #track_io_timing = off
 #track_wal_io_timing = off
 #track_functions = none			# none, pl, all
@@ -785,6 +789,7 @@ optimizer_analyze_root_partition = on # stats collection on root partitions
 
 #dynamic_library_path = '$libdir'
 #gin_fuzzy_search_limit = 0
+#output_plugin_libraries = 'pgoutput, test_decoding'  # approved plugins for logical decoding
 
 
 #------------------------------------------------------------------------------

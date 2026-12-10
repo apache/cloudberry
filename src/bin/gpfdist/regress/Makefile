@@ -6,7 +6,7 @@ default: installcheck
 REGRESS = exttab1 custom_format gpfdist2 gpfdist_path
 
 ifeq ($(enable_gpfdist),yes)
-ifeq ($(with_openssl),yes)
+ifeq ($(with_ssl),openssl)
 	REGRESS += gpfdist_ssl gpfdists_multiCA
 endif
 endif
@@ -19,7 +19,7 @@ REGRESS_OPTS = --init-file=init_file
 
 installcheck: watchdog ipv4v6_ports
 ifeq ($(enable_gpfdist),yes)
-ifeq ($(with_openssl),yes)
+ifeq ($(with_ssl),openssl)
 	rm -rf data/gpfdist_ssl/certs_matching
 	mkdir data/gpfdist_ssl/certs_matching
 	cp -rf $(MASTER_DATA_DIRECTORY)/gpfdists/* data/gpfdist_ssl/certs_matching

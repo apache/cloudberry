@@ -633,7 +633,6 @@ LDFLAGS_EX_BE
 GP_MAJORVERSION
 GP_VERSION_SHORT
 GP_VERSION_LONG
-BLD_ARCH
 PROVE
 DBTOEPUB
 FOP
@@ -3046,7 +3045,7 @@ _ACEOF
 
 
 PG_MAJORVERSION=`expr "$PG_PACKAGE_VERSION" : '\([0-9][0-9]*\)'`
-PG_MINORVERSION=`expr "$PACKAGE_VERSION" : '.*\.\([0-9][0-9]*\)'`
+PG_MINORVERSION=`expr "$PG_PACKAGE_VERSION" : '.*\.\([0-9][0-9]*\)'`
 test -n "$PG_MINORVERSION" || PG_MINORVERSION=0
 
 
@@ -5579,7 +5578,7 @@ fi
 
   for pgac_option in `$LLVM_CONFIG --ldflags`; do
     case $pgac_option in
-      -L*) LDFLAGS="$LDFLAGS $pgac_option";;
+      -L*) LLVM_LIBS="$LLVM_LIBS $pgac_option";;
     esac
   done
 
@@ -8386,7 +8385,7 @@ fi
 
 # We already have this in Makefile.win32, but configure needs it too
 if test "$PORTNAME" = "win32"; then
-  CPPFLAGS="$CPPFLAGS -I$srcdir/src/include/port/win32 -IgpAux/ext/win32/kfw-3-2-2/inc/krb5 -IgpAux/ext/win32/kfw-3-2-2/inc/krb5/gssapi -LgpAux/ext/win32/kfw-3-2-2/lib  -DEXEC_BACKEND -DUNSAFE_STAT_OK"
+  CPPFLAGS="$CPPFLAGS -I$srcdir/src/include/port/win32 -DEXEC_BACKEND -DUNSAFE_STAT_OK"
 fi
 
 # Now that we're done automatically adding stuff to C[XX]FLAGS, put back the
@@ -22924,9 +22923,6 @@ fi
 
 
 fi
-
-BLD_ARCH=`echo $BLD_ARCH`
-
 
 # Get the Cloudberry version string from VERSION
 

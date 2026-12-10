@@ -27,31 +27,19 @@
 #   including handling for ignored test cases.
 #
 # Workflow Overview:
-# 1. **Check Skip**:
-#    - Dynamically determines if the workflow should run based on CI skip flags.
-#    - Evaluates the following fields for skip flags:
-#      - **Pull Request Events**: PR title and PR body.
-#      - **Push Events**: Commit message of the head commit.
-#    - Supports the following skip patterns (case-insensitive):
-#      - `[skip ci]`
-#      - `[ci skip]`
-#      - `[no ci]`
-#    - **Example Usage**:
-#      - Add `[skip ci]` to a commit message, PR title, or body to skip the workflow.
-#
-# 2. **Build Job**:
+# 1. **Build Job**:
 #    - Configures and builds Apache Cloudberry.
 #    - Supports debug build configuration via ENABLE_DEBUG flag.
 #    - Runs unit tests and verifies build artifacts.
 #    - Creates RPM packages (regular or debug), source tarballs, and logs.
 #    - **Key Artifacts**: RPM package, source tarball, build logs.
 #
-# 3. **RPM Install Test Job**:
+# 2. **RPM Install Test Job**:
 #    - Verifies RPM integrity and installs Cloudberry.
 #    - Validates successful installation.
 #    - **Key Artifacts**: Installation logs, verification results.
 #
-# 4. **Test Job (Matrix)**:
+# 3. **Test Job (Matrix)**:
 #    - Executes a test matrix to validate different scenarios.
 #    - Creates a demo cluster and runs installcheck tests.
 #    - Parses and reports test results, including failed and ignored tests.
@@ -62,7 +50,7 @@
 #      - Core dumps are analyzed using GDB for stack traces.
 #    - **Key Artifacts**: Test logs, regression files, test summaries, core analyses.
 #
-# 5. **Report Job**:
+# 4. **Report Job**:
 #    - Aggregates job results into a final report.
 #    - Sends failure notifications if any step fails.
 #
@@ -74,8 +62,9 @@
 #   - CPU: Recommended 4+ cores.
 #
 # Triggers:
-# - Push to `main` branch.
-# - Pull requests to `main` branch.
+# - Push to `REL_2_STABLE` branch (a push to `main` is a merged pull
+#   request that was already tested, see the `on:` section).
+# - Pull requests to `main` or `REL_2_STABLE` branch.
 # - Manual workflow dispatch.
 #
 # Container Images:
@@ -91,7 +80,6 @@
 #
 # Notes:
 # - Supports concurrent job execution.
-# - Includes robust skip logic for pull requests and pushes.
 # - Handles ignored test cases, ensuring results are comprehensive.
 # - Provides detailed logs and error handling for failed and ignored tests.
 # - Analyzes core dumps generated during test execution.
@@ -101,22 +89,27 @@
 name: Apache Cloudberry Build Debug
 
 on:
+  # No push trigger for main.  Its branch protection (.asf.yaml) requires
+  # a pull request to be up to date with main before it is merged, and
+  # only squash and rebase merges are allowed, so the merged tree is the
+  # tree this workflow already ran on for the pull request.  REL_2_STABLE
+  # has no such protection, so pushes there are still tested.
   push:
-    branches: [main, REL_2_STABLE]
+    branches: [REL_2_STABLE]
   pull_request:
     branches: [main, REL_2_STABLE]
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened]
   workflow_dispatch:
     inputs:
       test_selection:
-        description: 'Select tests to run (comma-separated). Examples: ic-good-opt-off,ic-contrib'
+        description: 'Select tests to run (comma-separated). Examples: ic-good-opt-on,ic-isolation2'
         required: false
         default: 'all'
         type: string
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Note: Step details, logs, and artifacts require users to be logged into GitHub
 # even for public repositories. This is a GitHub security feature and cannot
@@ -153,56 +146,11 @@ env:
 jobs:
 
   ## ======================================================================
-  ## Job: check-skip
-  ## ======================================================================
-
-  check-skip:
-    runs-on: ubuntu-22.04
-    outputs:
-      should_skip: ${{ steps.skip-check.outputs.should_skip }}
-    steps:
-      - id: skip-check
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          PR_TITLE: ${{ github.event.pull_request.title || '' }}
-          PR_BODY: ${{ github.event.pull_request.body || '' }}
-        run: |
-          # Default to not skipping
-          echo "should_skip=false" >> "$GITHUB_OUTPUT"
-
-          # Apply skip logic only for pull_request events
-          if [[ "$EVENT_NAME" == "pull_request" ]]; then
-            # Combine PR title and body for skip check
-            MESSAGE="${PR_TITLE}\n${PR_BODY}"
-
-            # Escape special characters using printf %s
-            ESCAPED_MESSAGE=$(printf "%s" "$MESSAGE")
-
-            echo "Checking PR title and body (escaped): $ESCAPED_MESSAGE"
-
-            # Check for skip patterns
-            if echo -e "$ESCAPED_MESSAGE" | grep -qEi '\[skip[ -]ci\]|\[ci[ -]skip\]|\[no[ -]ci\]'; then
-              echo "should_skip=true" >> "$GITHUB_OUTPUT"
-            fi
-          else
-            echo "Skip logic is not applied for $EVENT_NAME events."
-          fi
-
-      - name: Report Skip Status
-        if: steps.skip-check.outputs.should_skip == 'true'
-        run: |
-          echo "CI Skip flag detected in PR - skipping all checks."
-          exit 0
-
-  ## ======================================================================
   ## Job: prepare-test-matrix
   ## ======================================================================
 
   prepare-test-matrix:
     runs-on: ubuntu-22.04
-    needs: [check-skip]
-    if: needs.check-skip.outputs.should_skip != 'true'
     outputs:
       test-matrix: ${{ steps.set-matrix.outputs.matrix }}
       has-tests: ${{ steps.set-matrix.outputs.has-tests }}
@@ -229,8 +177,64 @@ jobs:
                                "contrib/isn:installcheck",
                                "contrib/unaccent:installcheck"]
               },
+              {"test":"ic-gp-distribution-policy",
+               "make_configs":["gpcontrib/gp_distribution_policy:installcheck"]
+              },
               {"test":"ic-cbdb-parallel",
                "make_configs":["src/test/regress:installcheck-cbdb-parallel"]
+              },
+              {"test":"ic-good-opt-off",
+               "make_configs":["src/test/regress:installcheck-good"],
+               "pg_settings":{"optimizer":"off"}
+              },
+              {"test":"ic-good-opt-on",
+               "make_configs":["src/test/regress:installcheck-good"],
+               "pg_settings":{"optimizer":"on"}
+              },
+              {"test":"pax-unit-test",
+               "make_configs":["contrib/pax_storage/:pax-unit-test"]
+              },
+              {"test":"pax-ic-good-opt-off",
+               "make_configs":[
+                "contrib/pax_storage/:pax-test",
+                "contrib/pax_storage/:regress_test"
+              ],
+               "pg_settings":{
+                 "optimizer":"off",
+                 "default_table_access_method":"pax"
+                }
+              },
+              {"test":"ic-orca-parallel",
+               "make_configs":["src/test/regress:installcheck-orca-parallel"]
+              },
+              {"test":"ic-isolation2",
+               "make_configs":["src/test/isolation2:installcheck-isolation2"]
+              },
+              {"test":"ic-isolation2-crash",
+               "make_configs":["src/test/isolation2:installcheck-isolation2-crash"],
+               "enable_core_check":false
+              },
+              {"test":"ic-recovery",
+               "make_configs":["src/test/recovery:installcheck"],
+               "enable_core_check":false
+              },
+              {"test":"ic-walrep",
+               "make_configs":["src/test/walrep:installcheck"]
+              },
+              {"test":"ic-pl-modules",
+               "make_configs":["src/pl/plperl:installcheck",
+                               "src/test/modules/dummy_index_am:install installcheck",
+                               "src/test/modules/dummy_seclabel:install installcheck",
+                               "src/test/modules/test_bloomfilter:install installcheck",
+                               "src/test/modules/test_ddl_deparse:install installcheck",
+                               "src/test/modules/test_ginpostinglist:install installcheck",
+                               "src/test/modules/test_integerset:install installcheck",
+                               "src/test/modules/test_lfind:install installcheck",
+                               "src/test/modules/test_parser:install installcheck",
+                               "src/test/modules/test_planner:install installcheck",
+                               "src/test/modules/test_rbtree:install installcheck",
+                               "src/test/modules/test_regex:install installcheck",
+                               "src/test/modules/test_shm_mq:install installcheck"]
               }
             ]
           }'
@@ -320,7 +324,6 @@ jobs:
     name: Build Apache Cloudberry
     env:
       JOB_TYPE: build
-    needs: [check-skip]
     runs-on: ubuntu-22.04
     timeout-minutes: 120
     outputs:
@@ -333,14 +336,7 @@ jobs:
         -h cdw
 
     steps:
-      - name: Skip Check
-        if: needs.check-skip.outputs.should_skip == 'true'
-        run: |
-          echo "Build skipped via CI skip flag" >> "$GITHUB_STEP_SUMMARY"
-          exit 0
-
       - name: Set build timestamp
-        if: needs.check-skip.outputs.should_skip != 'true'
         id: set_timestamp  # Add an ID to reference this step
         run: |
           timestamp=$(date +'%Y%m%d_%H%M%S')
@@ -348,14 +344,12 @@ jobs:
           echo "BUILD_TIMESTAMP=$timestamp" | tee -a "$GITHUB_ENV" # Also set as environment variable
 
       - name: Checkout Apache Cloudberry
-        if: needs.check-skip.outputs.should_skip != 'true'
         uses: actions/checkout@v7
         with:
           fetch-depth: 1
           submodules: true
 
       - name: Cloudberry Environment Initialization
-        if: needs.check-skip.outputs.should_skip != 'true'
         env:
           LOGS_DIR: build-logs
         run: |
@@ -388,7 +382,6 @@ jobs:
           echo "SRC_DIR=${GITHUB_WORKSPACE}" | tee -a "$GITHUB_ENV"
 
       - name: Generate Build Job Summary Start
-        if: needs.check-skip.outputs.should_skip != 'true'
         run: |
           {
             echo "# Build Job Summary"
@@ -400,7 +393,6 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Run Apache Cloudberry configure script
-        if: needs.check-skip.outputs.should_skip != 'true'
         env:
           SRC_DIR: ${{ github.workspace }}
         run: |
@@ -412,7 +404,6 @@ jobs:
           fi
 
       - name: Run Apache Cloudberry build script
-        if: needs.check-skip.outputs.should_skip != 'true'
         env:
           SRC_DIR: ${{ github.workspace }}
         run: |
@@ -425,7 +416,6 @@ jobs:
           fi
 
       - name: Verify build artifacts
-        if: needs.check-skip.outputs.should_skip != 'true'
         run: |
           set -eo pipefail
 
@@ -474,7 +464,6 @@ jobs:
           } 2>&1 | tee -a build-logs/details/build-verification.log
 
       - name: Create Source tarball, create RPM and verify artifacts
-        if: needs.check-skip.outputs.should_skip != 'true'
         env:
           CBDB_VERSION: 99.0.0
           BUILD_NUMBER: 1
@@ -544,7 +533,6 @@ jobs:
           } 2>&1 | tee -a build-logs/details/artifact-creation.log
 
       - name: Run Apache Cloudberry unittest script
-        if: needs.check-skip.outputs.should_skip != 'true'
         env:
           SRC_DIR: ${{ github.workspace }}
         run: |
@@ -564,7 +552,6 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload build logs
-        if: needs.check-skip.outputs.should_skip != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: build-logs-${{ env.BUILD_TIMESTAMP }}
@@ -573,7 +560,6 @@ jobs:
           retention-days: ${{ env.LOG_RETENTION_DAYS }}
 
       - name: Upload Cloudberry RPM build artifacts
-        if: needs.check-skip.outputs.should_skip != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: apache-cloudberry-db-incubating-rpm-build-artifacts
@@ -583,7 +569,6 @@ jobs:
             *.rpm
 
       - name: Upload Cloudberry source build artifacts
-        if: needs.check-skip.outputs.should_skip != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: apache-cloudberry-db-incubating-source-build-artifacts
@@ -598,7 +583,7 @@ jobs:
 
   rpm-install-test:
     name: RPM Install Test Apache Cloudberry
-    needs: [check-skip, build]
+    needs: [build]
     runs-on: ubuntu-22.04
     timeout-minutes: 120
 
@@ -609,14 +594,7 @@ jobs:
         -h cdw
 
     steps:
-      - name: Skip Check
-        if: needs.check-skip.outputs.should_skip == 'true'
-        run: |
-          echo "RPM install test skipped via CI skip flag" >> "$GITHUB_STEP_SUMMARY"
-          exit 0
-
       - name: Download Cloudberry RPM build artifacts
-        if: needs.check-skip.outputs.should_skip != 'true'
         uses: actions/download-artifact@v8
         with:
           name: apache-cloudberry-db-incubating-rpm-build-artifacts
@@ -624,7 +602,6 @@ jobs:
           merge-multiple: false
 
       - name: Cloudberry Environment Initialization
-        if: needs.check-skip.outputs.should_skip != 'true'
         env:
           LOGS_DIR: install-logs
         run: |
@@ -657,7 +634,6 @@ jobs:
           echo "SRC_DIR=${GITHUB_WORKSPACE}" | tee -a "$GITHUB_ENV"
 
       - name: Verify RPM artifacts
-        if: needs.check-skip.outputs.should_skip != 'true'
         id: verify-artifacts
         run: |
           set -eo pipefail
@@ -706,7 +682,7 @@ jobs:
           } 2>&1 | tee -a install-logs/details/rpm-verification.log
 
       - name: Install Cloudberry RPM
-        if: success() && needs.check-skip.outputs.should_skip != 'true'
+        if: success()
         env:
           RPM_FILE: ${{ steps.verify-artifacts.outputs.rpm_file }}
           RPM_VERSION: ${{ steps.verify-artifacts.outputs.version }}
@@ -743,7 +719,6 @@ jobs:
           } 2>&1 | tee -a install-logs/details/rpm-installation.log
 
       - name: Upload install logs
-        if: needs.check-skip.outputs.should_skip != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: install-logs-${{ needs.build.outputs.build_timestamp }}
@@ -769,7 +744,7 @@ jobs:
 
   test:
     name: ${{ matrix.test }}
-    needs: [check-skip, build, prepare-test-matrix]
+    needs: [build, prepare-test-matrix]
     if: needs.prepare-test-matrix.outputs.has-tests == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 120
@@ -794,7 +769,6 @@ jobs:
 
     steps:
       - name: Free Disk Space
-        if: needs.check-skip.outputs.should_skip != 'true'
         run: |
           echo "=== Disk space before cleanup ==="
           df -h /
@@ -815,14 +789,7 @@ jobs:
           echo "=== Disk space after cleanup ==="
           df -h /
 
-      - name: Skip Check
-        if: needs.check-skip.outputs.should_skip == 'true'
-        run: |
-          echo "Test ${{ matrix.test }} skipped via CI skip flag" >> "$GITHUB_STEP_SUMMARY"
-          exit 0
-
       - name: Use timestamp from previous job
-        if: needs.check-skip.outputs.should_skip != 'true'
         run: |
           echo "Timestamp from output: ${{ needs.build.outputs.build_timestamp }}"
 
@@ -859,7 +826,6 @@ jobs:
           echo "SRC_DIR=${GITHUB_WORKSPACE}" | tee -a "$GITHUB_ENV"
 
       - name: Setup cgroups
-        if: needs.check-skip.outputs.should_skip != 'true'
         shell: bash
         run: |
           set -uxo pipefail
@@ -1010,16 +976,10 @@ jobs:
             echo "## Environment"
             echo "- Start Time: $(date -u +'%Y-%m-%d %H:%M:%S UTC')"
 
-            if [[ "${{ needs.check-skip.outputs.should_skip }}" == "true" ]]; then
-              echo "## Skip Status"
-              echo "✓ Test execution skipped via CI skip flag"
-            else
-              echo "- OS Version: $(cat /etc/redhat-release)"
-            fi
+            echo "- OS Version: $(cat /etc/redhat-release)"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Download Cloudberry RPM build artifacts
-        if: needs.check-skip.outputs.should_skip != 'true'
         uses: actions/download-artifact@v8
         with:
           name: apache-cloudberry-db-incubating-rpm-build-artifacts
@@ -1027,7 +987,6 @@ jobs:
           merge-multiple: false
 
       - name: Download Cloudberry Source build artifacts
-        if: needs.check-skip.outputs.should_skip != 'true'
         uses: actions/download-artifact@v8
         with:
           name: apache-cloudberry-db-incubating-source-build-artifacts
@@ -1035,7 +994,6 @@ jobs:
           merge-multiple: false
 
       - name: Verify downloaded artifacts
-        if: needs.check-skip.outputs.should_skip != 'true'
         id: verify-artifacts
         run: |
           set -eo pipefail
@@ -1104,7 +1062,7 @@ jobs:
           } 2>&1 | tee -a build-logs/details/rpm-verification.log
 
       - name: Install Cloudberry RPM
-        if: success() && needs.check-skip.outputs.should_skip != 'true'
+        if: success()
         env:
           RPM_FILE: ${{ steps.verify-artifacts.outputs.rpm_file }}
           RPM_VERSION: ${{ steps.verify-artifacts.outputs.version }}
@@ -1139,7 +1097,7 @@ jobs:
           } 2>&1 | tee -a build-logs/details/rpm-installation.log
 
       - name: Extract source tarball
-        if: success() && needs.check-skip.outputs.should_skip != 'true'
+        if: success()
         env:
           SRC_TARBALL_FILE: ${{ steps.verify-artifacts.outputs.src_tarball_file }}
           SRC_DIR: ${{ github.workspace }}
@@ -1164,7 +1122,7 @@ jobs:
           } 2>&1 | tee -a build-logs/details/source-extraction.log
 
       - name: Create Apache Cloudberry demo cluster
-        if: success() && needs.check-skip.outputs.should_skip != 'true'
+        if: success()
         env:
           SRC_DIR: ${{ github.workspace }}
         run: |
@@ -1180,12 +1138,17 @@ jobs:
           } 2>&1 | tee -a build-logs/details/create-cloudberry-demo-cluster.log
 
       - name: "Run Tests: ${{ matrix.test }}"
-        if: success() && needs.check-skip.outputs.should_skip != 'true'
+        if: success()
         env:
           SRC_DIR: ${{ github.workspace }}
+          BUILD_DESTINATION: /usr/local/cloudberry-db
         shell: bash {0}
         run: |
           set -o pipefail
+
+          # Grant gpadmin write access to the install directory
+          # -H follows the command-line symlink to the real directory.
+          chown -RH gpadmin:gpadmin "${BUILD_DESTINATION}/"
 
           # Initialize test status
           overall_status=0
@@ -1212,8 +1175,12 @@ jobs:
             PG_OPTS="$PG_OPTS -c optimizer=${{ matrix.pg_settings.optimizer }}"
           fi
 
+          if [[ "${{ matrix.pg_settings.default_table_access_method != '' }}" == "true" ]]; then
+            PG_OPTS="$PG_OPTS -c default_table_access_method=${{ matrix.pg_settings.default_table_access_method }}"
+          fi
+
           # Read configs into array
-          IFS=' ' read -r -a configs <<< "${{ join(matrix.make_configs, ' ') }}"
+          mapfile -t configs <<< "${{ join(matrix.make_configs, fromJSON('"\n"')) }}"
 
           echo "=== Starting test execution for ${{ matrix.test }} ==="
           echo "Number of configurations to execute: ${#configs[@]}"
@@ -1308,7 +1275,7 @@ jobs:
 
       - name: "Parse Test Results: ${{ matrix.test }}"
         id: test-results
-        if: always() && needs.check-skip.outputs.should_skip != 'true'
+        if: always()
         env:
           SRC_DIR: ${{ github.workspace }}
         shell: bash {0}
@@ -1318,7 +1285,7 @@ jobs:
           overall_status=0
 
           # Get configs array to create context for results
-          IFS=' ' read -r -a configs <<< "${{ join(matrix.make_configs, ' ') }}"
+          mapfile -t configs <<< "${{ join(matrix.make_configs, fromJSON('"\n"')) }}"
 
           echo "=== Starting results parsing for ${{ matrix.test }} ==="
           echo "Number of configurations to parse: ${#configs[@]}"
@@ -1437,7 +1404,7 @@ jobs:
           fi
 
       - name: "Check for Core Dumps Across All Configurations: ${{ matrix.test }}"
-        if: always() && needs.check-skip.outputs.should_skip != 'true'
+        if: always()
         shell: bash {0}
         run: |
           # Look for any core analysis files from this test matrix entry
@@ -1465,12 +1432,6 @@ jobs:
         shell: bash {0}
         run: |
           {
-            if [[ "${{ needs.check-skip.outputs.should_skip }}" == "true" ]]; then
-              echo "## Test Results - SKIPPED"
-              echo "- End Time: $(date -u +'%Y-%m-%d %H:%M:%S UTC')"
-              exit 0
-            fi
-
             echo "## Test Results"
             echo "- End Time: $(date -u +'%Y-%m-%d %H:%M:%S UTC')"
 
@@ -1513,7 +1474,7 @@ jobs:
             fi
 
             # Process results for each configuration
-            IFS=' ' read -r -a configs <<< "${{ join(matrix.make_configs, ' ') }}"
+            mapfile -t configs <<< "${{ join(matrix.make_configs, fromJSON('"\n"')) }}"
 
             for ((i=0; i<NUM_CONFIGS; i++)); do
               config="${configs[$i]}"
@@ -1651,7 +1612,7 @@ jobs:
 
   report:
     name: Generate Apache Cloudberry Build Report
-    needs: [check-skip, build, prepare-test-matrix, rpm-install-test, test]
+    needs: [build, prepare-test-matrix, rpm-install-test, test]
     if: always()
     runs-on: ubuntu-22.04
     steps:
@@ -1660,42 +1621,35 @@ jobs:
           {
             echo "# Apache Cloudberry Build Pipeline Report"
 
-            if [[ "${{ needs.check-skip.outputs.should_skip }}" == "true" ]]; then
-              echo "## CI Skip Status"
-              echo "✅ CI checks skipped via skip flag"
-              echo "- Completion Time: $(date -u +'%Y-%m-%d %H:%M:%S UTC')"
+            echo "## Job Status"
+            echo "- Build Job: ${{ needs.build.result }}"
+            echo "- Test Job: ${{ needs.test.result }}"
+            echo "- Completion Time: $(date -u +'%Y-%m-%d %H:%M:%S UTC')"
+
+            if [[ "${{ needs.build.result }}" == "success" && "${{ needs.test.result }}" == "success" ]]; then
+              echo "✅ Pipeline completed successfully"
+            elif [[ "${{ needs.build.result }}" == "success" && \
+                    "${{ needs.prepare-test-matrix.result }}" == "success" && \
+                    "${{ needs.prepare-test-matrix.outputs.has-tests }}" == "false" && \
+                    "${{ needs.test.result }}" == "skipped" ]]; then
+              echo "ℹ️ Build completed; no debug tests are configured"
             else
-              echo "## Job Status"
-              echo "- Build Job: ${{ needs.build.result }}"
-              echo "- Test Job: ${{ needs.test.result }}"
-              echo "- Completion Time: $(date -u +'%Y-%m-%d %H:%M:%S UTC')"
+              echo "⚠️ Pipeline completed with failures"
 
-              if [[ "${{ needs.build.result }}" == "success" && "${{ needs.test.result }}" == "success" ]]; then
-                echo "✅ Pipeline completed successfully"
-              elif [[ "${{ needs.build.result }}" == "success" && \
-                      "${{ needs.prepare-test-matrix.result }}" == "success" && \
-                      "${{ needs.prepare-test-matrix.outputs.has-tests }}" == "false" && \
-                      "${{ needs.test.result }}" == "skipped" ]]; then
-                echo "ℹ️ Build completed; no debug tests are configured"
-              else
-                echo "⚠️ Pipeline completed with failures"
+              if [[ "${{ needs.build.result }}" != "success" ]]; then
+                echo "### Build Job Failure"
+                echo "Check build logs for details"
+              fi
 
-                if [[ "${{ needs.build.result }}" != "success" ]]; then
-                  echo "### Build Job Failure"
-                  echo "Check build logs for details"
-                fi
-
-                if [[ "${{ needs.test.result }}" != "success" ]]; then
-                  echo "### Test Job Failure"
-                  echo "Check test logs and regression files for details"
-                fi
+              if [[ "${{ needs.test.result }}" != "success" ]]; then
+                echo "### Test Job Failure"
+                echo "Check test logs and regression files for details"
               fi
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Notify on failure
         if: |
-          needs.check-skip.outputs.should_skip != 'true' &&
           (needs.build.result != 'success' ||
            (needs.test.result != 'success' &&
             !(needs.prepare-test-matrix.result == 'success' &&

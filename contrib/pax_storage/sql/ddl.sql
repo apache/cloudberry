@@ -58,3 +58,35 @@ PARTITION BY RANGE (date)
 SELECT pg_catalog.pg_relation_size('pt_pax'::regclass);
 select 1 from (select count(*) from gp_toolkit.gp_size_of_schema_disk) empty_out;
 drop table pt_pax;
+
+-- partitioned table with storage options but without USING clause should
+-- use default_table_access_method, and the options are inherited by the
+-- partitions (issue #1089)
+create table pax_test.partition_cow(c1 int, c2 bigint, c3 varchar, c4 text, c5 date, c6 float4, c7 float8, c8 numeric, c9 interval)
+partition by range(c1) (start(1) end(15000) every(5000))
+with (minmax_columns='c1,c2,c3,c4,c5,c6,c7,c8,c9');
+select c.relname, a.amname, c.reloptions
+  from pg_partition_tree('pax_test.partition_cow') t
+  join pg_class c on t.relid = c.oid
+  left join pg_am a on a.oid = c.relam
+ order by c.relname;
+insert into pax_test.partition_cow select i, i from generate_series(1, 14999) i;
+analyze pax_test.partition_cow;
+select count(*) from pax_test.partition_cow where c1 > 10000;
+-- same table with an explicit USING clause
+create table pax_test.partition_cow_using(c1 int, c2 bigint)
+partition by range(c1) (start(1) end(15000) every(5000))
+using pax with (minmax_columns='c1,c2');
+select c.relname, a.amname, c.reloptions
+  from pg_partition_tree('pax_test.partition_cow_using') t
+  join pg_class c on t.relid = c.oid
+  left join pg_am a on a.oid = c.relam
+ order by c.relname;
+-- heap accepts no storage options for a partitioned table
+set default_table_access_method = heap;
+create table pax_test.partition_cow_heap(c1 int, c2 bigint)
+partition by range(c1) (start(1) end(15000) every(5000))
+with (minmax_columns='c1,c2');
+set default_table_access_method = pax;
+drop table pax_test.partition_cow;
+drop table pax_test.partition_cow_using;

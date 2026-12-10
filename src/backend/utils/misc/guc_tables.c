@@ -66,6 +66,7 @@
 #include "postmaster/startup.h"
 #include "postmaster/syslogger.h"
 #include "postmaster/walwriter.h"
+#include "replication/logical.h"
 #include "replication/logicallauncher.h"
 #include "replication/slot.h"
 #include "replication/syncrep.h"
@@ -1478,6 +1479,15 @@ struct config_bool ConfigureNamesBool[] =
 		},
 		&pgstat_track_counts,
 		true,
+		NULL, NULL, NULL
+	},
+	{
+		{"track_cost_delay_timing", PGC_SUSET, STATS_CUMULATIVE,
+			gettext_noop("Collects timing statistics for cost-based vacuum delay."),
+			NULL
+		},
+		&track_cost_delay_timing,
+		false,
 		NULL, NULL, NULL
 	},
 	{
@@ -4703,6 +4713,17 @@ struct config_string ConfigureNamesString[] =
 			&file_encryption_method_str,
 			"",
 			NULL, NULL, NULL
+	},
+
+	{
+		{"output_plugin_libraries", PGC_SUSET, REPLICATION_SENDING,
+			gettext_noop("Lists libraries that may be named as logical decoding output plugins."),
+			gettext_noop("Users with REPLICATION privileges may only use plugins in this list when creating logical replication slots."),
+			GUC_LIST_INPUT | GUC_LIST_QUOTE | GUC_SUPERUSER_ONLY
+		},
+		&output_plugin_libraries_string,
+		"pgoutput, test_decoding",
+		NULL, NULL, NULL
 	},
 
 	/* End-of-list marker */

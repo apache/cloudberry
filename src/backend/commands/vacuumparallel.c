@@ -26,6 +26,8 @@
  */
 #include "postgres.h"
 
+#include <math.h>
+
 #include "access/amapi.h"
 #include "access/table.h"
 #include "access/xact.h"
@@ -33,6 +35,7 @@
 #include "commands/vacuum.h"
 #include "optimizer/paths.h"
 #include "pgstat.h"
+#include "postmaster/autovacuum.h"
 #include "storage/bufmgr.h"
 #include "tcop/tcopprot.h"
 #include "utils/lsyscache.h"
@@ -63,6 +66,9 @@ typedef struct PVShared
 	 */
 	Oid			relid;
 	int			elevel;
+
+	/* Leader's autovacuum flag, used for worker timing statistics. */
+	bool		is_autovacuum;
 
 	/*
 	 * Fields for both index vacuum and cleanup.
@@ -365,6 +371,7 @@ parallel_vacuum_init(Relation rel, Relation *indrels, int nindexes,
 	shared = (PVShared *) shm_toc_allocate(pcxt->toc, est_shared_len);
 	MemSet(shared, 0, est_shared_len);
 	shared->relid = RelationGetRelid(rel);
+	shared->is_autovacuum = IsAutoVacuumWorkerProcess();
 	shared->elevel = elevel;
 	shared->maintenance_work_mem_worker =
 		(nindexes_mwm > 0) ?
@@ -828,6 +835,9 @@ parallel_vacuum_process_unsafe_indexes(ParallelVacuumState *pvs)
  * process.  After vacuuming the index this function copies the index
  * statistics returned from ambulkdelete and amvacuumcleanup to the DSM
  * segment.
+ *
+ * Currently unreachable in Cloudberry (see dead_items_alloc()); keep timing
+ * aligned with the serial path for when parallel index vacuum is enabled.
  */
 static void
 parallel_vacuum_process_one_index(ParallelVacuumState *pvs, Relation indrel,
@@ -836,6 +846,12 @@ parallel_vacuum_process_one_index(ParallelVacuumState *pvs, Relation indrel,
 	IndexBulkDeleteResult *istat = NULL;
 	IndexBulkDeleteResult *istat_res;
 	IndexVacuumInfo ivinfo;
+	LVExtStatCounters *extVacCounters;
+	instr_time	istarttime;
+	instr_time	elapsed;
+	double		startdelaytime = VacuumDelayTime;
+
+	INSTR_TIME_SET_CURRENT(istarttime);
 
 	/*
 	 * Update the pointer to the corresponding bulk-deletion result if someone
@@ -844,6 +860,7 @@ parallel_vacuum_process_one_index(ParallelVacuumState *pvs, Relation indrel,
 	if (indstats->istat_updated)
 		istat = &(indstats->istat);
 
+	extVacCounters = extvac_stats_start(indrel, pvs->shared->elevel == INFO);
 	ivinfo.index = indrel;
 	ivinfo.heaprel = pvs->heaprel;
 	ivinfo.analyze_only = false;
@@ -870,6 +887,32 @@ parallel_vacuum_process_one_index(ParallelVacuumState *pvs, Relation indrel,
 				 indstats->status,
 				 RelationGetRelationName(indrel));
 	}
+
+	if (extVacCounters != NULL)
+	{
+		PgStat_VacuumRelationCounts *extVacReport = &extVacCounters->report;
+
+		extvac_stats_end(indrel, extVacCounters, &extVacReport->common);
+		if (pvs->shared->elevel == INFO)
+			extvac_stats_log(indrel,
+							  indstats->status == PARALLEL_INDVAC_STATUS_NEED_CLEANUP ?
+							  _("index cleanup") : _("index bulk delete"),
+							  &extVacReport->common);
+		pfree(extVacCounters);
+	}
+
+	/*
+	 * Accumulate this pass into the index's cumulative vacuum times.  Use the
+	 * leader's DSM flag to classify autovacuum: a parallel worker of an
+	 * autovacuum leader is a regular background worker.
+	 */
+	INSTR_TIME_SET_CURRENT(elapsed);
+	INSTR_TIME_SUBTRACT(elapsed, istarttime);
+	pgstat_report_index_vacuum_time(indrel,
+									(PgStat_Counter) rint(INSTR_TIME_GET_MILLISEC(elapsed)),
+									(PgStat_Counter) rint(VacuumDelayTime -
+														  startdelaytime),
+									pvs->shared->is_autovacuum);
 
 	/*
 	 * Copy the index bulk-deletion result returned from ambulkdelete and

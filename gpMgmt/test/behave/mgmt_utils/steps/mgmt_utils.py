@@ -2403,18 +2403,18 @@ ssh %s "source %s; export PGUSER=%s; export PGPORT=%s; export PGOPTIONS=\\\"-c g
     run_command(context, remote_cmd.strip())
 
 
-@then('The user runs sql "{query}" in "{dbname}" on first primary segment')
-@when('The user runs sql "{query}" in "{dbname}" on first primary segment')
-@given('The user runs sql "{query}" in "{dbname}" on first primary segment')
+@then('the user runs sql "{query}" in "{dbname}" on first primary segment')
+@when('the user runs sql "{query}" in "{dbname}" on first primary segment')
+@given('the user runs sql "{query}" in "{dbname}" on first primary segment')
 def impl(context, query, dbname):
     host, port = get_primary_segment_host_port()
     psql_cmd = "PGDATABASE=\'%s\' PGOPTIONS=\'-c gp_role=utility\' psql -h %s -p %s -c \"%s\"; " % (
     dbname, host, port, query)
     Command(name='Running Remote command: %s' % psql_cmd, cmdStr=psql_cmd).run(validateAfter=True)
 
-@then('The user runs sql "{query}" in "{dbname}" on all the segments')
-@when('The user runs sql "{query}" in "{dbname}" on all the segments')
-@given('The user runs sql "{query}" in "{dbname}" on all the segments')
+@then('the user runs sql "{query}" in "{dbname}" on all the segments')
+@when('the user runs sql "{query}" in "{dbname}" on all the segments')
+@given('the user runs sql "{query}" in "{dbname}" on all the segments')
 def impl(context, query, dbname):
     gparray = GpArray.initFromCatalog(dbconn.DbURL())
     segments = gparray.getDbList()
@@ -2427,9 +2427,9 @@ def impl(context, query, dbname):
             Command(name='Running Remote command: %s' % psql_cmd, cmdStr=psql_cmd).run(validateAfter=True)
 
 
-@then('The user runs sql file "{file}" in "{dbname}" on all the segments')
-@when('The user runs sql file "{file}" in "{dbname}" on all the segments')
-@given('The user runs sql file "{file}" in "{dbname}" on all the segments')
+@then('the user runs sql file "{file}" in "{dbname}" on all the segments')
+@when('the user runs sql file "{file}" in "{dbname}" on all the segments')
+@given('the user runs sql file "{file}" in "{dbname}" on all the segments')
 def impl(context, file, dbname):
     with open(file) as fd:
         query = fd.read().strip()
@@ -2443,9 +2443,9 @@ def impl(context, file, dbname):
             dbname, host, port, query)
             Command(name='Running Remote command: %s' % psql_cmd, cmdStr=psql_cmd).run(validateAfter=True)
 
-@then('The user runs sql "{query}" in "{dbname}" on specified segment {host}:{port} in utility mode')
-@when('The user runs sql "{query}" in "{dbname}" on specified segment {host}:{port} in utility mode')
-@given('The user runs sql "{query}" in "{dbname}" on specified segment {host}:{port} in utility mode')
+@then('the user runs sql "{query}" in "{dbname}" on specified segment {host}:{port} in utility mode')
+@when('the user runs sql "{query}" in "{dbname}" on specified segment {host}:{port} in utility mode')
+@given('the user runs sql "{query}" in "{dbname}" on specified segment {host}:{port} in utility mode')
 def impl(context, query, dbname, host, port):
     psql_cmd = "PGDATABASE=\'%s\' PGOPTIONS=\'-c gp_role=utility\' psql -h %s -p %s -c \"%s\"; " % (
     dbname, host, port, query)
@@ -2453,9 +2453,9 @@ def impl(context, query, dbname, host, port):
     cmd.run(validateAfter=True)
     context.stdout_message = cmd.get_stdout()
 
-@when('The user runs psql "{psql_cmd}" against database "{dbname}" when utility mode is set to {utility_mode}')
-@then('The user runs psql "{psql_cmd}" against database "{dbname}" when utility mode is set to {utility_mode}')
-@given('The user runs psql "{psql_cmd}" against database "{dbname}" when utility mode is set to {utility_mode}')
+@when('The user runs psql "{psql_cmd}" against database "{dbname}" when utility mode is set to "{utility_mode}"')
+@then('The user runs psql "{psql_cmd}" against database "{dbname}" when utility mode is set to "{utility_mode}"')
+@given('The user runs psql "{psql_cmd}" against database "{dbname}" when utility mode is set to "{utility_mode}"')
 def impl(context, psql_cmd, dbname, utility_mode):
     if utility_mode == "True":
         cmd = "PGOPTIONS=\'-c gp_role=utility\' psql -d \'{}\' {};".format(dbname, psql_cmd)
@@ -2478,9 +2478,9 @@ def impl(context, table_name, dbname, host, port):
         raise Exception(context.stdout_message)
 
 
-@then('The path "{path}" is removed from current working directory')
-@when('The path "{path}" is removed from current working directory')
-@given('The path "{path}" is removed from current working directory')
+@then('the path "{path}" is removed from current working directory')
+@when('the path "{path}" is removed from current working directory')
+@given('the path "{path}" is removed from current working directory')
 def impl(context, path):
     remove_local_path(path)
 
@@ -3347,6 +3347,24 @@ def impl(context, table_name):
 
     if no_of_segments != no_segments_table_present:
         raise Exception("Table %s is not present on newly expanded segments" % table_name)
+
+
+@then('verify that segments have no dependency entries of "{catalog}" objects')
+def impl(context, catalog):
+    dbname = 'gptest'
+    query = """SELECT gp_segment_id, count(*) FROM (
+                   SELECT gp_segment_id FROM gp_dist_random('pg_depend')
+                    WHERE classid = 'pg_catalog.%s'::regclass
+                   UNION ALL
+                   SELECT gp_segment_id FROM gp_dist_random('pg_shdepend')
+                    WHERE classid = 'pg_catalog.%s'::regclass
+                      AND dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
+               ) d GROUP BY gp_segment_id""" % (catalog, catalog)
+    with closing(dbconn.connect(dbconn.DbURL(dbname=dbname), unsetSearchPath=False)) as conn:
+        rows = dbconn.query(conn, query).fetchall()
+
+    if rows:
+        raise Exception("Segments have dependency entries of %s objects: %s" % (catalog, rows))
 
 
 @given('the cluster is setup for an expansion on hosts "{hostnames}"')

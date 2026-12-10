@@ -8,6 +8,7 @@ test: checkpoint_dtx_info
 test: autovacuum-analyze
 test: vacuum_skip_locked_onseg
 test: lockmodes
+test: pg_locks_segment
 test: pg_rewind_fail_missing_xlog
 test: prepared_xact_deadlock_pg_rewind
 test: ao_partition_lock
@@ -67,6 +68,9 @@ test: gp_terminate_mpp_backends
 # below case will cause failures on catalog changes,
 # please keep it in a separate test group
 test: gpexpand_catalog_lock
+
+# Check that catalog readers aren't blocked after parallel join planning.
+test: parallel_join_config_lock
 
 test: reindex
 test: reindex_gpfastsequence
@@ -153,6 +157,10 @@ test: uao/fast_analyze_row
 
 test: uao/create_index_allows_readonly_row
 test: reorganize_after_ao_vacuum_skip_drop truncate_after_ao_vacuum_skip_drop mark_all_aoseg_await_drop
+test: vacuum_ao_stats
+test: vacuum_analyze_stats
+test: vacuum_ao_phase_timing
+test: vacuum_progress_delay
 # below test(s) inject faults so each of them need to be in a separate group
 test: segwalrep/master_wal_switch
 
@@ -307,6 +315,8 @@ test: restore_memory_accounting_default
 test: runaway_query
 
 test: distributed_transactions
+test: prepare_record_desc
+test: temp_table_bgwriter_flush
 
 # Test for tablespace
 test: concurrent_drop_truncate_tablespace

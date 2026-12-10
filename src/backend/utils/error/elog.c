@@ -3914,17 +3914,14 @@ append_string_to_pipe_chunk(PipeProtoChunk *buffer, const char* input)
 	if(MyBackendType == B_LOGGER)
 		return;
 
-	int len = 0;
-	if (input != NULL)
-	{
-		len = strlen(input);
-	}
+	/* NULL strings are encoded as empty strings in the pipe protocol. */
+	int len = input != NULL ? strlen(input) : 0;
 
 	/*
 	 * If this is a really long message, it does not really
 	 * make lots of sense to print them all.  Truncate it.
 	 */
-	if (len >= PIPE_MAX_PAYLOAD * 20)
+	if (input != NULL && len >= PIPE_MAX_PAYLOAD * 20)
 	{
 		len = pg_mbcliplen(input, len, PIPE_MAX_PAYLOAD * 20 - 1);
 	}
@@ -3935,7 +3932,8 @@ append_string_to_pipe_chunk(PipeProtoChunk *buffer, const char* input)
 	while (buffer->hdr.len + len >= PIPE_MAX_PAYLOAD)
 	{
 		int bytes = PIPE_MAX_PAYLOAD - buffer->hdr.len;
-		memcpy(data, input + offset, bytes);
+		if (bytes > 0 && len > 0 && input != NULL)
+			memcpy(data, input + offset, bytes);
 
 		Assert(bytes + buffer->hdr.len == PIPE_MAX_PAYLOAD);
 		buffer->hdr.len = PIPE_MAX_PAYLOAD;
@@ -3951,7 +3949,8 @@ append_string_to_pipe_chunk(PipeProtoChunk *buffer, const char* input)
 	}
 
 	/* Copy the remaining data, and add '\0' at the end */
-	memcpy(data, input + offset, len);
+	if (len > 0 && input != NULL)
+		memcpy(data, input + offset, len);
 	data[len] = 0;
 	buffer->hdr.len += len+1;
 
