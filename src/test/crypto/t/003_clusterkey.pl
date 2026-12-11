@@ -3,8 +3,8 @@
 
 use strict;
 use warnings;
-use PostgresNode;
-use TestLib;
+use PostgreSQL::Test::Cluster;
+use PostgreSQL::Test::Utils;
 use Test::More;
 
 if ($ENV{with_ssl} eq 'openssl')
@@ -22,7 +22,7 @@ $rand_hex  .= sprintf("%x", rand 16) for 1 .. 64;
 $rand_hex2 .= sprintf("%x", rand 16) for 1 .. 64;
 
 # initialize cluster using the first cluster key
-my $node = get_new_node('node');
+my $node = PostgreSQL::Test::Cluster->new('node');
 $node->init(
 	extra => [
 		'--file-encryption-method', 'AES256',

@@ -90,7 +90,7 @@ cipher_failure(void)
 	ereport(ERROR,
 			(errcode(ERRCODE_CONFIG_FILE_ERROR),
 			 (errmsg("cluster file encryption is not supported because OpenSSL is not supported by this build"),
-			  errhint("Compile with --with-openssl to use this feature."))));
+			  errhint("Compile with --with-ssl=openssl to use this feature."))));
 #else
 	fprintf(stderr, _("cluster file encryption is not supported because OpenSSL is not supported by this build"));
 	exit(1);
