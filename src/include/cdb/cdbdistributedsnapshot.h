@@ -87,6 +87,7 @@ extern int
 DistributedSnapshot_Serialize(DistributedSnapshot *ds, char *buf);
 
 extern int
-DistributedSnapshot_Deserialize(const char *buf, DistributedSnapshot *ds);
+DistributedSnapshot_Deserialize(const char *buf, int buflen,
+							   DistributedSnapshot *ds);
 
 #endif   /* CDBDISTRIBUTEDSNAPSHOT_H */
