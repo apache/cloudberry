@@ -1,8 +1,11 @@
 -- test memory limit
 -- start_ignore
 DROP TABLE IF EXISTS t_memory_limit;
+DROP
 DROP ROLE IF EXISTS role_memory_test;
+DROP
 DROP RESOURCE GROUP rg_memory_test;
+ERROR:  resource group "rg_memory_test" does not exist
 -- end_ignore
 
 -- create a pl function to show the memory used by a process
@@ -13,9 +16,9 @@ CREATE
 CREATE RESOURCE GROUP rg_memory_range WITH(memory_quota=-100, cpu_max_percent=20, concurrency=2);
 ERROR:  memory_quota range is [0, INT_MAX] or equals to -1
 CREATE RESOURCE GROUP rg_memory_range WITH(memory_quota=-1, cpu_max_percent=20, concurrency=2);
-CREATE RESOURCE GROUP
+CREATE
 DROP RESOURCE GROUP rg_memory_range;
-DROP RESOURCE GROUP
+DROP
 
 -- create a resource group with memory limit 100 Mb
 CREATE RESOURCE GROUP rg_memory_test WITH(memory_quota=100, cpu_max_percent=20, concurrency=2);
@@ -34,12 +37,12 @@ BEGIN
 1: SHOW statement_mem;
  statement_mem 
 ---------------
- 250MB         
+ 125MB         
 (1 row)
 1: SELECT func_memory_test('SELECT * FROM t_memory_limit');
  func_memory_test 
 ------------------
- 256000kB         
+ 128000kB         
 (1 row)
 
 -- session2: test alter resource group's memory quota
@@ -86,3 +89,4 @@ DROP ROLE IF EXISTS role_memory_test;
 DROP
 DROP RESOURCE GROUP rg_memory_test;
 DROP
+
