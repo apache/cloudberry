@@ -83,13 +83,13 @@ GROUP BY 1
 ORDER BY 1 asc ;
                                                          QUERY PLAN                                                          
 -----------------------------------------------------------------------------------------------------------------------------
- GroupAggregate  (cost=10000008504.05..10000008851.73 rows=413 width=16)
-   Group Key: ((((tt.event_ts / 100000) / 5) * 5))
-   ->  Sort  (cost=10000008504.05..10000008617.54 rows=45394 width=8)
-         Sort Key: ((((tt.event_ts / 100000) / 5) * 5))
-         ->  Nested Loop  (cost=10000000000.28..10000004992.79 rows=45394 width=8)
-               ->  Seq Scan on my_tt_agg_small tt  (cost=10000000000.00..10000000005.20 rows=420 width=25)
-               ->  Index Scan using my_tq_agg_small_ets_end_ts_ix on my_tq_agg_small tq  (cost=0.28..9.94 rows=113 width=20)
+ Sort  (cost=5248.93..5249.96 rows=413 width=16)
+   Sort Key: ((((tt.event_ts / 100000) / 5) * 5))
+   ->  HashAggregate  (cost=5223.76..5230.98 rows=413 width=16)
+         Group Key: (((tt.event_ts / 100000) / 5) * 5)
+         ->  Nested Loop  (cost=0.28..4996.79 rows=45394 width=8)
+               ->  Seq Scan on my_tt_agg_small tt  (cost=0.00..5.20 rows=420 width=25)
+               ->  Index Scan using my_tq_agg_small_ets_end_ts_ix on my_tq_agg_small tq  (cost=0.28..9.95 rows=113 width=20)
                      Index Cond: ((ets <= tt.event_ts) AND (end_ts > tt.event_ts))
                      Filter: (tt.symbol = (sym)::bpchar)
  Optimizer: Postgres query optimizer

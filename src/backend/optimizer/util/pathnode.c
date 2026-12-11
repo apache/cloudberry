@@ -1052,12 +1052,27 @@ add_partial_path_precheck(RelOptInfo *parent_rel, int disabled_nodes,
 		keyscmp = compare_pathkeys(pathkeys, old_path->pathkeys);
 		if (keyscmp != PATHKEYS_DIFFERENT)
 		{
-			if (total_cost > old_path->total_cost * STD_FUZZ_FACTOR &&
-				keyscmp != PATHKEYS_BETTER1)
-				return false;
-			if (old_path->total_cost > total_cost * STD_FUZZ_FACTOR &&
-				keyscmp != PATHKEYS_BETTER2)
-				return true;
+			/*
+			 * As in add_path, disabled_nodes takes precedence over cost: only
+			 * compare costs when both paths have the same number of disabled
+			 * nodes.
+			 */
+			if (keyscmp != PATHKEYS_BETTER1)
+			{
+				if (disabled_nodes > old_path->disabled_nodes)
+					return false;
+				if (disabled_nodes == old_path->disabled_nodes &&
+					total_cost > old_path->total_cost * STD_FUZZ_FACTOR)
+					return false;
+			}
+			if (keyscmp != PATHKEYS_BETTER2)
+			{
+				if (old_path->disabled_nodes > disabled_nodes)
+					return true;
+				if (old_path->disabled_nodes == disabled_nodes &&
+					old_path->total_cost > total_cost * STD_FUZZ_FACTOR)
+					return true;
+			}
 		}
 	}
 
@@ -5307,6 +5322,7 @@ create_tup_split_path(PlannerInfo *root,
 	pathnode->dqa_expr_lst = dqa_expr_lst;
 
 	cost_tup_split(&pathnode->path, root, list_length(dqa_expr_lst),
+				   subpath->disabled_nodes,
 				   subpath->startup_cost, subpath->total_cost,
 				   subpath->rows);
 

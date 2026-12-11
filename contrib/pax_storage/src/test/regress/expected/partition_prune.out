@@ -3914,9 +3914,9 @@ select * from stable_qual_pruning where a < localtimestamp;
  Gather Motion 3:1  (slice1; segments: 3) (actual rows=0 loops=1)
    ->  Append (actual rows=0 loops=1)
          ->  Seq Scan on stable_qual_pruning1 stable_qual_pruning_1 (actual rows=0 loops=1)
-               Filter: (a < 'Wed Jul 29 00:25:09.660044 2026'::timestamp without time zone)
+               Filter: (a < 'Mon Dec 07 19:35:57.169492 2026'::timestamp without time zone)
          ->  Seq Scan on stable_qual_pruning2 stable_qual_pruning_2 (actual rows=0 loops=1)
-               Filter: (a < 'Wed Jul 29 00:25:09.660044 2026'::timestamp without time zone)
+               Filter: (a < 'Mon Dec 07 19:35:57.169492 2026'::timestamp without time zone)
  Optimizer: Postgres query optimizer
 (7 rows)
 
@@ -3962,7 +3962,7 @@ select * from stable_qual_pruning
 -----------------------------------------------------------------------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3) (actual rows=0 loops=1)
    ->  Seq Scan on stable_qual_pruning2 stable_qual_pruning (actual rows=0 loops=1)
-         Filter: (a = ANY ('{"Tue Feb 01 00:00:00 2000","Wed Jul 29 00:25:09.670821 2026"}'::timestamp without time zone[]))
+         Filter: (a = ANY ('{"Tue Feb 01 00:00:00 2000","Mon Dec 07 19:35:57.173605 2026"}'::timestamp without time zone[]))
  Optimizer: Postgres query optimizer
 (4 rows)
 
@@ -4251,9 +4251,10 @@ explain (analyze, costs off, summary off, timing off) select * from ma_test wher
  Gather Motion 3:1  (slice1; segments: 3) (actual rows=20 loops=1)
    Merge Key: ma_test.b
    InitPlan 1 (returns $0)  (slice2)
-     ->  Aggregate (actual rows=1 loops=1)
-           ->  Gather Motion 3:1  (slice3; segments: 3) (actual rows=10 loops=1)
-                 ->  Seq Scan on ma_test_p2 (actual rows=5 loops=1)
+     ->  Finalize Aggregate (actual rows=1 loops=1)
+           ->  Gather Motion 3:1  (slice3; segments: 3) (actual rows=3 loops=1)
+                 ->  Partial Aggregate (actual rows=1 loops=1)
+                       ->  Seq Scan on ma_test_p2 (actual rows=5 loops=1)
    ->  Sort (actual rows=8 loops=1)
          Sort Key: ma_test.b
          Sort Method:  quicksort  Memory: 75kB
@@ -4268,7 +4269,7 @@ explain (analyze, costs off, summary off, timing off) select * from ma_test wher
                      Filter: (a >= $0)
                      ->  Bitmap Index Scan on ma_test_p3_b_idx (actual rows=4 loops=1)
  Optimizer: Postgres query optimizer
-(20 rows)
+(21 rows)
 
 reset enable_seqscan;
 reset enable_sort;

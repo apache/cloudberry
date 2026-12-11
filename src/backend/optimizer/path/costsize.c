@@ -3063,6 +3063,7 @@ cost_agg(Path *path, PlannerInfo *root,
  */
 void cost_tup_split(Path *path, PlannerInfo *root,
 					int numDQAs,
+					int input_disabled_nodes,
 					Cost input_startup_cost, Cost input_total_cost,
 					double input_tuples)
 {
@@ -3075,6 +3076,7 @@ void cost_tup_split(Path *path, PlannerInfo *root,
 	total_cost = startup_cost + cpu_operator_cost * input_tuples;
 
 	path->rows = output_tuples;
+	path->disabled_nodes = input_disabled_nodes;
 	path->startup_cost = startup_cost;
 	path->total_cost = total_cost;
 }

@@ -14974,8 +14974,8 @@ analyze ds_main;
 analyze non_part1;
 analyze non_part2;
 EXPLAIN (costs off) SELECT * FROM ds_main, non_part2 WHERE ds_main.c = non_part2.e AND a IN ( SELECT a FROM non_part1) order by a;
-                                            QUERY PLAN                                             
----------------------------------------------------------------------------------------------------
+                                               QUERY PLAN                                                
+---------------------------------------------------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
    Merge Key: ds_main.a
    ->  Sort
@@ -14985,29 +14985,29 @@ EXPLAIN (costs off) SELECT * FROM ds_main, non_part2 WHERE ds_main.c = non_part2
                ->  Redistribute Motion 3:3  (slice2; segments: 3)
                      Hash Key: (RowIdExpr)
                      ->  Nested Loop
-                           ->  Broadcast Motion 3:3  (slice3; segments: 3)
-                                 ->  Hash Join
-                                       Hash Cond: (ds_main.c = non_part2.e)
-                                       ->  Append
-                                             Partition Selectors: $0
-                                             ->  Seq Scan on ds_main_1_prt_2 ds_main_1
-                                                   Filter: (a IS NOT NULL)
-                                             ->  Seq Scan on ds_main_1_prt_3 ds_main_2
-                                                   Filter: (a IS NOT NULL)
-                                             ->  Seq Scan on ds_main_1_prt_4 ds_main_3
-                                                   Filter: (a IS NOT NULL)
-                                             ->  Seq Scan on ds_main_1_prt_5 ds_main_4
-                                                   Filter: (a IS NOT NULL)
-                                             ->  Seq Scan on ds_main_1_prt_6 ds_main_5
-                                                   Filter: (a IS NOT NULL)
-                                             ->  Seq Scan on ds_main_1_prt_deflt ds_main_6
-                                                   Filter: (a IS NOT NULL)
-                                       ->  Hash
-                                             ->  Partition Selector (selector id: $0)
-                                                   ->  Broadcast Motion 3:3  (slice4; segments: 3)
-                                                         ->  Seq Scan on non_part2
+                           ->  Seq Scan on non_part1
                            ->  Materialize
-                                 ->  Seq Scan on non_part1
+                                 ->  Broadcast Motion 3:3  (slice3; segments: 3)
+                                       ->  Hash Join
+                                             Hash Cond: (ds_main.c = non_part2.e)
+                                             ->  Append
+                                                   Partition Selectors: $0
+                                                   ->  Seq Scan on ds_main_1_prt_2 ds_main_1
+                                                         Filter: (a IS NOT NULL)
+                                                   ->  Seq Scan on ds_main_1_prt_3 ds_main_2
+                                                         Filter: (a IS NOT NULL)
+                                                   ->  Seq Scan on ds_main_1_prt_4 ds_main_3
+                                                         Filter: (a IS NOT NULL)
+                                                   ->  Seq Scan on ds_main_1_prt_5 ds_main_4
+                                                         Filter: (a IS NOT NULL)
+                                                   ->  Seq Scan on ds_main_1_prt_6 ds_main_5
+                                                         Filter: (a IS NOT NULL)
+                                                   ->  Seq Scan on ds_main_1_prt_deflt ds_main_6
+                                                         Filter: (a IS NOT NULL)
+                                             ->  Hash
+                                                   ->  Partition Selector (selector id: $0)
+                                                         ->  Broadcast Motion 3:3  (slice4; segments: 3)
+                                                               ->  Seq Scan on non_part2
  Optimizer: Postgres query optimizer
 (33 rows)
 

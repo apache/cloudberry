@@ -901,17 +901,16 @@ analyze trand_join_gp;
 -- This test is to check that: general left join segmentGeneral --> segmentGeneral
 -- And segmentGeneral join hash does not need motion.
 explain select * from generate_series(1, 5) g left join trep_join_gp on g = trep_join_gp.c1 join thash_join_gp on true;
-                                            QUERY PLAN                                            
---------------------------------------------------------------------------------------------------
- Gather Motion 3:1  (slice1; segments: 3)  (cost=10000000001.05..10000000002.37 rows=10 width=20)
-   ->  Nested Loop  (cost=10000000001.05..10000000002.24 rows=3 width=20)
-         ->  Hash Left Join  (cost=1.05..1.16 rows=5 width=12)
-               Hash Cond: (g.g = trep_join_gp.c1)
-               ->  Function Scan on generate_series g  (cost=0.00..0.05 rows=5 width=4)
-               ->  Hash  (cost=1.02..1.02 rows=2 width=8)
-                     ->  Seq Scan on trep_join_gp  (cost=0.00..1.02 rows=2 width=8)
-         ->  Materialize  (cost=0.00..1.01 rows=1 width=8)
+                                       QUERY PLAN                                       
+----------------------------------------------------------------------------------------
+ Gather Motion 3:1  (slice1; segments: 3)  (cost=1.05..2.33 rows=10 width=20)
+   ->  Hash Left Join  (cost=1.05..2.20 rows=3 width=20)
+         Hash Cond: (g.g = trep_join_gp.c1)
+         ->  Nested Loop  (cost=0.00..1.11 rows=3 width=12)
                ->  Seq Scan on thash_join_gp  (cost=0.00..1.01 rows=1 width=8)
+               ->  Function Scan on generate_series g  (cost=0.00..0.05 rows=5 width=4)
+         ->  Hash  (cost=1.02..1.02 rows=2 width=8)
+               ->  Seq Scan on trep_join_gp  (cost=0.00..1.02 rows=2 width=8)
  Optimizer: Postgres query optimizer
 (9 rows)
 
