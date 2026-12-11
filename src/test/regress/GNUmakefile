@@ -243,14 +243,20 @@ installcheck-tests: all
 installcheck-fixme: all
 	$(pg_regress_installcheck) $(REGRESS_OPTS) --schedule=$(srcdir)/fixme_schedule $(EXTRA_TESTS)
 
-ifeq ($(BUILD_TYPE),prod)
-.PHONY: installcheck-icudp
-installcheck-icudp:
-	+@echo "icudp tests can not run in production builds, skipped"
-else
-installcheck-icudp: all tablespace-setup
-	$(pg_regress_installcheck) $(REGRESS_OPTS) --schedule=$(srcdir)/icudp_schedule --dbname=regression_icudp $(EXTRA_TESTS)
+# Cloudberry: icudp_regression and icudp_full set the gp_udpic_* fault
+# injection GUCs, which exist only in --enable-cassert builds. Exclude them
+# from other builds; the rest of the schedule runs anywhere. This replaces a
+# check of BUILD_TYPE=prod, which only the old Concourse pipeline set.
+ifeq ($(shell grep -c 'define USE_ASSERT_CHECKING 1' $(top_builddir)/src/include/pg_config.h),0)
+ICUDP_EXCLUDE = --exclude-tests=icudp/icudp_regression,icudp/icudp_full
 endif
+
+.PHONY: installcheck-icudp
+installcheck-icudp: all tablespace-setup
+ifneq ($(ICUDP_EXCLUDE),)
+	@echo "not an assert-enabled build: skipping icudp_regression and icudp_full"
+endif
+	$(pg_regress_installcheck) $(REGRESS_OPTS) --schedule=$(srcdir)/icudp_schedule --dbname=regression_icudp $(ICUDP_EXCLUDE) $(EXTRA_TESTS)
 
 standbycheck: all
 	$(pg_regress_installcheck) $(REGRESS_OPTS) --schedule=$(srcdir)/standby_schedule  $(EXTRA_TESTS)

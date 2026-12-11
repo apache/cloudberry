@@ -137,6 +137,10 @@ static const unsigned int fault_type_array[][FINC_MAX_LIMITATION + 1] = {
 /*
  * testmode_check_interrupts
  * 		ML_CHECK_FOR_INTERRUPTS in test mode with interrupts injected.
+ *
+ * Cloudberry: this library cannot set the backend's interrupt flags, so the
+ * query cancel and proc die faults are injected by InjectInterruptFault() in
+ * contrib/udp2/ic_udp2.c instead.
  */
 static inline void
 testmode_check_interrupts(const char *caller_name, bool teardownActive)
