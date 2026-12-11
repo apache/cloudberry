@@ -205,3 +205,42 @@ select * from trigtest_refint_fk;
 
 drop table trigtest_refint_pk, trigtest_refint_fk;
 drop function trigtest_check_foreign_key();
+--
+-- A cross-partition UPDATE on a partitioned table referenced by a foreign key
+-- fires the root table's AFTER UPDATE trigger, which can't fetch the old
+-- tuple from an append-optimized source partition.  It is skipped, like the
+-- other AFTER ROW triggers on append-optimized tables.
+--
+create table crosspart_fk (id int, d int, primary key (id, d))
+  distributed by (id) partition by range (d);
+create table crosspart_fk_heap partition of crosspart_fk for values from (0) to (10) using heap;
+NOTICE:  table has parent, setting distribution columns to match parent table
+create table crosspart_fk_ao partition of crosspart_fk for values from (10) to (20) using ao_row;
+NOTICE:  table has parent, setting distribution columns to match parent table
+create table crosspart_fk_co partition of crosspart_fk for values from (20) to (30) using ao_column;
+NOTICE:  table has parent, setting distribution columns to match parent table
+create table crosspart_fk_dst partition of crosspart_fk for values from (40) to (50) using heap;
+NOTICE:  table has parent, setting distribution columns to match parent table
+create table crosspart_fk_ref (id int, d int, foreign key (id, d) references crosspart_fk)
+  distributed by (id);
+WARNING:  referential integrity (FOREIGN KEY) constraints are not supported in Apache Cloudberry, will not be enforced
+WARNING:  referential integrity (FOREIGN KEY) constraints are not supported in Apache Cloudberry, will not be enforced
+WARNING:  referential integrity (FOREIGN KEY) constraints are not supported in Apache Cloudberry, will not be enforced
+WARNING:  referential integrity (FOREIGN KEY) constraints are not supported in Apache Cloudberry, will not be enforced
+WARNING:  referential integrity (FOREIGN KEY) constraints are not supported in Apache Cloudberry, will not be enforced
+insert into crosspart_fk values (1, 1), (2, 11), (3, 21);
+update crosspart_fk set d = 41 where id = 1;
+update crosspart_fk set d = 42 where id = 2;
+update crosspart_fk set d = 43 where id = 3;
+select tableoid::regclass, * from crosspart_fk order by id;
+NOTICE:  One or more columns in the following table(s) do not have statistics: crosspart_fk
+HINT:  For non-partitioned tables, run analyze <table_name>(<column_list>). For partitioned tables, run analyze rootpartition <table_name>(<column_list>). See log for columns missing statistics.
+     tableoid     | id | d  
+------------------+----+----
+ crosspart_fk_dst |  1 | 41
+ crosspart_fk_dst |  2 | 42
+ crosspart_fk_dst |  3 | 43
+(3 rows)
+
+drop table crosspart_fk_ref;
+drop table crosspart_fk;

@@ -189,3 +189,25 @@ select * from trigtest_refint_pk;
 select * from trigtest_refint_fk;
 drop table trigtest_refint_pk, trigtest_refint_fk;
 drop function trigtest_check_foreign_key();
+
+--
+-- A cross-partition UPDATE on a partitioned table referenced by a foreign key
+-- fires the root table's AFTER UPDATE trigger, which can't fetch the old
+-- tuple from an append-optimized source partition.  It is skipped, like the
+-- other AFTER ROW triggers on append-optimized tables.
+--
+create table crosspart_fk (id int, d int, primary key (id, d))
+  distributed by (id) partition by range (d);
+create table crosspart_fk_heap partition of crosspart_fk for values from (0) to (10) using heap;
+create table crosspart_fk_ao partition of crosspart_fk for values from (10) to (20) using ao_row;
+create table crosspart_fk_co partition of crosspart_fk for values from (20) to (30) using ao_column;
+create table crosspart_fk_dst partition of crosspart_fk for values from (40) to (50) using heap;
+create table crosspart_fk_ref (id int, d int, foreign key (id, d) references crosspart_fk)
+  distributed by (id);
+insert into crosspart_fk values (1, 1), (2, 11), (3, 21);
+update crosspart_fk set d = 41 where id = 1;
+update crosspart_fk set d = 42 where id = 2;
+update crosspart_fk set d = 43 where id = 3;
+select tableoid::regclass, * from crosspart_fk order by id;
+drop table crosspart_fk_ref;
+drop table crosspart_fk;
