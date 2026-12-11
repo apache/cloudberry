@@ -37,6 +37,16 @@ BEGIN /* in func */
 END; /* in func */
 $$ LANGUAGE plpgsql;
 
+-- Cloudberry: the dtx recovery process on the coordinator periodically
+-- dispatches "select gid from pg_prepared_xacts ..." to every segment (every
+-- 5 seconds for a minute after each gxid batch bump).  Its segment backends
+-- are client backends with a session id of their own, so a sweep that
+-- overlaps gp_check_orphaned_files makes it fail with "There is a client
+-- session running on one or more segment. Aborting...".  Skip the sweep
+-- while this test runs, as terminate_in_gang_creation does.
+SELECT gp_inject_fault_infinite('before_orphaned_check', 'skip', dbid)
+    FROM gp_segment_configuration WHERE role='p' AND content=-1;
+
 CREATE TABLE if not exists relfilenodecheck(segid int, relname text, relfilenodebefore int, relfilenodeafter int, casename text);
 
 PREPARE capturerelfilenodebefore AS
@@ -826,3 +836,6 @@ ALTER TABLE rewrite_empty_segfiles ALTER COLUMN b TYPE bigint;
 INSERT INTO rewrite_empty_segfiles SELECT i,i FROM generate_series(1,5) i;
 SELECT count(*), pg_typeof(b) FROM rewrite_empty_segfiles GROUP BY 2;
 DROP TABLE rewrite_empty_segfiles;
+
+SELECT gp_inject_fault_infinite('before_orphaned_check', 'reset', dbid)
+    FROM gp_segment_configuration WHERE role='p' AND content=-1;
