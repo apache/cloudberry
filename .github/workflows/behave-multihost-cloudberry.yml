@@ -1,0 +1,488 @@
+#
+# --------------------------------------------------------------------
+#
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements. See the NOTICE file distributed
+# with this work for additional information regarding copyright
+# ownership. The ASF licenses this file to You under the Apache
+# License, Version 2.0 (the "License"); you may not use this file
+# except in compliance with the License. You may obtain a copy of the
+# License at
+#
+#    http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+# implied. See the License for the specific language governing
+# permissions and limitations under the License.
+#
+# --------------------------------------------------------------------
+# GitHub Actions Workflow: Apache Cloudberry Multi-host Behave Pipeline
+# --------------------------------------------------------------------
+# Description:
+#
+#   Runs the gpMgmt Behave scenarios that need more than one host: the
+#   @concourse_cluster scenarios, and the features gpexpand,
+#   gprecoverseg_newhost and gpssh-exkeys.  The other scenarios run on a
+#   single-host demo cluster in behave-cloudberry.yml.
+#
+# Workflow Overview:
+# 1. **Build Job**: builds Apache Cloudberry and creates the source and
+#    RPM artifacts, as in behave-cloudberry.yml.
+# 2. **Multi-host Behave Jobs**: each matrix entry starts its own cluster
+#    of eight containers on the runner and runs one feature on the
+#    coordinator.  The host names are the ones the tests use:
+#      cdw (alias mdw)  coordinator
+#      scdw             standby coordinator
+#      sdw1 - sdw4      segment hosts, 2 primaries and 2 mirrors each
+#      sdw5, sdw6       spare hosts for gprecoverseg -p and gpexpand
+# 3. **Report Job**: aggregates the job results.
+#
+# Notes:
+# - Trigger mode: pull requests to main that change management utility
+#   files, as behave-cloudberry.yml, and manual `workflow_dispatch`.  It
+#   does not run on push: a pull request runs it before it merges.
+# - Not a required check.
+# - The @extended scenarios need only one host; behave-cloudberry.yml
+#   runs them.
+# --------------------------------------------------------------------
+
+name: Apache Cloudberry Multi-host Behave
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+    paths:
+      - 'gpAux/**'
+      - 'gpMgmt/**'
+      - 'src/bin/**'
+      # gp_stat_replication lives here, and gpstate and gprecoverseg steps
+      # query it directly.
+      - 'src/backend/catalog/system_views.sql'
+      - '.github/workflows/behave-multihost-cloudberry.yml'
+  workflow_dispatch:
+    inputs:
+      test_selection:
+        description: 'Select tests to run (comma-separated). Example: mh-gpexpand,mh-gpssh-exkeys'
+        required: false
+        default: 'all'
+        type: string
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+  actions: write
+
+env:
+  LOG_RETENTION_DAYS: 7
+  ENABLE_DEBUG: false
+
+jobs:
+  prepare-matrix:
+    runs-on: ubuntu-22.04
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - name: Select matrix entries
+        id: matrix
+        env:
+          SELECTION: ${{ github.event.inputs.test_selection || 'all' }}
+        run: |
+          set -eo pipefail
+          # One feature per entry, each on its own cluster: the scenarios
+          # stop segments, create their own clusters and change
+          # COORDINATOR_DATA_DIRECTORY, so a feature cannot rely on the state
+          # another one leaves.  behave_args is added to the common arguments
+          # "--tags ~@extended --tags ~@not_implemented --tags ~@differential".
+          # @gpexpand_icw_db_concourse loads a dump of the ICW database that
+          # only the Concourse clusters had.  mirror_mode "spread" creates the
+          # cluster with spread mirroring instead of group mirroring; with two
+          # primaries a host, that needs three segment hosts (segment_hosts).
+          ALL='[
+            {"test":"mh-gpactivatestandby","features":["test/behave/mgmt_utils/gpactivatestandby.feature"],"behave_args":"--tags @concourse_cluster"},
+            {"test":"mh-gpaddmirrors","features":["test/behave/mgmt_utils/gpaddmirrors.feature"],"behave_args":"--tags @concourse_cluster"},
+            {"test":"mh-gpcheckperf","features":["test/behave/mgmt_utils/gpcheckperf.feature"],"behave_args":"--tags @concourse_cluster"},
+            {"test":"mh-gpconfig","features":["test/behave/mgmt_utils/gpconfig.feature"],"behave_args":"--tags @concourse_cluster"},
+            {"test":"mh-gpexpand","features":["test/behave/mgmt_utils/gpexpand.feature"],"behave_args":"--tags ~@gpexpand_icw_db_concourse"},
+            {"test":"mh-gpinitstandby","features":["test/behave/mgmt_utils/gpinitstandby.feature"],"behave_args":"--tags @concourse_cluster"},
+            {"test":"mh-gpmovemirrors","features":["test/behave/mgmt_utils/gpmovemirrors.feature"],"behave_args":"--tags @concourse_cluster","mirror_mode":"spread","segment_hosts":"sdw1 sdw2 sdw3"},
+            {"test":"mh-gprecoverseg","features":["test/behave/mgmt_utils/gprecoverseg.feature"],"behave_args":"--tags @concourse_cluster"},
+            {"test":"mh-gprecoverseg-newhost","features":["test/behave/mgmt_utils/gprecoverseg_newhost.feature"]},
+            {"test":"mh-gpssh-exkeys","features":["test/behave/mgmt_utils/gpssh_exkeys.feature"]},
+            {"test":"mh-gpstart","features":["test/behave/mgmt_utils/gpstart.feature"],"behave_args":"--tags @concourse_cluster"},
+            {"test":"mh-gpstate","features":["test/behave/mgmt_utils/gpstate.feature"],"behave_args":"--tags @concourse_cluster"},
+            {"test":"mh-gpstop","features":["test/behave/mgmt_utils/gpstop.feature"],"behave_args":"--tags @concourse_cluster"}
+          ]'
+          if [[ "$SELECTION" == "all" ]]; then
+            RESULT=$(jq -c '{include: .}' <<< "$ALL")
+          else
+            RESULT=$(jq -c --arg sel "$SELECTION" \
+              '($sel | split(",") | map(gsub("^\\s+|\\s+$"; ""))) as $s
+               | {include: map(select(.test as $t | $s | index($t)))}' <<< "$ALL")
+            if [[ $(jq '.include | length' <<< "$RESULT") -eq 0 ]]; then
+              echo "::error::No matrix entry matches '$SELECTION'"
+              exit 1
+            fi
+          fi
+          echo "matrix=$RESULT" | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    name: Build Apache Cloudberry RPM
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    container:
+      image: apache/incubator-cloudberry:cbdb-build-rocky9-latest
+      options: >-
+        --user root
+        -h cdw
+    steps:
+      - name: Checkout Apache Cloudberry
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          submodules: true
+
+      - name: Cloudberry Environment Initialization
+        run: |
+          set -eo pipefail
+          if ! su - gpadmin -c "/tmp/init_system.sh"; then
+            echo "::error::Container initialization failed"
+            exit 1
+          fi
+          mkdir -p build-logs/details
+          chown -R gpadmin:gpadmin .
+          chmod -R 755 .
+          chmod 777 build-logs
+          rm -rf /__t/*
+          echo "SRC_DIR=${GITHUB_WORKSPACE}" | tee -a "$GITHUB_ENV"
+
+      - name: Run Apache Cloudberry configure script
+        run: |
+          set -eo pipefail
+          su - gpadmin -c "cd ${SRC_DIR} && SRC_DIR=${SRC_DIR} ENABLE_DEBUG=${ENABLE_DEBUG} ${SRC_DIR}/devops/build/automation/cloudberry/scripts/configure-cloudberry.sh"
+
+      - name: Run Apache Cloudberry build script
+        run: |
+          set -eo pipefail
+          su - gpadmin -c "cd ${SRC_DIR} && SRC_DIR=${SRC_DIR} ${SRC_DIR}/devops/build/automation/cloudberry/scripts/build-cloudberry.sh"
+
+      - name: Create source tarball and RPM
+        env:
+          CBDB_VERSION: 99.0.0
+          BUILD_NUMBER: 1
+        run: |
+          set -eo pipefail
+          tar czf "${SRC_DIR}"/../apache-cloudberry-incubating-src.tgz -C "${SRC_DIR}"/.. "./$(basename "${SRC_DIR}")"
+          mv "${SRC_DIR}"/../apache-cloudberry-incubating-src.tgz "${SRC_DIR}"
+          rpmdev-setuptree
+          "${SRC_DIR}"/devops/build/packaging/rpm/build-rpm.sh --version "${CBDB_VERSION}" --release "${BUILD_NUMBER}"
+          os_version=$(grep -oP '(?<=^VERSION_ID=")[0-9]' /etc/os-release)
+          cp "${HOME}"/rpmbuild/RPMS/x86_64/apache-cloudberry-db-incubating-"${CBDB_VERSION}"-"${BUILD_NUMBER}".el"${os_version}".x86_64.rpm "${SRC_DIR}"
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: multihost-build-logs
+          path: build-logs/
+          retention-days: ${{ env.LOG_RETENTION_DAYS }}
+
+      - name: Upload RPM and source tarball
+        uses: actions/upload-artifact@v7
+        with:
+          name: multihost-build-artifacts
+          retention-days: ${{ env.LOG_RETENTION_DAYS }}
+          if-no-files-found: error
+          path: |
+            apache-cloudberry-db-incubating-*.rpm
+            apache-cloudberry-incubating-src.tgz
+
+  behave:
+    name: ${{ matrix.test }}
+    needs: [prepare-matrix, build]
+    # The job runs on the runner itself, not in a container, because it
+    # starts the cluster containers.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare-matrix.outputs.matrix) }}
+    env:
+      MH_IMAGE: apache/incubator-cloudberry:cbdb-build-rocky9-latest
+      MH_HOSTS: cdw scdw sdw1 sdw2 sdw3 sdw4 sdw5 sdw6
+      MH_SEGMENT_HOSTS: sdw1 sdw2 sdw3 sdw4
+      # The RPM, the source tarball and the gpadmin key pair; mounted
+      # read-only at /mh in every container.
+      MH_SHARED: ${{ github.workspace }}/mh
+      MH_LOGS: ${{ github.workspace }}/multihost-logs
+    steps:
+      - name: Download RPM and source tarball
+        uses: actions/download-artifact@v8
+        with:
+          name: multihost-build-artifacts
+          path: ${{ github.workspace }}/mh
+
+      - name: Start the cluster containers
+        run: |
+          set -eo pipefail
+          mkdir -p "$MH_LOGS"
+          df -h /
+          free -h
+
+          # All hosts share one gpadmin key pair.  The containers copy the
+          # private key as root and set its mode themselves.
+          ssh-keygen -q -t rsa -b 4096 -N '' -C gpadmin -f "$MH_SHARED/id_rsa"
+          chmod 644 "$MH_SHARED/id_rsa"
+
+          # Core files of the containers follow the runner's pattern.
+          sudo sysctl -q -w kernel.core_pattern=/tmp/cloudberry-cores/core-%e-%s-%u-%g-%p-%t
+
+          docker pull -q "$MH_IMAGE"
+          docker network create cbdb-multihost
+          # Privileged, because some steps change routes ("sudo ip route")
+          # or mount file systems.
+          for host in $MH_HOSTS; do
+            docker run -d --name "$host" --hostname "$host" \
+              --network cbdb-multihost \
+              --privileged --init --user root --shm-size 2gb \
+              --ulimit nofile=524288:524288 --ulimit core=-1 \
+              -v "$MH_SHARED":/mh:ro "$MH_IMAGE" sleep infinity > /dev/null
+          done
+
+          # Docker's /etc/hosts lists only the container itself.  The tests
+          # read host addresses from /etc/hosts (to add blackhole routes),
+          # and gpssh-exkeys finds the local aliases there, so every host
+          # lists all hosts.  cdw comes first: a grep for "cdw" must not
+          # find scdw.
+          hosts_file=$(
+            printf '127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n'
+            for host in $MH_HOSTS; do
+              ip=$(docker inspect -f \
+                '{{(index .NetworkSettings.Networks "cbdb-multihost").IPAddress}}' "$host")
+              names=$host
+              [ "$host" = cdw ] && names="cdw mdw"
+              printf '%s\t%s\n' "$ip" "$names"
+            done
+          )
+          echo "$hosts_file"
+          for host in $MH_HOSTS; do
+            docker exec -i "$host" sh -c 'cat > /etc/hosts' <<< "$hosts_file"
+          done
+
+      - name: Prepare the hosts
+        run: |
+          set -eo pipefail
+          # Runs as root on every host.
+          host_init=$(cat <<'EOF'
+          set -euo pipefail
+          GPHOME=/usr/local/cloudberry-db
+          # The tests run as gpadmin, and some change files under $GPHOME.
+          for attempt in 1 2 3; do
+            dnf install -y -q --setopt=retries=10 /mh/apache-cloudberry-db-incubating-[0-9]*.rpm && break
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep 10
+          done
+          chown -RH gpadmin:gpadmin "$GPHOME"
+          mkdir -p /data/gpdata/coordinator /data/gpdata/primary /data/gpdata/mirror
+          chown -R gpadmin:gpadmin /data
+          install -d -m 700 -o gpadmin -g gpadmin /home/gpadmin/.ssh
+          install -m 600 -o gpadmin -g gpadmin /mh/id_rsa /home/gpadmin/.ssh/id_rsa
+          install -m 644 -o gpadmin -g gpadmin /mh/id_rsa.pub /home/gpadmin/.ssh/id_rsa.pub
+          install -m 600 -o gpadmin -g gpadmin /mh/id_rsa.pub /home/gpadmin/.ssh/authorized_keys
+          # Commands run over SSH need the Cloudberry environment; the
+          # image's .bashrc looks for another path.
+          echo "source $GPHOME/cloudberry-env.sh" >> /home/gpadmin/.bashrc
+          mkdir -p /tmp/cloudberry-cores
+          chmod 1777 /tmp/cloudberry-cores
+          ssh-keygen -A >/dev/null
+          /usr/sbin/sshd
+          rm -f /run/nologin
+          EOF
+          )
+          pids=()
+          for host in $MH_HOSTS; do
+            docker exec -i "$host" bash -s <<< "$host_init" > "$MH_LOGS/host-init-$host.log" 2>&1 &
+            pids+=("$host:$!")
+          done
+          failed=0
+          for entry in "${pids[@]}"; do
+            if ! wait "${entry#*:}"; then
+              echo "::error::Preparing ${entry%%:*} failed"
+              tail -20 "$MH_LOGS/host-init-${entry%%:*}.log"
+              failed=1
+            fi
+          done
+          exit "$failed"
+
+      - name: Exchange SSH host keys
+        run: |
+          set -eo pipefail
+          # Every name a test may use for a host.
+          docker exec -u gpadmin cdw bash -c \
+            "ssh-keyscan -t rsa,ecdsa,ed25519 $MH_HOSTS mdw 2>/dev/null > ~/.ssh/known_hosts"
+          for host in $MH_HOSTS; do
+            [ "$host" = cdw ] && continue
+            docker exec -u gpadmin cdw cat /home/gpadmin/.ssh/known_hosts \
+              | docker exec -i -u gpadmin "$host" bash -c 'cat > ~/.ssh/known_hosts'
+          done
+          # Some tests ssh to localhost.  Each host has its own host keys,
+          # so each host scans itself.
+          for host in $MH_HOSTS; do
+            docker exec -u gpadmin "$host" bash -c \
+              "ssh-keyscan -t rsa,ecdsa,ed25519 localhost 2>/dev/null >> ~/.ssh/known_hosts"
+          done
+          for host in $MH_HOSTS; do
+            docker exec -u gpadmin cdw ssh -o BatchMode=yes "$host" true \
+              || { echo "::error::gpadmin cannot ssh from cdw to $host"; exit 1; }
+          done
+
+      - name: Create the cluster
+        env:
+          MIRROR_MODE: ${{ matrix.mirror_mode }}
+          SEGMENT_HOSTS: ${{ matrix.segment_hosts }}
+        run: |
+          set -eo pipefail
+          on_cdw() { docker exec -i -u gpadmin cdw bash -lc "$*"; }
+
+          on_cdw "tar xzf /mh/apache-cloudberry-incubating-src.tgz -C /home/gpadmin"
+          # awk reads the whole listing: with "head -1", tar would get
+          # SIGPIPE and pipefail would stop the step.
+          src_name=$(tar tzf "$MH_SHARED"/apache-cloudberry-incubating-src.tgz \
+                       | awk -F/ 'NR == 1 { print ($1 == "." ? $2 : $1) }')
+          src_dir=/home/gpadmin/$src_name
+
+          # 2 primaries and 2 mirrors on each of sdw1-sdw4 with group
+          # mirroring (or spread, with mirror_mode), and a standby on scdw:
+          # the layout of the Concourse clusters the tests were written for.
+          on_cdw "cat > ~/gpinitsystem_config" <<'EOF'
+          SEG_PREFIX=gpseg
+          PORT_BASE=20000
+          declare -a DATA_DIRECTORY=(/data/gpdata/primary /data/gpdata/primary)
+          COORDINATOR_HOSTNAME=cdw
+          COORDINATOR_DIRECTORY=/data/gpdata/coordinator
+          COORDINATOR_PORT=5432
+          TRUSTED_SHELL=ssh
+          ENCODING=UNICODE
+          MIRROR_PORT_BASE=21000
+          declare -a MIRROR_DATA_DIRECTORY=(/data/gpdata/mirror /data/gpdata/mirror)
+          EOF
+          # shellcheck disable=SC2086 # one host per line
+          printf '%s\n' ${SEGMENT_HOSTS:-$MH_SEGMENT_HOSTS} | on_cdw "cat > ~/hostfile_gpinitsystem"
+
+          # gpinitsystem returns 1 when it only printed warnings.
+          rc=0
+          on_cdw "gpinitsystem -a -c ~/gpinitsystem_config -h ~/hostfile_gpinitsystem \
+                  -s scdw -S /data/gpdata/coordinator/gpseg-1 \
+                  ${MIRROR_MODE:+--mirror-mode=$MIRROR_MODE}" \
+            > "$MH_LOGS/gpinitsystem.log" 2>&1 || rc=$?
+          if [ "$rc" -gt 1 ]; then
+            echo "::error::gpinitsystem failed (rc=$rc)"
+            tail -40 "$MH_LOGS/gpinitsystem.log"
+            exit 1
+          fi
+
+          on_cdw "cat > ~/multihost-env.sh" <<EOF
+          source /usr/local/cloudberry-db/cloudberry-env.sh
+          export COORDINATOR_DATA_DIRECTORY=/data/gpdata/coordinator/gpseg-1
+          export PGPORT=5432
+          export PGDATABASE=postgres
+          export SRC_DIR=$src_dir
+          EOF
+
+          docker exec cdw dnf install -y -q libffi-devel || true
+          on_cdw "pip3 install --user -r $src_dir/gpMgmt/requirements-dev.txt" > "$MH_LOGS/pip.log" 2>&1 \
+            || { echo "::error::pip install failed"; tail -20 "$MH_LOGS/pip.log"; exit 1; }
+
+          on_cdw "source ~/multihost-env.sh && gpstate -s" > "$MH_LOGS/gpstate.log" 2>&1 \
+            || { echo "::error::gpstate failed"; cat "$MH_LOGS/gpstate.log"; exit 1; }
+          on_cdw "source ~/multihost-env.sh && psql -At -c \
+            'SELECT content, role, hostname, port FROM gp_segment_configuration ORDER BY content, role'"
+
+      - name: Run Behave
+        env:
+          BEHAVE_ARGS: --tags ~@extended --tags ~@not_implemented --tags ~@differential ${{ matrix.behave_args }}
+          FEATURES: ${{ join(matrix.features, ' ') }}
+        run: |
+          set -o pipefail
+          echo "Behave args: $BEHAVE_ARGS"
+          echo "Features: $FEATURES"
+          # A scenario that waits for a cluster that cannot recover would
+          # otherwise hold the runner until the job times out, and the logs
+          # would not be collected.
+          docker exec -u gpadmin cdw bash -lc "source ~/multihost-env.sh && cd \$SRC_DIR/gpMgmt && \
+            PYTHONPATH=\$SRC_DIR/gpMgmt:\$PYTHONPATH timeout -k 1m 180m behave $BEHAVE_ARGS $FEATURES" \
+            2>&1 | tee "$MH_LOGS/behave.log"
+
+      - name: Collect logs
+        if: always()
+        run: |
+          for host in $MH_HOSTS; do
+            dest="$MH_LOGS/hosts/$host"
+            mkdir -p "$dest"
+            # gpAdminLogs, the server logs and any core files.
+            docker exec -u gpadmin "$host" bash -c '
+              cd ~ && tar czf - gpAdminLogs */build-logs \
+                $(find /data/gpdata -type d -name log 2>/dev/null) \
+                /tmp/cloudberry-cores 2>/dev/null' \
+              | tar xzf - -C "$dest" 2>/dev/null || true
+          done
+          # upload-artifact rejects file names that contain a colon.
+          find "$MH_LOGS" -depth -name '*:*' \
+            -exec sh -c 'mv "$1" "$(dirname "$1")/$(basename "$1" | tr : _)"' _ {} \;
+
+      - name: Summarize results
+        if: always()
+        env:
+          TEST_NAME: ${{ matrix.test }}
+        run: |
+          {
+            echo "# $TEST_NAME"
+            if [[ -f "${MH_LOGS}/behave.log" ]]; then
+              echo '```'
+              grep -E '^[0-9]+ (features?|scenarios?|steps?) passed' "${MH_LOGS}/behave.log" || echo "no Behave summary"
+              echo '```'
+              # behave lists failed and errored scenarios separately.
+              for kind in Failing Errored; do
+                if grep -q "^$kind scenarios:" "${MH_LOGS}/behave.log"; then
+                  echo "## $kind scenarios"
+                  echo '```'
+                  sed -n "/^$kind scenarios:/,/^\$/p" "${MH_LOGS}/behave.log"
+                  echo '```'
+                fi
+              done
+            else
+              echo "Behave did not run; see the setup logs."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: multihost-logs-${{ matrix.test }}
+          path: multihost-logs/
+          retention-days: ${{ env.LOG_RETENTION_DAYS }}
+
+  report:
+    name: Generate Multi-host Behave Report
+    needs: [build, behave]
+    if: always()
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Generate Final Report
+        run: |
+          {
+            echo "# Apache Cloudberry Multi-host Behave Report"
+            echo "- Build Job: ${{ needs.build.result }}"
+            echo "- Behave Jobs: ${{ needs.behave.result }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [[ "${{ needs.build.result }}" != "success" ||
+                ! "${{ needs.behave.result }}" =~ ^(success|skipped)$ ]]; then
+            echo "::error::Multi-host Behave pipeline failed"
+            exit 1
+          fi
