@@ -1208,6 +1208,35 @@ select count(*) from (pj_t1 full join pj_t2 using (id)) fj full join pj_t3 using
 
 abort;
 
+--
+-- A window function over a parallel scan of a replicated table must not run
+-- on the scan directly: each worker sees only part of every partition. The
+-- rows have to be redistributed on the PARTITION BY keys first.
+--
+begin;
+create table pw_repl(k int, x int) using heap with (parallel_workers = 2) distributed replicated;
+create table pw_key(k int) using heap distributed by (k);
+insert into pw_repl select g % 10, g from generate_series(1, 100000) g;
+insert into pw_key select generate_series(0, 9);
+analyze pw_repl;
+analyze pw_key;
+set local optimizer = off;
+set local enable_parallel = on;
+set local parallel_setup_cost = 0;
+set local min_parallel_table_scan_size = 0;
+set local max_parallel_workers_per_gather = 2;
+explain(costs off)
+select count(*), max(rk)
+from (select k, rank() over (partition by k order by x) as rk from pw_repl) w join pw_key using (k);
+select count(*), max(rk)
+from (select k, rank() over (partition by k order by x) as rk from pw_repl) w join pw_key using (k);
+-- GROUP BY over the parallel replicated scan must not leave partial groups either
+select count(*), min(c), max(c) from (select k, count(*) c from pw_repl group by k) g;
+set local enable_parallel = off;
+select count(*), max(rk)
+from (select k, rank() over (partition by k order by x) as rk from pw_repl) w join pw_key using (k);
+abort;
+
 -- start_ignore
 drop schema test_parallel cascade;
 -- end_ignore
