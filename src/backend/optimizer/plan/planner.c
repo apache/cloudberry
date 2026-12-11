@@ -9916,6 +9916,7 @@ create_partial_window_path(PlannerInfo *root,
 {
 	PathTarget *window_target;
 	ListCell   *l;
+	List	   *topqual = NIL;
 
 	window_target = input_target;
 
@@ -9925,6 +9926,7 @@ create_partial_window_path(PlannerInfo *root,
 		List	   *window_pathkeys;
 		int			presorted_keys;
 		bool		is_sorted;
+		bool		topwindow;
 
 		window_pathkeys = make_pathkeys_for_window(root,
 												   wc,
@@ -9962,10 +9964,20 @@ create_partial_window_path(PlannerInfo *root,
 			window_target = output_target;
 		}
 
+		/*
+		 * As in create_one_window_path(), mark the last window as the
+		 * top-level one and give it the run conditions of the windows below
+		 * as a qual.
+		 */
+		topwindow = foreach_current_index(l) == list_length(activeWindows) - 1;
+
+		if (!topwindow)
+			topqual = list_concat(topqual, wc->runCondition);
+
 		path = (Path *)
 			create_windowagg_path(root, window_rel, path, window_target,
 								  wflists->windowFuncs[wc->winref],
-								  wc, NULL, false);
+								  wc, topwindow ? topqual : NIL, topwindow);
 	}
 
 	add_partial_path(window_rel, path);
