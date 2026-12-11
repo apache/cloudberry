@@ -294,8 +294,9 @@ FROM (SELECT cte1.a, cte1.b FROM cte cte1 JOIN sisc_t2 ON (cte1.a = sisc_t2.d)) 
      (SELECT cte2.a, cte2.b FROM cte cte2 JOIN sisc_t2 ON (cte2.a = sisc_t2.d)) z
 WHERE y.b = z.b - 1;
 
--- On seg2, introduce a delay in SISC WRITER (slice1) so that the xslice shared state
--- which is stored in shared memory is initialized by the SISC READER (slice2 or slice4)
+-- On seg2, delay the SISC WRITER (slice1 for ORCA, slice4 for the
+-- Postgres planner) so that the xslice shared state is initialized by a
+-- SISC READER (slice2 or slice4 for ORCA, slice2 for the Postgres planner).
 select gp_inject_fault('get_shareinput_reference_delay_writer', 'suspend', dbid) from gp_segment_configuration where content = 2 and role = 'p';
 select gp_inject_fault('get_shareinput_reference_done', 'skip', dbid) from gp_segment_configuration where content = 2 and role = 'p';
 
@@ -308,7 +309,7 @@ select gp_inject_fault('get_shareinput_reference_done', 'skip', dbid) from gp_se
 -- ability to redirect the LOGs as sterr into stdout. Hence directly using bash.
 \! bash -c 'psql -X regression -c "set client_min_messages to log; set enable_parallel=off; set debug_shareinput_xslice to true; set optimizer_enable_motion_broadcast to off; WITH cte AS MATERIALIZED (SELECT * FROM sisc_t1) SELECT y.a, z.a FROM (SELECT cte1.a, cte1.b FROM cte cte1 JOIN sisc_t2 ON (cte1.a = sisc_t2.d)) y, (SELECT cte2.a, cte2.b FROM cte cte2 JOIN sisc_t2 ON (cte2.a = sisc_t2.d)) z WHERE y.b = z.b - 1;" &> /tmp/bfv_cte.out' &
 
--- Wait for both SISC READERs to be initialized and squelched
+-- Wait until a SISC reader has been initialized and squelched
 select gp_wait_until_triggered_fault('get_shareinput_reference_done', 1, dbid) from gp_segment_configuration where content = 2 and role = 'p';
 select gp_inject_fault('get_shareinput_reference_done', 'reset', dbid) from gp_segment_configuration where content = 2 and role = 'p';
 select gp_inject_fault('get_shareinput_reference_delay_writer', 'reset', dbid) from gp_segment_configuration where content = 2 and role = 'p';
@@ -326,8 +327,11 @@ select wait_until_query_output_to_file('/tmp/bfv_cte.out');
 -- s/slice=4\): initialized xslice state/slice={2|4}): initialized xslice state/g
 -- s/One-Time Filter: \(gp_execution_segment\(\) =\d+\)/One-Time Filter: \(gp_execution_segment\(\) =#\)/
 -- end_matchsubs
--- Filter out irrelevant LOG messages from segments other than seg2.
-\! cat /tmp/bfv_cte.out | grep -P '^(?!LOG)|^(LOG.*seg2)' | grep -vP 'LOG.*fault|decreased xslice state refcount'
+-- Filter out irrelevant LOG messages from segments other than seg2.  The
+-- LOG messages come from different QE processes over separate connections,
+-- so the order in which the QD relays them is not deterministic.  Print
+-- them sorted, followed by the rest of the output.
+\! grep -P '^LOG.*seg2' /tmp/bfv_cte.out | grep -vP 'LOG.*fault|decreased xslice state refcount' | LC_ALL=C sort; grep -vP '^LOG' /tmp/bfv_cte.out
 
 -- cleanup
 select gp_inject_fault_infinite('all', 'reset', dbid) from gp_segment_configuration;
