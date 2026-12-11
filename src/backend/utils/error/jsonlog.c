@@ -16,6 +16,8 @@
 #include "postgres.h"
 
 #include "access/xact.h"
+#include "cdb/cdbtm.h"
+#include "cdb/cdbvars.h"
 #include "libpq/libpq.h"
 #include "lib/stringinfo.h"
 #include "miscadmin.h"
@@ -288,6 +290,30 @@ write_jsonlog(ErrorData *edata)
 	/* query id */
 	appendJSONKeyValueFmt(&buf, "query_id", false, "%lld",
 						  (long long) pgstat_get_my_query_id());
+
+	/*
+	 * Cloudberry: the MPP fields that the main CSV log also has, so that a
+	 * message can be tied to its session, command, segment and slice.
+	 */
+	{
+		appendJSONKeyValueFmt(&buf, "gp_session_id", false, "%d",
+							  gp_session_id);
+		appendJSONKeyValueFmt(&buf, "gp_command_count", false, "%d",
+							  gp_command_count);
+		appendJSONKeyValueFmt(&buf, "gp_segment_id", false, "%d",
+							  GpIdentity.segindex);
+		appendJSONKeyValueFmt(&buf, "slice_id", false, "%d",
+							  currentSliceId);
+		/* as in write_message_to_server_log(), not in the logger itself */
+		if (MyBackendType != B_LOGGER)
+		{
+			DistributedTransactionId dist_xid = getDistributedTransactionId();
+
+			if (dist_xid != InvalidDistributedTransactionId)
+				appendJSONKeyValueFmt(&buf, "dist_txid", false, UINT64_FORMAT,
+									  (uint64) dist_xid);
+		}
+	}
 
 	/* Finish string */
 	appendStringInfoChar(&buf, '}');

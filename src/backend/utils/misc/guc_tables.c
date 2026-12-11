@@ -4311,12 +4311,13 @@ struct config_string ConfigureNamesString[] =
 	},
 
 	{
-		{"log_destination", PGC_SIGHUP, DEFUNCT_OPTIONS,
-			gettext_noop("Defunct: Sets the destination for server log output."),
-			gettext_noop("Valid values are combinations of \"stderr\", "
-						 "\"syslog\", \"csvlog\", and \"eventlog\", "
-						 "depending on the platform."),
-			GUC_LIST_INPUT | GUC_NO_SHOW_ALL
+		{"log_destination", PGC_SIGHUP, LOGGING_WHERE,
+			gettext_noop("Sets the destination for server log output."),
+			gettext_noop("Cloudberry always writes the main server log "
+						 "(\"stderr\"); add \"jsonlog\" to also write each "
+						 "message in JSON to a .json file.  \"csvlog\", "
+						 "\"syslog\" and \"eventlog\" are ignored."),
+			GUC_LIST_INPUT
 		},
 		&Log_destination_string,
 		"stderr",
