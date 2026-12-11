@@ -102,7 +102,7 @@ if (sqlca.sqlcode < 0) exit (1);}
 #line 37 "char_array.pgc"
 
 
-  { ECPGdo(__LINE__, 3, 1, NULL, 0, ECPGst_normal, "create table strdbase ( strval varchar ( 10 ) )", ECPGt_EOIT, ECPGt_EORT);
+  { ECPGdo(__LINE__, 3, 1, NULL, 0, ECPGst_normal, "create table strdbase ( strval varchar ( 10 ) ) distributed replicated", ECPGt_EOIT, ECPGt_EORT);
 #line 39 "char_array.pgc"
 
 if (sqlca.sqlwarn[0] == 'W') warn ( );

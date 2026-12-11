@@ -21,7 +21,7 @@ int main(void)
 
    exec sql set datestyle to postgres;
 
-   exec sql create table test (a int, b text);
+   exec sql create table test (a int, b text) distributed replicated;
    exec sql insert into test values (1, 'one');
    exec sql insert into test values (2, 'two');
    exec sql insert into test values (NULL, 'three');

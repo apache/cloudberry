@@ -15,7 +15,7 @@ int main() {
   EXEC SQL WHENEVER SQLWARNING SQLPRINT;
   EXEC SQL WHENEVER SQLERROR SQLPRINT;
 
-  EXEC SQL CREATE TABLE insupd_test(a int, b int);
+  EXEC SQL CREATE TABLE insupd_test(a int, b int) DISTRIBUTED REPLICATED;
 
   EXEC SQL INSERT INTO insupd_test (a,b) values (1, 1);
   EXEC SQL INSERT INTO insupd_test (a,b) values (2, 2);

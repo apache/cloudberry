@@ -49,7 +49,7 @@ exec sql end declare section;
 	exec sql set datestyle to iso;
 
 	strcpy(msg, "create");
-	exec sql create table family(name char(8), born integer, age smallint, married date, children integer);
+	exec sql create table family(name char(8), born integer, age smallint, married date, children integer) distributed replicated;
 
 	strcpy(msg, "insert");
 	exec sql insert into family(name, married, children) values ('Mum', '19870714', 3);

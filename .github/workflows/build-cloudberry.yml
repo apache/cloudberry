@@ -370,7 +370,8 @@ jobs:
                                "src/test/modules/test_misc:installcheck PROVE_TESTS=t/029_vacuum_resource_verbose.pl"]
               },
               {"test":"ic-pl-modules",
-               "make_configs":["src/pl/plperl:installcheck",
+               "make_configs":["src/interfaces/ecpg:installcheck",
+                               "src/pl/plperl:installcheck",
                                "src/pl/plpgsql/src:installcheck",
                                "src/pl/plpython:installcheck",
                                "src/test/modules/dummy_index_am:install installcheck",
