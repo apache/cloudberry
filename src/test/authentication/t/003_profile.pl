@@ -665,15 +665,26 @@ $node->safe_psql(
 reset_pg_hba($node, 'scram-sha-256');
 test_login($node, 'profile_user3', "a", 2);
 
-# Cloudberry: that login is meant to lock the account (status 2), but the
-# backend raises an ERROR right after updating pg_authid, which rolls the
-# update back, so the account stays open with the old count.
+# That login also locks the account (status 2), so raising the limit again
+# does not let the role in; only ACCOUNT UNLOCK does.
 reset_pg_hba($node, 'trust');
-TODO:
-{
-	local $TODO = 'lock set at login is rolled back by the login error';
-	check_role_status($node, 'profile_user3', 'profile_user3|2|3|t');
-}
+check_role_status($node, 'profile_user3', 'profile_user3|2|3|t');
+
+$node->safe_psql(
+    'postgres',
+    "ALTER PROFILE pg_default LIMIT FAILED_LOGIN_ATTEMPTS 4;"
+);
+reset_pg_hba($node, 'scram-sha-256');
+test_login($node, 'profile_user3', "a", 2);
+
+reset_pg_hba($node, 'trust');
+$node->safe_psql(
+    'postgres',
+    "ALTER USER profile_user3 ACCOUNT UNLOCK;
+    ALTER PROFILE pg_default LIMIT FAILED_LOGIN_ATTEMPTS 2;"
+);
+reset_pg_hba($node, 'scram-sha-256');
+test_login($node, 'profile_user3', "a", 0);
 
 # Test Alter User ... Enable/Disable Profile
 reset_pg_hba($node, 'scram-sha-256');
@@ -720,6 +731,35 @@ check_role_status($node, 'super_user', 'super_user|0|0|t');
 reset_pg_hba($node, 'scram-sha-256');
 test_login($node, 'super_user', "a_nice_word", 0);
 
+# A role locked with ACCOUNT LOCK can't log in, not even with the right
+# password, until ACCOUNT UNLOCK.
+reset_pg_hba($node, 'trust');
+$node->safe_psql(
+	'postgres',
+	"SET password_encryption='scram-sha-256';
+	CREATE USER lock_user1 LOGIN PASSWORD 'pw1' ENABLE PROFILE ACCOUNT LOCK;
+	CREATE USER lock_user2 LOGIN PASSWORD 'pw2' ENABLE PROFILE;
+	ALTER USER lock_user2 ACCOUNT LOCK;");
+check_role_status($node, 'lock_user1', 'lock_user1|2|0|t');
+check_role_status($node, 'lock_user2', 'lock_user2|2|0|t');
+
+reset_pg_hba($node, 'scram-sha-256');
+$ENV{"PGPASSWORD"} = 'pw1';
+$node->connect_fails(
+	'user=lock_user1',
+	'role created with ACCOUNT LOCK can not log in',
+	expected_stderr => qr/the account is locking/);
+$ENV{"PGPASSWORD"} = 'pw2';
+$node->connect_fails(
+	'user=lock_user2',
+	'role altered to ACCOUNT LOCK can not log in',
+	expected_stderr => qr/the account is locking/);
+
+reset_pg_hba($node, 'trust');
+$node->safe_psql('postgres', "ALTER USER lock_user1 ACCOUNT UNLOCK;");
+reset_pg_hba($node, 'scram-sha-256');
+test_login($node, 'lock_user1', 'pw1', 0);
+
 # cleanup
 reset_pg_hba($node, 'trust');
 $node->safe_psql(
@@ -735,6 +775,8 @@ $node->safe_psql(
     DROP USER profile_user2;
     DROP USER profile_user3;
     DROP USER profile_user4;
+    DROP USER lock_user1;
+    DROP USER lock_user2;
     DROP PROFILE myprofile1;
     DROP PROFILE myprofile2;
     DROP PROFILE myprofile3;
