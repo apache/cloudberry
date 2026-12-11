@@ -157,6 +157,7 @@ extern void cost_material(Path *path,
 						  double tuples, int width);
 extern void cost_tup_split(Path *path, PlannerInfo *root,
 						   int numDQAs,
+						   int input_disabled_nodes,
 						   Cost input_startup_cost, Cost input_total_cost,
 						   double input_tuples);
 extern void cost_agg(Path *path, PlannerInfo *root,

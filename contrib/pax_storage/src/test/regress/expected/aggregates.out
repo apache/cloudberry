@@ -1235,20 +1235,21 @@ analyze minmaxtest3;
 set enable_seqscan=off;
 explain (costs off)
   select min(f1), max(f1) from minmaxtest;
-                           QUERY PLAN                           
-----------------------------------------------------------------
- Aggregate
+                              QUERY PLAN                              
+----------------------------------------------------------------------
+ Finalize Aggregate
    ->  Gather Motion 3:1  (slice1; segments: 3)
-         ->  Append
-               ->  Bitmap Heap Scan on minmaxtest minmaxtest_1
-                     ->  Bitmap Index Scan on minmaxtesti
-               ->  Bitmap Heap Scan on minmaxtest1 minmaxtest_2
-                     ->  Bitmap Index Scan on minmaxtest1i
-               ->  Bitmap Heap Scan on minmaxtest2 minmaxtest_3
-                     ->  Bitmap Index Scan on minmaxtest2i
-               ->  Seq Scan on minmaxtest3 minmaxtest_4
+         ->  Partial Aggregate
+               ->  Append
+                     ->  Bitmap Heap Scan on minmaxtest minmaxtest_1
+                           ->  Bitmap Index Scan on minmaxtesti
+                     ->  Bitmap Heap Scan on minmaxtest1 minmaxtest_2
+                           ->  Bitmap Index Scan on minmaxtest1i
+                     ->  Bitmap Heap Scan on minmaxtest2 minmaxtest_3
+                           ->  Bitmap Index Scan on minmaxtest2i
+                     ->  Seq Scan on minmaxtest3 minmaxtest_4
  Optimizer: Postgres query optimizer
-(11 rows)
+(12 rows)
 
 select min(f1), max(f1) from minmaxtest;
  min | max 

@@ -280,14 +280,15 @@ SELECT * FROM fast_emp4000
 
 EXPLAIN (COSTS OFF)
 SELECT count(*) FROM fast_emp4000 WHERE home_base && '(1000,1000,0,0)'::box;
-                          QUERY PLAN                           
----------------------------------------------------------------
- Aggregate
+                             QUERY PLAN                              
+---------------------------------------------------------------------
+ Finalize Aggregate
    ->  Gather Motion 3:1  (slice1; segments: 3)
-         ->  Seq Scan on fast_emp4000
-               Filter: (home_base && '(1000,1000),(0,0)'::box)
+         ->  Partial Aggregate
+               ->  Seq Scan on fast_emp4000
+                     Filter: (home_base && '(1000,1000),(0,0)'::box)
  Optimizer: Postgres query optimizer
-(5 rows)
+(6 rows)
 
 SELECT count(*) FROM fast_emp4000 WHERE home_base && '(1000,1000,0,0)'::box;
  count 
@@ -315,14 +316,15 @@ SELECT count(*) FROM fast_emp4000 WHERE home_base IS NULL;
 
 EXPLAIN (COSTS OFF)
 SELECT count(*) FROM gpolygon_tbl WHERE f1 && '(1000,1000,0,0)'::polygon;
-                          QUERY PLAN                          
---------------------------------------------------------------
- Aggregate
+                             QUERY PLAN                             
+--------------------------------------------------------------------
+ Finalize Aggregate
    ->  Gather Motion 3:1  (slice1; segments: 3)
-         ->  Seq Scan on gpolygon_tbl
-               Filter: (f1 && '((1000,1000),(0,0))'::polygon)
+         ->  Partial Aggregate
+               ->  Seq Scan on gpolygon_tbl
+                     Filter: (f1 && '((1000,1000),(0,0))'::polygon)
  Optimizer: Postgres query optimizer
-(5 rows)
+(6 rows)
 
 SELECT count(*) FROM gpolygon_tbl WHERE f1 && '(1000,1000,0,0)'::polygon;
  count 
@@ -332,14 +334,15 @@ SELECT count(*) FROM gpolygon_tbl WHERE f1 && '(1000,1000,0,0)'::polygon;
 
 EXPLAIN (COSTS OFF)
 SELECT count(*) FROM gcircle_tbl WHERE f1 && '<(500,500),500>'::circle;
-                       QUERY PLAN                        
----------------------------------------------------------
- Aggregate
+                          QUERY PLAN                           
+---------------------------------------------------------------
+ Finalize Aggregate
    ->  Gather Motion 3:1  (slice1; segments: 3)
-         ->  Seq Scan on gcircle_tbl
-               Filter: (f1 && '<(500,500),500>'::circle)
+         ->  Partial Aggregate
+               ->  Seq Scan on gcircle_tbl
+                     Filter: (f1 && '<(500,500),500>'::circle)
  Optimizer: Postgres query optimizer
-(5 rows)
+(6 rows)
 
 SELECT count(*) FROM gcircle_tbl WHERE f1 && '<(500,500),500>'::circle;
  count 

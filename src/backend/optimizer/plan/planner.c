@@ -7842,6 +7842,10 @@ plan_cluster_use_sort(Oid tableOid, Oid indexOid)
 									  ForwardScanDirection, false,
 									  NULL, 1.0, false);
 
+	/* Fewer disabled nodes wins; otherwise compare total cost */
+	if (seqScanAndSortPath.disabled_nodes != indexScanPath->path.disabled_nodes)
+		return (seqScanAndSortPath.disabled_nodes <
+				indexScanPath->path.disabled_nodes);
 	return (seqScanAndSortPath.total_cost < indexScanPath->path.total_cost);
 }
 
