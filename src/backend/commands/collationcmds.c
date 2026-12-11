@@ -756,6 +756,17 @@ create_collation_from_locale(const char *locale, int nspid,
 	(*nvalidp)++;
 
 	/*
+	 * Cloudberry: a collation whose encoding differs from the database
+	 * encoding cannot be used in this database, and CREATE COLLATION on a
+	 * segment would reject it ("encoding X does not match locale Y").
+	 * Creating it on the coordinator alone would leave pg_collation
+	 * inconsistent across the cluster, so skip it entirely.  The caller
+	 * skips it as well, for the purpose of generating aliases.
+	 */
+	if (enc != GetDatabaseEncoding())
+		return enc;
+
+	/*
 	 * Create a collation named the same as the locale, but quietly doing
 	 * nothing if it already exists.  This is the behavior we need even at
 	 * initdb time, because some versions of "locale -a" can report the same
@@ -770,6 +781,15 @@ create_collation_from_locale(const char *locale, int nspid,
 							 true, true);
 	if (OidIsValid(collid))
 	{
+		/*
+		 * Cloudberry: the collation has to exist on the segments too, with
+		 * the same OID.  Dispatching CREATE COLLATION with the OID just
+		 * assigned here is how the alias and ICU paths do it; this path must
+		 * do the same, or pg_collation ends up populated on the coordinator
+		 * only and gpcheckcat reports pg_collation as inconsistent.
+		 */
+		DispatchCollationCreate(unconstify(char *, locale),
+								unconstify(char *, locale), nspid, "libc");
 		(*ncreatedp)++;
 
 		/* Must do CCI between inserts to handle duplicates correctly */
