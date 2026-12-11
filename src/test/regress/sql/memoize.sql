@@ -83,11 +83,15 @@ VACUUM ANALYZE expr_key;
 -- side depending on how much of expr_key the VACUUM above could mark
 -- all-visible, which varies with concurrently running tests. Pin the plan.
 SET optimizer_enable_indexonlyscan TO off;
+-- A parallel scan of one side changes the plan when run with
+-- enable_parallel = on, as the cbdb parallel tests do.
+SET enable_parallel = false;
 -- Ensure we get we get a cache miss and hit for each of the 20 distinct values
 SELECT explain_memoize('
 SELECT * FROM expr_key t1 INNER JOIN expr_key t2
 ON t1.x = t2.t::numeric AND t1.t::numeric = t2.x;', false);
 
+RESET enable_parallel;
 RESET optimizer_enable_indexonlyscan;
 DROP TABLE expr_key;
 

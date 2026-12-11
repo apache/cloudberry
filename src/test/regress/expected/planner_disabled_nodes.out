@@ -1,0 +1,283 @@
+--
+-- A path that uses a disabled node type (enable_nestloop = off and so on)
+-- counts it in disabled_nodes, and add_path compares that count before
+-- cost.  So a plan without a nested loop always wins over one with a
+-- nested loop, and when every plan needs one, the costs of the plans are
+-- still compared as they are, instead of being swamped by disable_cost.
+--
+-- This only tests the Postgres planner.
+set optimizer = off;
+create schema planner_disabled_nodes;
+set search_path = planner_disabled_nodes;
+--
+-- The join of nl_mth and nl_today can only be a nested loop.  With
+-- disable_cost, the 1e10 on every path above it swamped the real
+-- differences between them in the fuzzy cost comparisons, and it was
+-- decided by chance which side of the hash join nl_pt went on.  On the inner
+-- side, no Partition Selector could prune it.
+--
+create table nl_today(today text) distributed randomly;
+create table nl_mth(ym text, end_dt date) distributed randomly;
+create table nl_pt(base_dt date, acnt int) distributed by (acnt)
+  partition by range (base_dt);
+do $$
+begin
+  for i in 0..25 loop
+    execute format('create table nl_pt_%s partition of nl_pt for values from (%L) to (%L)',
+                   i, date '2025-01-06' + i * 28, date '2025-01-06' + (i + 1) * 28);
+  end loop;
+end $$;
+NOTICE:  table has parent, setting distribution columns to match parent table
+NOTICE:  table has parent, setting distribution columns to match parent table
+NOTICE:  table has parent, setting distribution columns to match parent table
+NOTICE:  table has parent, setting distribution columns to match parent table
+NOTICE:  table has parent, setting distribution columns to match parent table
+NOTICE:  table has parent, setting distribution columns to match parent table
+NOTICE:  table has parent, setting distribution columns to match parent table
+NOTICE:  table has parent, setting distribution columns to match parent table
+NOTICE:  table has parent, setting distribution columns to match parent table
+NOTICE:  table has parent, setting distribution columns to match parent table
+NOTICE:  table has parent, setting distribution columns to match parent table
+NOTICE:  table has parent, setting distribution columns to match parent table
+NOTICE:  table has parent, setting distribution columns to match parent table
+NOTICE:  table has parent, setting distribution columns to match parent table
+NOTICE:  table has parent, setting distribution columns to match parent table
+NOTICE:  table has parent, setting distribution columns to match parent table
+NOTICE:  table has parent, setting distribution columns to match parent table
+NOTICE:  table has parent, setting distribution columns to match parent table
+NOTICE:  table has parent, setting distribution columns to match parent table
+NOTICE:  table has parent, setting distribution columns to match parent table
+NOTICE:  table has parent, setting distribution columns to match parent table
+NOTICE:  table has parent, setting distribution columns to match parent table
+NOTICE:  table has parent, setting distribution columns to match parent table
+NOTICE:  table has parent, setting distribution columns to match parent table
+NOTICE:  table has parent, setting distribution columns to match parent table
+NOTICE:  table has parent, setting distribution columns to match parent table
+insert into nl_today values ('20261202');
+insert into nl_mth
+  select to_char(m, 'YYYYMM'), (m + interval '1 month' - interval '1 day')::date
+  from generate_series(date '2025-01-01', date '2026-12-01', interval '1 month') m;
+insert into nl_pt
+  select d, i
+  from generate_series(date '2025-01-06', date '2026-12-27', interval '1 day') d,
+       generate_series(1, 100) i;
+analyze nl_today;
+analyze nl_mth;
+analyze nl_pt;
+set enable_nestloop = off;
+-- nl_pt should be on the outer side of the hash join, pruned by a
+-- Partition Selector.
+explain (costs off)
+select count(*)
+from (select m.end_dt from nl_mth m where m.ym between '202602' and '202608'
+      union all
+      select m.end_dt from nl_mth m, nl_today t where m.ym >= substr(t.today, 1, 4)) s
+join nl_pt on nl_pt.base_dt = s.end_dt;
+                                                  QUERY PLAN                                                   
+---------------------------------------------------------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Partial Aggregate
+               ->  Hash Join
+                     Hash Cond: (nl_pt.base_dt = m.end_dt)
+                     ->  Append
+                           Partition Selectors: $0
+                           ->  Seq Scan on nl_pt_0 nl_pt_1
+                           ->  Seq Scan on nl_pt_1 nl_pt_2
+                           ->  Seq Scan on nl_pt_2 nl_pt_3
+                           ->  Seq Scan on nl_pt_3 nl_pt_4
+                           ->  Seq Scan on nl_pt_4 nl_pt_5
+                           ->  Seq Scan on nl_pt_5 nl_pt_6
+                           ->  Seq Scan on nl_pt_6 nl_pt_7
+                           ->  Seq Scan on nl_pt_7 nl_pt_8
+                           ->  Seq Scan on nl_pt_8 nl_pt_9
+                           ->  Seq Scan on nl_pt_9 nl_pt_10
+                           ->  Seq Scan on nl_pt_10 nl_pt_11
+                           ->  Seq Scan on nl_pt_11 nl_pt_12
+                           ->  Seq Scan on nl_pt_12 nl_pt_13
+                           ->  Seq Scan on nl_pt_13 nl_pt_14
+                           ->  Seq Scan on nl_pt_14 nl_pt_15
+                           ->  Seq Scan on nl_pt_15 nl_pt_16
+                           ->  Seq Scan on nl_pt_16 nl_pt_17
+                           ->  Seq Scan on nl_pt_17 nl_pt_18
+                           ->  Seq Scan on nl_pt_18 nl_pt_19
+                           ->  Seq Scan on nl_pt_19 nl_pt_20
+                           ->  Seq Scan on nl_pt_20 nl_pt_21
+                           ->  Seq Scan on nl_pt_21 nl_pt_22
+                           ->  Seq Scan on nl_pt_22 nl_pt_23
+                           ->  Seq Scan on nl_pt_23 nl_pt_24
+                           ->  Seq Scan on nl_pt_24 nl_pt_25
+                           ->  Seq Scan on nl_pt_25 nl_pt_26
+                     ->  Hash
+                           ->  Partition Selector (selector id: $0)
+                                 ->  Broadcast Motion 3:3  (slice2; segments: 3)
+                                       ->  Append
+                                             ->  Seq Scan on nl_mth m
+                                                   Filter: ((ym >= '202602'::text) AND (ym <= '202608'::text))
+                                             ->  Nested Loop
+                                                   Join Filter: (m_1.ym >= substr(t.today, 1, 4))
+                                                   ->  Broadcast Motion 3:3  (slice3; segments: 3)
+                                                         ->  Seq Scan on nl_today t
+                                                   ->  Seq Scan on nl_mth m_1
+ Optimizer: Postgres query optimizer
+(45 rows)
+
+select count(*)
+from (select m.end_dt from nl_mth m where m.ym between '202602' and '202608'
+      union all
+      select m.end_dt from nl_mth m, nl_today t where m.ym >= substr(t.today, 1, 4)) s
+join nl_pt on nl_pt.base_dt = s.end_dt;
+ count 
+-------
+  1800
+(1 row)
+
+-- A join with a hashable clause isn't done as a nested loop.
+explain (costs off)
+select count(*) from nl_mth m join nl_pt on nl_pt.base_dt = m.end_dt;
+                                   QUERY PLAN                                    
+---------------------------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Partial Aggregate
+               ->  Hash Join
+                     Hash Cond: (nl_pt.base_dt = m.end_dt)
+                     ->  Append
+                           Partition Selectors: $0
+                           ->  Seq Scan on nl_pt_0 nl_pt_1
+                           ->  Seq Scan on nl_pt_1 nl_pt_2
+                           ->  Seq Scan on nl_pt_2 nl_pt_3
+                           ->  Seq Scan on nl_pt_3 nl_pt_4
+                           ->  Seq Scan on nl_pt_4 nl_pt_5
+                           ->  Seq Scan on nl_pt_5 nl_pt_6
+                           ->  Seq Scan on nl_pt_6 nl_pt_7
+                           ->  Seq Scan on nl_pt_7 nl_pt_8
+                           ->  Seq Scan on nl_pt_8 nl_pt_9
+                           ->  Seq Scan on nl_pt_9 nl_pt_10
+                           ->  Seq Scan on nl_pt_10 nl_pt_11
+                           ->  Seq Scan on nl_pt_11 nl_pt_12
+                           ->  Seq Scan on nl_pt_12 nl_pt_13
+                           ->  Seq Scan on nl_pt_13 nl_pt_14
+                           ->  Seq Scan on nl_pt_14 nl_pt_15
+                           ->  Seq Scan on nl_pt_15 nl_pt_16
+                           ->  Seq Scan on nl_pt_16 nl_pt_17
+                           ->  Seq Scan on nl_pt_17 nl_pt_18
+                           ->  Seq Scan on nl_pt_18 nl_pt_19
+                           ->  Seq Scan on nl_pt_19 nl_pt_20
+                           ->  Seq Scan on nl_pt_20 nl_pt_21
+                           ->  Seq Scan on nl_pt_21 nl_pt_22
+                           ->  Seq Scan on nl_pt_22 nl_pt_23
+                           ->  Seq Scan on nl_pt_23 nl_pt_24
+                           ->  Seq Scan on nl_pt_24 nl_pt_25
+                           ->  Seq Scan on nl_pt_25 nl_pt_26
+                     ->  Hash
+                           ->  Partition Selector (selector id: $0)
+                                 ->  Broadcast Motion 3:3  (slice2; segments: 3)
+                                       ->  Seq Scan on nl_mth m
+ Optimizer: Postgres query optimizer
+(38 rows)
+
+--
+-- a and b can only be joined by a nested loop, but each of them can be hash
+-- joined to c.  The nested loop between a and b must not be chosen when
+-- (a hash c) hash b avoids it: the a-b clause is then checked as a join
+-- filter of the upper hash join.
+--
+create table abc_a(id int, v int) distributed by (id);
+create table abc_b(id int, v int) distributed by (id);
+create table abc_c(a_id int, b_id int, x int) distributed by (x);
+insert into abc_a select i, i from generate_series(1, 3) i;
+insert into abc_b select i, i from generate_series(1, 3) i;
+insert into abc_c select i % 3 + 1, i % 3 + 1, i from generate_series(1, 10000) i;
+analyze abc_a;
+analyze abc_b;
+analyze abc_c;
+explain (costs off)
+select count(*)
+from abc_a a join abc_b b on a.v <= b.v
+     join abc_c c on c.a_id = a.id and c.b_id = b.id;
+                                   QUERY PLAN                                    
+---------------------------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Partial Aggregate
+               ->  Hash Join
+                     Hash Cond: (c.b_id = b.id)
+                     Join Filter: (a.v <= b.v)
+                     ->  Hash Join
+                           Hash Cond: (c.a_id = a.id)
+                           ->  Seq Scan on abc_c c
+                           ->  Hash
+                                 ->  Broadcast Motion 3:3  (slice2; segments: 3)
+                                       ->  Seq Scan on abc_a a
+                     ->  Hash
+                           ->  Broadcast Motion 3:3  (slice3; segments: 3)
+                                 ->  Seq Scan on abc_b b
+ Optimizer: Postgres query optimizer
+(16 rows)
+
+select count(*)
+from abc_a a join abc_b b on a.v <= b.v
+     join abc_c c on c.a_id = a.id and c.b_id = b.id;
+ count 
+-------
+ 10000
+(1 row)
+
+-- Same with no clause at all between a and b.
+explain (costs off)
+select count(*)
+from abc_a a, abc_b b, abc_c c
+where c.a_id = a.id and c.b_id = b.id;
+                                   QUERY PLAN                                    
+---------------------------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Partial Aggregate
+               ->  Hash Join
+                     Hash Cond: (c.b_id = b.id)
+                     ->  Hash Join
+                           Hash Cond: (c.a_id = a.id)
+                           ->  Seq Scan on abc_c c
+                           ->  Hash
+                                 ->  Broadcast Motion 3:3  (slice2; segments: 3)
+                                       ->  Seq Scan on abc_a a
+                     ->  Hash
+                           ->  Broadcast Motion 3:3  (slice3; segments: 3)
+                                 ->  Seq Scan on abc_b b
+ Optimizer: Postgres query optimizer
+(15 rows)
+
+-- When nothing but a nested loop can do the join, it is still used.
+explain (costs off)
+select count(*) from abc_a a join abc_b b on a.v < b.v;
+                             QUERY PLAN                              
+---------------------------------------------------------------------
+ Aggregate
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Nested Loop
+               Join Filter: (a.v < b.v)
+               ->  Seq Scan on abc_a a
+               ->  Materialize
+                     ->  Broadcast Motion 3:3  (slice2; segments: 3)
+                           ->  Seq Scan on abc_b b
+ Optimizer: Postgres query optimizer
+(9 rows)
+
+select count(*) from abc_a a join abc_b b on a.v < b.v;
+ count 
+-------
+     3
+(1 row)
+
+reset enable_nestloop;
+reset search_path;
+drop schema planner_disabled_nodes cascade;
+NOTICE:  drop cascades to 6 other objects
+DETAIL:  drop cascades to table planner_disabled_nodes.nl_today
+drop cascades to table planner_disabled_nodes.nl_mth
+drop cascades to table planner_disabled_nodes.nl_pt
+drop cascades to table planner_disabled_nodes.abc_a
+drop cascades to table planner_disabled_nodes.abc_b
+drop cascades to table planner_disabled_nodes.abc_c
+reset optimizer;

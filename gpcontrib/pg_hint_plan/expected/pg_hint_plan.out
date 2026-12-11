@@ -1041,24 +1041,22 @@ Leading(t3 t4)
 not used hint:
 duplication hint:
 error hint:
-                      QUERY PLAN                      
-------------------------------------------------------
+                    QUERY PLAN                    
+--------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
    ->  Nested Loop
-         ->  Merge Join
-               Merge Cond: (t1.id = t3.id)
-               ->  Index Scan using t1_pkey on t1
-               ->  Sort
-                     Sort Key: t3.id
-                     ->  Hash Join
-                           Hash Cond: (t3.id = t4.id)
-                           ->  Seq Scan on t3
-                           ->  Hash
-                                 ->  Seq Scan on t4
-         ->  Index Scan using t2_pkey on t2
-               Index Cond: (id = t1.id)
+         ->  Nested Loop
+               ->  Hash Join
+                     Hash Cond: (t3.id = t4.id)
+                     ->  Seq Scan on t3
+                     ->  Hash
+                           ->  Seq Scan on t4
+               ->  Index Scan using t2_pkey on t2
+                     Index Cond: (id = t3.id)
+         ->  Index Scan using t1_pkey on t1
+               Index Cond: (id = t2.id)
  Optimizer: Postgres query optimizer
-(15 rows)
+(13 rows)
 
 /*+Leading(t3 t4 t1)*/
 EXPLAIN (COSTS false) SELECT * FROM t1, t2, t3, t4 WHERE t1.id = t2.id AND t1.id = t3.id AND t1.id = t4.id;
@@ -5766,8 +5764,8 @@ SELECT t1_3.id FROM t1 t1_3, t2 t2_3, t3 t3_3 WHERE t1_3.id = t2_3.id AND t2_3.i
 ) v1_1(id), c1_1 WHERE t1_1.id = t2_1.id AND t2_1.id = t3_1.id AND t2_1.id = v1_1.id AND v1_1.id = c1_1.id AND t1_1.id = (
 SELECT max(t1_4.id) FROM t1 t1_4, t2 t2_4, t3 t3_4 WHERE t1_4.id = t2_4.id AND t2_4.id = t3_4.id 
 );
-                                    QUERY PLAN                                    
-----------------------------------------------------------------------------------
+                                       QUERY PLAN                                       
+----------------------------------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
    InitPlan 1 (returns $0)  (slice4)
      ->  Finalize Aggregate
@@ -5796,38 +5794,38 @@ SELECT max(t1_4.id) FROM t1 t1_4, t2 t2_4, t3 t3_4 WHERE t1_4.id = t2_4.id AND t
                                          ->  Hash
                                                ->  Seq Scan on t3 t3_4
    ->  Nested Loop
-         ->  Redistribute Motion 1:3  (slice2; segments: 1)
-               Hash Key: (max(t1_5.id))
-               ->  Finalize Aggregate
-                     Filter: (max(t1_5.id) = $1)
-                     ->  Gather Motion 3:1  (slice3; segments: 3)
-                           ->  Partial Aggregate
-                                 ->  Hash Join
-                                       Hash Cond: (t1_5.id = t2_5.id)
-                                       ->  Seq Scan on t1 t1_5
-                                       ->  Hash
-                                             ->  Hash Join
-                                                   Hash Cond: (t2_5.id = t3_5.id)
-                                                   ->  Seq Scan on t2 t2_5
-                                                   ->  Hash
-                                                         ->  Seq Scan on t3 t3_5
          ->  Nested Loop
+               ->  Redistribute Motion 1:3  (slice2; segments: 1)
+                     Hash Key: (max(t1_5.id))
+                     ->  Finalize Aggregate
+                           Filter: (max(t1_5.id) = $1)
+                           ->  Gather Motion 3:1  (slice3; segments: 3)
+                                 ->  Partial Aggregate
+                                       ->  Hash Join
+                                             Hash Cond: (t1_5.id = t2_5.id)
+                                             ->  Seq Scan on t1 t1_5
+                                             ->  Hash
+                                                   ->  Hash Join
+                                                         Hash Cond: (t2_5.id = t3_5.id)
+                                                         ->  Seq Scan on t2 t2_5
+                                                         ->  Hash
+                                                               ->  Seq Scan on t3 t3_5
                ->  Nested Loop
+                     ->  Seq Scan on t3 t3_1
+                           Filter: (id = $1)
                      ->  Nested Loop
                            ->  Index Only Scan using t1_pkey on t1 t1_1
                                  Index Cond: (id = $1)
                            ->  Seq Scan on t2 t2_1
                                  Filter: (id = $1)
-                     ->  Seq Scan on t3 t3_1
+         ->  Materialize
+               ->  Nested Loop
+                     ->  Seq Scan on t3 t3_3
                            Filter: (id = $1)
-               ->  Materialize
                      ->  Nested Loop
-                           ->  Nested Loop
-                                 ->  Index Only Scan using t1_pkey on t1 t1_3
-                                       Index Cond: (id = $1)
-                                 ->  Seq Scan on t2 t2_3
-                                       Filter: (id = $1)
-                           ->  Seq Scan on t3 t3_3
+                           ->  Index Only Scan using t1_pkey on t1 t1_3
+                                 Index Cond: (id = $1)
+                           ->  Seq Scan on t2 t2_3
                                  Filter: (id = $1)
  Optimizer: Postgres query optimizer
 (62 rows)
@@ -5863,8 +5861,8 @@ Leading(t1_1 t3_1)
 not used hint:
 duplication hint:
 error hint:
-                                    QUERY PLAN                                    
-----------------------------------------------------------------------------------
+                                       QUERY PLAN                                       
+----------------------------------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
    InitPlan 1 (returns $0)  (slice4)
      ->  Finalize Aggregate
@@ -5893,38 +5891,38 @@ error hint:
                                          ->  Hash
                                                ->  Seq Scan on t3 t3_4
    ->  Nested Loop
-         ->  Redistribute Motion 1:3  (slice2; segments: 1)
-               Hash Key: (max(t1_5.id))
-               ->  Finalize Aggregate
-                     Filter: (max(t1_5.id) = $1)
-                     ->  Gather Motion 3:1  (slice3; segments: 3)
-                           ->  Partial Aggregate
-                                 ->  Hash Join
-                                       Hash Cond: (t1_5.id = t2_5.id)
-                                       ->  Seq Scan on t1 t1_5
-                                       ->  Hash
-                                             ->  Hash Join
-                                                   Hash Cond: (t2_5.id = t3_5.id)
-                                                   ->  Seq Scan on t2 t2_5
-                                                   ->  Hash
-                                                         ->  Seq Scan on t3 t3_5
          ->  Nested Loop
+               ->  Redistribute Motion 1:3  (slice2; segments: 1)
+                     Hash Key: (max(t1_5.id))
+                     ->  Finalize Aggregate
+                           Filter: (max(t1_5.id) = $1)
+                           ->  Gather Motion 3:1  (slice3; segments: 3)
+                                 ->  Partial Aggregate
+                                       ->  Hash Join
+                                             Hash Cond: (t1_5.id = t2_5.id)
+                                             ->  Seq Scan on t1 t1_5
+                                             ->  Hash
+                                                   ->  Hash Join
+                                                         Hash Cond: (t2_5.id = t3_5.id)
+                                                         ->  Seq Scan on t2 t2_5
+                                                         ->  Hash
+                                                               ->  Seq Scan on t3 t3_5
                ->  Nested Loop
+                     ->  Seq Scan on t3 t3_1
+                           Filter: (id = $1)
                      ->  Nested Loop
                            ->  Index Only Scan using t1_pkey on t1 t1_1
                                  Index Cond: (id = $1)
                            ->  Seq Scan on t2 t2_1
                                  Filter: (id = $1)
-                     ->  Seq Scan on t3 t3_1
+         ->  Materialize
+               ->  Nested Loop
+                     ->  Seq Scan on t3 t3_3
                            Filter: (id = $1)
-               ->  Materialize
                      ->  Nested Loop
-                           ->  Nested Loop
-                                 ->  Index Only Scan using t1_pkey on t1 t1_3
-                                       Index Cond: (id = $1)
-                                 ->  Seq Scan on t2 t2_3
-                                       Filter: (id = $1)
-                           ->  Seq Scan on t3 t3_3
+                           ->  Index Only Scan using t1_pkey on t1 t1_3
+                                 Index Cond: (id = $1)
+                           ->  Seq Scan on t2 t2_3
                                  Filter: (id = $1)
  Optimizer: Postgres query optimizer
 (62 rows)
@@ -5960,67 +5958,69 @@ Leading(t1_2 t3_2)
 not used hint:
 duplication hint:
 error hint:
-                                    QUERY PLAN                                    
-----------------------------------------------------------------------------------
+                                       QUERY PLAN                                       
+----------------------------------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
    InitPlan 1 (returns $1)  (slice4)
-     ->  Aggregate
+     ->  Finalize Aggregate
            ->  Gather Motion 3:1  (slice5; segments: 3)
-                 ->  Nested Loop
-                       ->  Hash Join
-                             Hash Cond: (t1_2.id = t3_2.id)
-                             ->  Seq Scan on t1 t1_2
-                             ->  Hash
-                                   ->  Seq Scan on t3 t3_2
-                       ->  Index Only Scan using t2_pkey on t2 t2_2
-                             Index Cond: (id = t1_2.id)
+                 ->  Partial Aggregate
+                       ->  Nested Loop
+                             ->  Hash Join
+                                   Hash Cond: (t1_2.id = t3_2.id)
+                                   ->  Seq Scan on t1 t1_2
+                                   ->  Hash
+                                         ->  Seq Scan on t3 t3_2
+                             ->  Index Only Scan using t2_pkey on t2 t2_2
+                                   Index Cond: (id = t1_2.id)
    InitPlan 2 (returns $3)  (slice6)
-     ->  Aggregate
+     ->  Finalize Aggregate
            ->  Gather Motion 3:1  (slice7; segments: 3)
-                 ->  Nested Loop
-                       ->  Hash Join
-                             Hash Cond: (t1_4.id = t3_4.id)
-                             ->  Seq Scan on t1 t1_4
-                             ->  Hash
-                                   ->  Seq Scan on t3 t3_4
-                       ->  Index Only Scan using t2_pkey on t2 t2_4
-                             Index Cond: (id = t1_4.id)
+                 ->  Partial Aggregate
+                       ->  Nested Loop
+                             ->  Hash Join
+                                   Hash Cond: (t1_4.id = t3_4.id)
+                                   ->  Seq Scan on t1 t1_4
+                                   ->  Hash
+                                         ->  Seq Scan on t3 t3_4
+                             ->  Index Only Scan using t2_pkey on t2 t2_4
+                                   Index Cond: (id = t1_4.id)
    ->  Nested Loop
-         ->  Redistribute Motion 1:3  (slice2; segments: 1)
-               Hash Key: (max(t1_5.id))
-               ->  Finalize Aggregate
-                     Filter: (max(t1_5.id) = $3)
-                     ->  Gather Motion 3:1  (slice3; segments: 3)
-                           ->  Partial Aggregate
-                                 ->  Hash Join
-                                       Hash Cond: (t1_5.id = t2_5.id)
-                                       ->  Seq Scan on t1 t1_5
-                                       ->  Hash
-                                             ->  Hash Join
-                                                   Hash Cond: (t2_5.id = t3_5.id)
-                                                   ->  Seq Scan on t2 t2_5
-                                                   ->  Hash
-                                                         ->  Seq Scan on t3 t3_5
          ->  Nested Loop
+               ->  Redistribute Motion 1:3  (slice2; segments: 1)
+                     Hash Key: (max(t1_5.id))
+                     ->  Finalize Aggregate
+                           Filter: (max(t1_5.id) = $3)
+                           ->  Gather Motion 3:1  (slice3; segments: 3)
+                                 ->  Partial Aggregate
+                                       ->  Hash Join
+                                             Hash Cond: (t1_5.id = t2_5.id)
+                                             ->  Seq Scan on t1 t1_5
+                                             ->  Hash
+                                                   ->  Hash Join
+                                                         Hash Cond: (t2_5.id = t3_5.id)
+                                                         ->  Seq Scan on t2 t2_5
+                                                         ->  Hash
+                                                               ->  Seq Scan on t3 t3_5
                ->  Nested Loop
+                     ->  Seq Scan on t3 t3_1
+                           Filter: (id = $3)
                      ->  Nested Loop
                            ->  Index Only Scan using t1_pkey on t1 t1_1
                                  Index Cond: (id = $3)
                            ->  Seq Scan on t2 t2_1
                                  Filter: (id = $3)
-                     ->  Seq Scan on t3 t3_1
+         ->  Materialize
+               ->  Nested Loop
+                     ->  Seq Scan on t3 t3_3
                            Filter: (id = $3)
-               ->  Materialize
                      ->  Nested Loop
-                           ->  Nested Loop
-                                 ->  Index Only Scan using t1_pkey on t1 t1_3
-                                       Index Cond: (id = $3)
-                                 ->  Seq Scan on t2 t2_3
-                                       Filter: (id = $3)
-                           ->  Seq Scan on t3 t3_3
+                           ->  Index Only Scan using t1_pkey on t1 t1_3
+                                 Index Cond: (id = $3)
+                           ->  Seq Scan on t2 t2_3
                                  Filter: (id = $3)
  Optimizer: Postgres query optimizer
-(58 rows)
+(60 rows)
 
 /*+IndexScan(t3_2)BitmapScan(t2_2)NestLoop(t2_2 t3_2)Leading(t2_2 t3_2)*/
 EXPLAIN (COSTS false)
@@ -6055,20 +6055,21 @@ Leading(t2_2 t3_2)
 not used hint:
 duplication hint:
 error hint:
-                                    QUERY PLAN                                    
-----------------------------------------------------------------------------------
+                                       QUERY PLAN                                       
+----------------------------------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
    InitPlan 1 (returns $2)  (slice4)
-     ->  Aggregate
+     ->  Finalize Aggregate
            ->  Gather Motion 3:1  (slice5; segments: 3)
-                 ->  Nested Loop
+                 ->  Partial Aggregate
                        ->  Nested Loop
-                             ->  Bitmap Heap Scan on t2 t2_2
-                                   ->  Bitmap Index Scan on t2_pkey
-                             ->  Index Scan using t3_pkey on t3 t3_2
+                             ->  Nested Loop
+                                   ->  Bitmap Heap Scan on t2 t2_2
+                                         ->  Bitmap Index Scan on t2_pkey
+                                   ->  Index Scan using t3_pkey on t3 t3_2
+                                         Index Cond: (id = t2_2.id)
+                             ->  Index Only Scan using t1_pkey on t1 t1_2
                                    Index Cond: (id = t2_2.id)
-                       ->  Index Only Scan using t1_pkey on t1 t1_2
-                             Index Cond: (id = t2_2.id)
    InitPlan 2 (returns $3)  (slice6)
      ->  Finalize Aggregate
            ->  Gather Motion 3:1  (slice7; segments: 3)
@@ -6083,41 +6084,41 @@ error hint:
                                          ->  Hash
                                                ->  Seq Scan on t3 t3_4
    ->  Nested Loop
-         ->  Redistribute Motion 1:3  (slice2; segments: 1)
-               Hash Key: (max(t1_5.id))
-               ->  Finalize Aggregate
-                     Filter: (max(t1_5.id) = $3)
-                     ->  Gather Motion 3:1  (slice3; segments: 3)
-                           ->  Partial Aggregate
-                                 ->  Hash Join
-                                       Hash Cond: (t1_5.id = t2_5.id)
-                                       ->  Seq Scan on t1 t1_5
-                                       ->  Hash
-                                             ->  Hash Join
-                                                   Hash Cond: (t2_5.id = t3_5.id)
-                                                   ->  Seq Scan on t2 t2_5
-                                                   ->  Hash
-                                                         ->  Seq Scan on t3 t3_5
          ->  Nested Loop
+               ->  Redistribute Motion 1:3  (slice2; segments: 1)
+                     Hash Key: (max(t1_5.id))
+                     ->  Finalize Aggregate
+                           Filter: (max(t1_5.id) = $3)
+                           ->  Gather Motion 3:1  (slice3; segments: 3)
+                                 ->  Partial Aggregate
+                                       ->  Hash Join
+                                             Hash Cond: (t1_5.id = t2_5.id)
+                                             ->  Seq Scan on t1 t1_5
+                                             ->  Hash
+                                                   ->  Hash Join
+                                                         Hash Cond: (t2_5.id = t3_5.id)
+                                                         ->  Seq Scan on t2 t2_5
+                                                         ->  Hash
+                                                               ->  Seq Scan on t3 t3_5
                ->  Nested Loop
+                     ->  Seq Scan on t3 t3_1
+                           Filter: (id = $3)
                      ->  Nested Loop
                            ->  Index Only Scan using t1_pkey on t1 t1_1
                                  Index Cond: (id = $3)
                            ->  Seq Scan on t2 t2_1
                                  Filter: (id = $3)
-                     ->  Seq Scan on t3 t3_1
+         ->  Materialize
+               ->  Nested Loop
+                     ->  Seq Scan on t3 t3_3
                            Filter: (id = $3)
-               ->  Materialize
                      ->  Nested Loop
-                           ->  Nested Loop
-                                 ->  Index Only Scan using t1_pkey on t1 t1_3
-                                       Index Cond: (id = $3)
-                                 ->  Seq Scan on t2 t2_3
-                                       Filter: (id = $3)
-                           ->  Seq Scan on t3 t3_3
+                           ->  Index Only Scan using t1_pkey on t1 t1_3
+                                 Index Cond: (id = $3)
+                           ->  Seq Scan on t2 t2_3
                                  Filter: (id = $3)
  Optimizer: Postgres query optimizer
-(60 rows)
+(61 rows)
 
 -- ambiguous error
 EXPLAIN (COSTS false) SELECT * FROM t1, s0.t1, t2 WHERE public.t1.id = s0.t1.id AND public.t1.id = t2.id;
@@ -6507,23 +6508,26 @@ Leading((t1 t2))
 not used hint:
 duplication hint:
 error hint:
-                       QUERY PLAN                        
----------------------------------------------------------
+                          QUERY PLAN                           
+---------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
-   ->  Nested Loop
-         Join Filter: (t2.val = t3.val)
-         ->  Broadcast Motion 3:3  (slice2; segments: 3)
-               ->  Hash Join
-                     Hash Cond: (t1.id = t2.id)
-                     ->  Index Scan using t1_pkey on t1
-                           Index Cond: (id < 10)
-                     ->  Hash
-                           ->  Seq Scan on t2
-                                 Filter: (id < 10)
-         ->  Materialize
+   ->  Merge Join
+         Merge Cond: (t2.val = t3.val)
+         ->  Sort
+               Sort Key: t2.val
+               ->  Broadcast Motion 3:3  (slice2; segments: 3)
+                     ->  Hash Join
+                           Hash Cond: (t1.id = t2.id)
+                           ->  Index Scan using t1_pkey on t1
+                                 Index Cond: (id < 10)
+                           ->  Hash
+                                 ->  Seq Scan on t2
+                                       Filter: (id < 10)
+         ->  Sort
+               Sort Key: t3.val
                ->  Seq Scan on t3
  Optimizer: Postgres query optimizer
-(14 rows)
+(17 rows)
 
 /*+Leading((t1 t2 t3))*/
 EXPLAIN (COSTS false) SELECT * FROM t1, t2, t3 WHERE t1.id = t2.id AND t2.val = t3.val AND t1.id < 10;
@@ -7146,26 +7150,27 @@ not used hint:
 MergeJoin(t3 t4)
 duplication hint:
 error hint:
-                          QUERY PLAN                           
----------------------------------------------------------------
+                             QUERY PLAN                              
+---------------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
    ->  Nested Loop
-         ->  Hash Join
-               Hash Cond: (t1.val = t3.val)
-               ->  Broadcast Motion 3:3  (slice2; segments: 3)
-                     ->  Hash Join
-                           Hash Cond: (t1.id = t2.id)
-                           ->  Index Scan using t1_pkey on t1
-                                 Index Cond: (id < 10)
-                           ->  Hash
-                                 ->  Seq Scan on t2
-                                       Filter: (id < 10)
-               ->  Hash
-                     ->  Seq Scan on t3
-         ->  Index Scan using t4_pkey on t4
-               Index Cond: (id = t3.id)
+         Join Filter: (t3.id = t4.id)
+         ->  Seq Scan on t4
+         ->  Materialize
+               ->  Hash Join
+                     Hash Cond: (t1.val = t3.val)
+                     ->  Broadcast Motion 3:3  (slice2; segments: 3)
+                           ->  Hash Join
+                                 Hash Cond: (t1.id = t2.id)
+                                 ->  Index Scan using t1_pkey on t1
+                                       Index Cond: (id < 10)
+                                 ->  Hash
+                                       ->  Seq Scan on t2
+                                             Filter: (id < 10)
+                     ->  Hash
+                           ->  Seq Scan on t3
  Optimizer: Postgres query optimizer
-(17 rows)
+(18 rows)
 
 /*+Leading(((t1 t2) t3)) MergeJoin(t1 t2 t3 t4)*/
 EXPLAIN (COSTS false) SELECT * FROM t1, t2, t3, t4 WHERE t1.id = t2.id AND t3.id = t4.id AND t1.val = t3.val AND t1.id < 10;

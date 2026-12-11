@@ -991,34 +991,32 @@ Leading((t2 t1))
 not used hint:
 duplication hint:
 error hint:
-                                      QUERY PLAN
----------------------------------------------------------------------------------------
+                                         QUERY PLAN                                          
+---------------------------------------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
    ->  Merge Join
-         Merge Cond: (t1.a = t2.a)
+         Merge Cond: (t1.a = t3.a)
          ->  Sort
                Sort Key: t1.a
-               ->  Nested Loop
-                     ->  Broadcast Motion 3:3  (slice2; segments: 3)
-                           ->  Seq Scan on t4
-                     ->  Materialize
+               ->  Hash Join
+                     Hash Cond: (t2.a = t1.a)
+                     ->  Seq Scan on t2
+                     ->  Hash
                            ->  Seq Scan on t1
          ->  Materialize
-               ->  Merge Join
-                     Merge Cond: (t3.a = t2.a)
-                     ->  Sort
-                           Sort Key: t3.a
-                           ->  Seq Scan on t3
-                     ->  Materialize
-                           ->  Sort
-                                 Sort Key: t2.a
+               ->  Sort
+                     Sort Key: t3.a
+                     ->  Nested Loop
+                           ->  Broadcast Motion 3:3  (slice2; segments: 3)
                                  ->  Nested Loop
-                                       ->  Broadcast Motion 3:3  (slice3; segments: 3)
-                                             ->  Seq Scan on t5
+                                       ->  Seq Scan on t4
                                        ->  Materialize
-                                             ->  Seq Scan on t2
+                                             ->  Broadcast Motion 3:3  (slice3; segments: 3)
+                                                   ->  Seq Scan on t5
+                           ->  Materialize
+                                 ->  Seq Scan on t3
  Optimizer: Postgres-based planner
-(25 rows)
+(23 rows)
 
 /*+
     Leading((t5 (((t4 t3) t2) t1)))
@@ -1034,34 +1032,28 @@ Leading((t5 (((t4 t3) t2) t1)))
 not used hint:
 duplication hint:
 error hint:
-                                      QUERY PLAN
----------------------------------------------------------------------------------------
+                                   QUERY PLAN                                    
+---------------------------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
-   ->  Merge Join
-         Merge Cond: (t1.a = t2.a)
-         ->  Sort
-               Sort Key: t1.a
-               ->  Nested Loop
-                     ->  Broadcast Motion 3:3  (slice2; segments: 3)
-                           ->  Seq Scan on t4
-                     ->  Materialize
-                           ->  Seq Scan on t1
+   ->  Nested Loop
+         ->  Broadcast Motion 3:3  (slice2; segments: 3)
+               ->  Seq Scan on t5
          ->  Materialize
-               ->  Merge Join
-                     Merge Cond: (t3.a = t2.a)
-                     ->  Sort
-                           Sort Key: t3.a
-                           ->  Seq Scan on t3
-                     ->  Materialize
-                           ->  Sort
-                                 Sort Key: t2.a
-                                 ->  Nested Loop
-                                       ->  Broadcast Motion 3:3  (slice3; segments: 3)
-                                             ->  Seq Scan on t5
-                                       ->  Materialize
-                                             ->  Seq Scan on t2
+               ->  Hash Join
+                     Hash Cond: (t2.a = t1.a)
+                     ->  Hash Join
+                           Hash Cond: (t3.a = t2.a)
+                           ->  Nested Loop
+                                 ->  Broadcast Motion 3:3  (slice3; segments: 3)
+                                       ->  Seq Scan on t4
+                                 ->  Materialize
+                                       ->  Seq Scan on t3
+                           ->  Hash
+                                 ->  Seq Scan on t2
+                     ->  Hash
+                           ->  Seq Scan on t1
  Optimizer: Postgres-based planner
-(25 rows)
+(19 rows)
 
 /*+
     Leading((t5 (((t4 t3) t2) t1)))
@@ -3414,8 +3406,8 @@ Leading((t2 t3))
 not used hint:
 duplication hint:
 error hint:
-                             QUERY PLAN                              
----------------------------------------------------------------------
+                                           QUERY PLAN                                           
+------------------------------------------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
    ->  Merge Left Join
          Merge Cond: (t1.a = t2.a)
@@ -3427,21 +3419,23 @@ error hint:
          ->  Materialize
                ->  Sort
                      Sort Key: t2.a
-                     ->  Merge Left Join
-                           Merge Cond: (t3.a = t4.a)
-                           ->  Sort
-                                 Sort Key: t3.a
-                                 ->  Hash Left Join
-                                       Hash Cond: (t2.a = t3.a)
-                                       ->  Seq Scan on t2
-                                       ->  Hash
-                                             ->  Seq Scan on t3
-                           ->  Sort
-                                 Sort Key: t4.a
-                                 ->  Broadcast Motion 3:3  (slice2; segments: 3)
-                                       ->  Seq Scan on t4
+                     ->  Redistribute Motion 3:3  (slice2; segments: 3)
+                           Hash Key: t2.a
+                           ->  Merge Right Join
+                                 Merge Cond: (t4.a = t3.a)
+                                 ->  Index Scan using i4 on t4
+                                 ->  Materialize
+                                       ->  Sort
+                                             Sort Key: t3.a
+                                             ->  Redistribute Motion 3:3  (slice3; segments: 3)
+                                                   Hash Key: t3.a
+                                                   ->  Hash Left Join
+                                                         Hash Cond: (t2.a = t3.a)
+                                                         ->  Seq Scan on t2
+                                                         ->  Hash
+                                                               ->  Seq Scan on t3
  Optimizer: Postgres query optimizer
-(25 rows)
+(27 rows)
 
 /*+
     Leading((t2 t3))
@@ -3480,8 +3474,8 @@ Leading((t3 t2))
 not used hint:
 duplication hint:
 error hint:
-                             QUERY PLAN                              
----------------------------------------------------------------------
+                                           QUERY PLAN                                           
+------------------------------------------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
    ->  Merge Left Join
          Merge Cond: (t1.a = t2.a)
@@ -3493,21 +3487,23 @@ error hint:
          ->  Materialize
                ->  Sort
                      Sort Key: t2.a
-                     ->  Merge Left Join
-                           Merge Cond: (t3.a = t4.a)
-                           ->  Sort
-                                 Sort Key: t3.a
-                                 ->  Hash Right Join
-                                       Hash Cond: (t3.a = t2.a)
-                                       ->  Seq Scan on t3
-                                       ->  Hash
-                                             ->  Seq Scan on t2
-                           ->  Sort
-                                 Sort Key: t4.a
-                                 ->  Broadcast Motion 3:3  (slice2; segments: 3)
-                                       ->  Seq Scan on t4
+                     ->  Redistribute Motion 3:3  (slice2; segments: 3)
+                           Hash Key: t2.a
+                           ->  Merge Right Join
+                                 Merge Cond: (t4.a = t3.a)
+                                 ->  Index Scan using i4 on t4
+                                 ->  Materialize
+                                       ->  Sort
+                                             Sort Key: t3.a
+                                             ->  Redistribute Motion 3:3  (slice3; segments: 3)
+                                                   Hash Key: t3.a
+                                                   ->  Hash Right Join
+                                                         Hash Cond: (t3.a = t2.a)
+                                                         ->  Seq Scan on t3
+                                                         ->  Hash
+                                                               ->  Seq Scan on t2
  Optimizer: Postgres query optimizer
-(25 rows)
+(27 rows)
 
 /*+
     Leading((t3 t2))
@@ -4002,9 +3998,11 @@ error hint:
                                                QUERY PLAN                                                
 ---------------------------------------------------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
-   ->  Nested Loop Left Join
-         ->  Redistribute Motion 3:3  (slice2; segments: 3)
-               Hash Key: t1.a
+   ->  Hash Right Join
+         Hash Cond: (t3.a = t1.a)
+         ->  Broadcast Motion 3:3  (slice2; segments: 3)
+               ->  Seq Scan on t3
+         ->  Hash
                ->  Nested Loop
                      ->  Broadcast Motion 1:3  (slice3; segments: 1)
                            ->  Limit
@@ -4022,13 +4020,8 @@ error hint:
                                  ->  Materialize
                                        ->  Broadcast Motion 3:3  (slice6; segments: 3)
                                              ->  Seq Scan on t5
-         ->  Memoize
-               Cache Key: t1.a
-               Cache Mode: logical
-               ->  Index Scan using i3 on t3
-                     Index Cond: (a = t1.a)
  Optimizer: Postgres query optimizer
-(27 rows)
+(24 rows)
 
 /*+
     Leading((((t1 t2) t3) (t4 t5)))
@@ -4049,9 +4042,11 @@ error hint:
                                                QUERY PLAN                                                
 ---------------------------------------------------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
-   ->  Nested Loop Left Join
-         ->  Redistribute Motion 3:3  (slice2; segments: 3)
-               Hash Key: t1.a
+   ->  Hash Right Join
+         Hash Cond: (t3.a = t1.a)
+         ->  Broadcast Motion 3:3  (slice2; segments: 3)
+               ->  Seq Scan on t3
+         ->  Hash
                ->  Nested Loop
                      ->  Broadcast Motion 1:3  (slice3; segments: 1)
                            ->  Limit
@@ -4069,13 +4064,8 @@ error hint:
                                  ->  Materialize
                                        ->  Broadcast Motion 3:3  (slice6; segments: 3)
                                              ->  Seq Scan on t5
-         ->  Memoize
-               Cache Key: t1.a
-               Cache Mode: logical
-               ->  Index Scan using i3 on t3
-                     Index Cond: (a = t1.a)
  Optimizer: Postgres query optimizer
-(27 rows)
+(24 rows)
 
 --
 -- 2. LOJ inside subquery
@@ -4192,9 +4182,11 @@ error hint:
                                       QUERY PLAN                                       
 ---------------------------------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
-   ->  Nested Loop Left Join
-         ->  Redistribute Motion 3:3  (slice2; segments: 3)
-               Hash Key: t1.a
+   ->  Hash Right Join
+         Hash Cond: (t3.a = t1.a)
+         ->  Broadcast Motion 3:3  (slice2; segments: 3)
+               ->  Seq Scan on t3
+         ->  Hash
                ->  Nested Loop
                      ->  Broadcast Motion 1:3  (slice3; segments: 1)
                            ->  Limit
@@ -4214,13 +4206,8 @@ error hint:
                                  ->  Materialize
                                        ->  Broadcast Motion 3:3  (slice5; segments: 3)
                                              ->  Seq Scan on t5
-         ->  Memoize
-               Cache Key: t1.a
-               Cache Mode: logical
-               ->  Index Scan using i3 on t3
-                     Index Cond: (a = t1.a)
  Optimizer: Postgres query optimizer
-(29 rows)
+(26 rows)
 
 /*+
     Leading((((t2 t1) t3) (t4 t5)))
@@ -4241,9 +4228,11 @@ error hint:
                                       QUERY PLAN                                       
 ---------------------------------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
-   ->  Nested Loop Left Join
-         ->  Redistribute Motion 3:3  (slice2; segments: 3)
-               Hash Key: t1.a
+   ->  Hash Right Join
+         Hash Cond: (t3.a = t1.a)
+         ->  Broadcast Motion 3:3  (slice2; segments: 3)
+               ->  Seq Scan on t3
+         ->  Hash
                ->  Nested Loop
                      ->  Broadcast Motion 1:3  (slice3; segments: 1)
                            ->  Limit
@@ -4263,13 +4252,8 @@ error hint:
                                  ->  Materialize
                                        ->  Broadcast Motion 3:3  (slice5; segments: 3)
                                              ->  Seq Scan on t5
-         ->  Memoize
-               Cache Key: t1.a
-               Cache Mode: logical
-               ->  Index Scan using i3 on t3
-                     Index Cond: (a = t1.a)
  Optimizer: Postgres query optimizer
-(29 rows)
+(26 rows)
 
 RESET client_min_messages;
 LOG:  statement: RESET client_min_messages;

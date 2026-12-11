@@ -366,39 +366,40 @@ EXPLAIN (COSTS OFF)
 SELECT * FROM prt1 t1 LEFT JOIN LATERAL
 			  (SELECT t2.a AS t2a, t3.a AS t3a, least(t1.a,t2.a,t3.b) FROM prt1 t2 JOIN prt2 t3 ON (t2.a = t3.b)) ss
 			  ON t1.a = ss.t2a WHERE t1.b = 0 ORDER BY t1.a;
-                                QUERY PLAN                                
---------------------------------------------------------------------------
- Merge Append
+                                   QUERY PLAN                                   
+--------------------------------------------------------------------------------
+ Sort
    Sort Key: t1.a
-   ->  Nested Loop Left Join
-         ->  Index Scan using iprt1_p1_a on prt1_p1 t1_1
-               Filter: (b = 0)
-         ->  Hash Join
-               Hash Cond: (t3_1.b = t2_1.a)
-               ->  Seq Scan on prt2_p1 t3_1
-               ->  Hash
-                     ->  Index Only Scan using iprt1_p1_a on prt1_p1 t2_1
-                           Index Cond: (a = t1_1.a)
-   ->  Nested Loop Left Join
-         ->  Index Scan using iprt1_p2_a on prt1_p2 t1_2
-               Filter: (b = 0)
-         ->  Hash Join
-               Hash Cond: (t3_2.b = t2_2.a)
-               ->  Seq Scan on prt2_p2 t3_2
-               ->  Hash
-                     ->  Index Only Scan using iprt1_p2_a on prt1_p2 t2_2
-                           Index Cond: (a = t1_2.a)
-   ->  Nested Loop Left Join
-         ->  Index Scan using iprt1_p3_a on prt1_p3 t1_3
-               Filter: (b = 0)
-         ->  Hash Join
-               Hash Cond: (t3_3.b = t2_3.a)
-               ->  Seq Scan on prt2_p3 t3_3
-               ->  Hash
-                     ->  Index Only Scan using iprt1_p3_a on prt1_p3 t2_3
-                           Index Cond: (a = t1_3.a)
+   ->  Append
+         ->  Nested Loop Left Join
+               ->  Seq Scan on prt1_p1 t1_1
+                     Filter: (b = 0)
+               ->  Hash Join
+                     Hash Cond: (t3_1.b = t2_1.a)
+                     ->  Seq Scan on prt2_p1 t3_1
+                     ->  Hash
+                           ->  Index Only Scan using iprt1_p1_a on prt1_p1 t2_1
+                                 Index Cond: (a = t1_1.a)
+         ->  Nested Loop Left Join
+               ->  Seq Scan on prt1_p2 t1_2
+                     Filter: (b = 0)
+               ->  Hash Join
+                     Hash Cond: (t3_2.b = t2_2.a)
+                     ->  Seq Scan on prt2_p2 t3_2
+                     ->  Hash
+                           ->  Index Only Scan using iprt1_p2_a on prt1_p2 t2_2
+                                 Index Cond: (a = t1_2.a)
+         ->  Nested Loop Left Join
+               ->  Seq Scan on prt1_p3 t1_3
+                     Filter: (b = 0)
+               ->  Hash Join
+                     Hash Cond: (t3_3.b = t2_3.a)
+                     ->  Seq Scan on prt2_p3 t3_3
+                     ->  Hash
+                           ->  Index Only Scan using iprt1_p3_a on prt1_p3 t2_3
+                                 Index Cond: (a = t1_3.a)
  Optimizer: Postgres query optimizer
-(30 rows)
+(31 rows)
 
 SELECT * FROM prt1 t1 LEFT JOIN LATERAL
 			  (SELECT t2.a AS t2a, t3.a AS t3a, least(t1.a,t2.a,t3.b) FROM prt1 t2 JOIN prt2 t3 ON (t2.a = t3.b)) ss
@@ -1036,58 +1037,52 @@ SET enable_hashjoin TO off;
 SET enable_nestloop TO off;
 EXPLAIN (COSTS OFF)
 SELECT t1.* FROM prt1 t1 WHERE t1.a IN (SELECT t1.b FROM prt2 t1 WHERE t1.b IN (SELECT (t1.a + t1.b)/2 FROM prt1_e t1 WHERE t1.c = 0)) AND t1.b = 0 ORDER BY t1.a;
-                               QUERY PLAN                               
-------------------------------------------------------------------------
+                                  QUERY PLAN                                  
+------------------------------------------------------------------------------
  Sort
    Sort Key: t1.a
    ->  Append
-         ->  Merge Semi Join
-               Merge Cond: (t1_3.a = t1_6.b)
-               ->  Sort
-                     Sort Key: t1_3.a
-                     ->  Seq Scan on prt1_p1 t1_3
-                           Filter: (b = 0)
-               ->  Merge Semi Join
-                     Merge Cond: (t1_6.b = (((t1_9.a + t1_9.b) / 2)))
-                     ->  Sort
-                           Sort Key: t1_6.b
-                           ->  Seq Scan on prt2_p1 t1_6
-                     ->  Sort
-                           Sort Key: (((t1_9.a + t1_9.b) / 2))
-                           ->  Seq Scan on prt1_e_p1 t1_9
-                                 Filter: (c = 0)
-         ->  Merge Semi Join
-               Merge Cond: (t1_4.a = t1_7.b)
-               ->  Sort
-                     Sort Key: t1_4.a
-                     ->  Seq Scan on prt1_p2 t1_4
-                           Filter: (b = 0)
-               ->  Merge Semi Join
-                     Merge Cond: (t1_7.b = (((t1_10.a + t1_10.b) / 2)))
-                     ->  Sort
-                           Sort Key: t1_7.b
-                           ->  Seq Scan on prt2_p2 t1_7
-                     ->  Sort
-                           Sort Key: (((t1_10.a + t1_10.b) / 2))
-                           ->  Seq Scan on prt1_e_p2 t1_10
-                                 Filter: (c = 0)
-         ->  Merge Semi Join
-               Merge Cond: (t1_5.a = t1_8.b)
-               ->  Sort
-                     Sort Key: t1_5.a
-                     ->  Seq Scan on prt1_p3 t1_5
-                           Filter: (b = 0)
-               ->  Merge Semi Join
-                     Merge Cond: (t1_8.b = (((t1_11.a + t1_11.b) / 2)))
-                     ->  Sort
-                           Sort Key: t1_8.b
-                           ->  Seq Scan on prt2_p3 t1_8
-                     ->  Sort
-                           Sort Key: (((t1_11.a + t1_11.b) / 2))
-                           ->  Seq Scan on prt1_e_p3 t1_11
-                                 Filter: (c = 0)
+         ->  Nested Loop
+               ->  HashAggregate
+                     Group Key: t1_6.b
+                     ->  Merge Semi Join
+                           Merge Cond: (t1_6.b = (((t1_9.a + t1_9.b) / 2)))
+                           ->  Sort
+                                 Sort Key: t1_6.b
+                                 ->  Seq Scan on prt2_p1 t1_6
+                           ->  Sort
+                                 Sort Key: (((t1_9.a + t1_9.b) / 2))
+                                 ->  Seq Scan on prt1_e_p1 t1_9
+                                       Filter: (c = 0)
+               ->  Index Scan using iprt1_p1_a on prt1_p1 t1_3
+                     Index Cond: (a = t1_6.b)
+                     Filter: (b = 0)
+         ->  Nested Loop
+               ->  HashAggregate
+                     Group Key: t1_7.b
+                     ->  Merge Semi Join
+                           Merge Cond: (t1_7.b = (((t1_10.a + t1_10.b) / 2)))
+                           ->  Sort
+                                 Sort Key: t1_7.b
+                                 ->  Seq Scan on prt2_p2 t1_7
+                           ->  Sort
+                                 Sort Key: (((t1_10.a + t1_10.b) / 2))
+                                 ->  Seq Scan on prt1_e_p2 t1_10
+                                       Filter: (c = 0)
+               ->  Index Scan using iprt1_p2_a on prt1_p2 t1_4
+                     Index Cond: (a = t1_7.b)
+                     Filter: (b = 0)
+         ->  Nested Loop Semi Join
+               ->  Seq Scan on prt1_p3 t1_5
+                     Filter: (b = 0)
+               ->  Nested Loop Semi Join
+                     ->  Index Only Scan using iprt2_p3_b on prt2_p3 t1_8
+                           Index Cond: (b = t1_5.a)
+                     ->  Index Scan using iprt1_e_p3_ab2 on prt1_e_p3 t1_11
+                           Index Cond: (((a + b) / 2) = t1_8.b)
+                           Filter: (c = 0)
  Optimizer: Postgres query optimizer
-(49 rows)
+(43 rows)
 
 SELECT t1.* FROM prt1 t1 WHERE t1.a IN (SELECT t1.b FROM prt2 t1 WHERE t1.b IN (SELECT (t1.a + t1.b)/2 FROM prt1_e t1 WHERE t1.c = 0)) AND t1.b = 0 ORDER BY t1.a;
   a  | b |  c   
@@ -1100,49 +1095,37 @@ SELECT t1.* FROM prt1 t1 WHERE t1.a IN (SELECT t1.b FROM prt2 t1 WHERE t1.b IN (
 
 EXPLAIN (COSTS OFF)
 SELECT t1.a, t1.c, t2.b, t2.c, t3.a + t3.b, t3.c FROM (prt1 t1 LEFT JOIN prt2 t2 ON t1.a = t2.b) RIGHT JOIN prt1_e t3 ON (t1.a = (t3.a + t3.b)/2) WHERE t3.c = 0 ORDER BY t1.a, t2.b, t3.a + t3.b;
-                                QUERY PLAN                                 
----------------------------------------------------------------------------
+                             QUERY PLAN                              
+---------------------------------------------------------------------
  Sort
    Sort Key: t1.a, t2.b, ((t3.a + t3.b))
    ->  Append
-         ->  Merge Left Join
-               Merge Cond: (t1_1.a = t2_1.b)
-               ->  Sort
-                     Sort Key: t1_1.a
-                     ->  Nested Loop Left Join
-                           ->  Seq Scan on prt1_e_p1 t3_1
-                                 Filter: (c = 0)
-                           ->  Index Scan using iprt1_p1_a on prt1_p1 t1_1
-                                 Index Cond: (a = ((t3_1.a + t3_1.b) / 2))
-               ->  Sort
-                     Sort Key: t2_1.b
-                     ->  Seq Scan on prt2_p1 t2_1
-         ->  Merge Left Join
-               Merge Cond: (t1_2.a = t2_2.b)
-               ->  Sort
-                     Sort Key: t1_2.a
-                     ->  Nested Loop Left Join
-                           ->  Seq Scan on prt1_e_p2 t3_2
-                                 Filter: (c = 0)
-                           ->  Index Scan using iprt1_p2_a on prt1_p2 t1_2
-                                 Index Cond: (a = ((t3_2.a + t3_2.b) / 2))
-               ->  Sort
-                     Sort Key: t2_2.b
-                     ->  Seq Scan on prt2_p2 t2_2
-         ->  Merge Left Join
-               Merge Cond: (t1_3.a = t2_3.b)
-               ->  Sort
-                     Sort Key: t1_3.a
-                     ->  Nested Loop Left Join
-                           ->  Seq Scan on prt1_e_p3 t3_3
-                                 Filter: (c = 0)
-                           ->  Index Scan using iprt1_p3_a on prt1_p3 t1_3
-                                 Index Cond: (a = ((t3_3.a + t3_3.b) / 2))
-               ->  Sort
-                     Sort Key: t2_3.b
-                     ->  Seq Scan on prt2_p3 t2_3
+         ->  Nested Loop Left Join
+               ->  Seq Scan on prt1_e_p1 t3_1
+                     Filter: (c = 0)
+               ->  Nested Loop Left Join
+                     ->  Index Scan using iprt1_p1_a on prt1_p1 t1_1
+                           Index Cond: (a = ((t3_1.a + t3_1.b) / 2))
+                     ->  Index Scan using iprt2_p1_b on prt2_p1 t2_1
+                           Index Cond: (b = t1_1.a)
+         ->  Nested Loop Left Join
+               ->  Seq Scan on prt1_e_p2 t3_2
+                     Filter: (c = 0)
+               ->  Nested Loop Left Join
+                     ->  Index Scan using iprt1_p2_a on prt1_p2 t1_2
+                           Index Cond: (a = ((t3_2.a + t3_2.b) / 2))
+                     ->  Index Scan using iprt2_p2_b on prt2_p2 t2_2
+                           Index Cond: (b = t1_2.a)
+         ->  Nested Loop Left Join
+               ->  Seq Scan on prt1_e_p3 t3_3
+                     Filter: (c = 0)
+               ->  Nested Loop Left Join
+                     ->  Index Scan using iprt1_p3_a on prt1_p3 t1_3
+                           Index Cond: (a = ((t3_3.a + t3_3.b) / 2))
+                     ->  Index Scan using iprt2_p3_b on prt2_p3 t2_3
+                           Index Cond: (b = t1_3.a)
  Optimizer: Postgres query optimizer
-(40 rows)
+(28 rows)
 
 SELECT t1.a, t1.c, t2.b, t2.c, t3.a + t3.b, t3.c FROM (prt1 t1 LEFT JOIN prt2 t2 ON t1.a = t2.b) RIGHT JOIN prt1_e t3 ON (t1.a = (t3.a + t3.b)/2) WHERE t3.c = 0 ORDER BY t1.a, t2.b, t3.a + t3.b;
   a  |  c   |  b  |  c   | ?column? | c 

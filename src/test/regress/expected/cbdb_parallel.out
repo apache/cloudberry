@@ -1843,36 +1843,30 @@ select * from t1 join (select count(*) as a from t2) t2 on t1.a = t2.a;
 -- parallel merge join
 set local enable_hashjoin = off;
 explain(locus, costs off) select * from t1 join (select count(*) as a from t2) t2 on t1.a = t2.a;
-                               QUERY PLAN                               
-------------------------------------------------------------------------
+                            QUERY PLAN                            
+------------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
    Locus: Entry
-   ->  Merge Join
+   ->  Nested Loop
          Locus: Hashed
-         Merge Cond: ((count(*)) = t1.a)
-         ->  Sort
+         Join Filter: (t1.a = (count(*)))
+         ->  Redistribute Motion 1:3  (slice2; segments: 1)
                Locus: Hashed
-               Sort Key: (count(*))
-               ->  Redistribute Motion 1:3  (slice2; segments: 1)
-                     Locus: Hashed
-                     Hash Key: (count(*))
-                     ->  Finalize Aggregate
+               Hash Key: (count(*))
+               ->  Finalize Aggregate
+                     Locus: SingleQE
+                     ->  Gather Motion 6:1  (slice3; segments: 6)
                            Locus: SingleQE
-                           ->  Gather Motion 6:1  (slice3; segments: 6)
-                                 Locus: SingleQE
-                                 ->  Partial Aggregate
+                           ->  Partial Aggregate
+                                 Locus: HashedWorkers
+                                 Parallel Workers: 2
+                                 ->  Parallel Seq Scan on t2
                                        Locus: HashedWorkers
                                        Parallel Workers: 2
-                                       ->  Parallel Seq Scan on t2
-                                             Locus: HashedWorkers
-                                             Parallel Workers: 2
-         ->  Sort
+         ->  Seq Scan on t1
                Locus: Hashed
-               Sort Key: t1.a
-               ->  Seq Scan on t1
-                     Locus: Hashed
  Optimizer: Postgres query optimizer
-(27 rows)
+(21 rows)
 
 select * from t1 join (select count(*) as a from t2) t2 on t1.a = t2.a;
    a    | b |   a    

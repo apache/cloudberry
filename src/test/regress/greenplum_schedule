@@ -318,6 +318,7 @@ test: instr_in_shmem_verify
 # check autostats
 test: autostats
 test: dpe
+test: planner_disabled_nodes
 test: enable_autovacuum
 
 test: ao_checksum_corruption AOCO_Compression AORO_Compression table_statistics
