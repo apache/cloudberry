@@ -1,6 +1,12 @@
 # GRANT's lock is the catalog tuple xmax.  GRANT doesn't acquire a heavyweight
 # lock on the object undergoing an ACL change.  Inplace updates, such as
 # relhasindex=true, need special code to cope.
+#
+# Cloudberry: with optimizer=on, SELECT ... FOR UPDATE/SHARE takes
+# ExclusiveLock on the whole table instead of locking rows (see
+# checkCanOptSelectLockingClause()).  On pg_class that blocks the other
+# sessions and defeats the point of this test, so the sessions that lock
+# rows turn ORCA off.
 
 setup
 {
@@ -26,7 +32,7 @@ step c1	{ COMMIT; }
 
 # inplace update
 session s2
-setup	{ SET deadlock_timeout = '10ms'; }
+setup	{ SET deadlock_timeout = '10ms'; SET optimizer = off; }
 step read2	{
 	SELECT relhasindex FROM pg_class
 	WHERE oid = 'intra_grant_inplace'::regclass;
@@ -41,6 +47,7 @@ step c2		{ COMMIT; }
 
 # rowmarks
 session s3
+setup	{ SET optimizer = off; }
 step b3		{ BEGIN ISOLATION LEVEL READ COMMITTED; }
 step sfnku3	{
 	SELECT relhasindex FROM pg_class
@@ -67,7 +74,7 @@ step revoke4	{
 
 # Additional rowmarks
 session s5
-setup	{ BEGIN; }
+setup	{ SET optimizer = off; BEGIN; }
 step keyshr5	{
 	SELECT relhasindex FROM pg_class
 	WHERE oid = 'intra_grant_inplace'::regclass FOR KEY SHARE;
