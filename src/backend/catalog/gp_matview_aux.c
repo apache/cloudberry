@@ -51,6 +51,7 @@
 #include "optimizer/optimizer.h"
 #include "optimizer/transform.h"
 #include "parser/parsetree.h"
+#include "storage/lmgr.h"
 
 static bool extract_base_relids_from_jointree(Node *jtnode, List *rtable,
 											   List **relids, bool *has_foreign);
@@ -651,19 +652,22 @@ addRelationMVRefCount(Oid relid, int32 mvrefcount)
 {
 	Relation	pgrel;
 	HeapTuple	tuple;
+	ItemPointerData otid;
 
 	pgrel = table_open(RelationRelationId, RowExclusiveLock);
 	/*
-	 * Update relation's pg_class entry.
+	 * Update relation's pg_class entry.  Take the tuple lock before copying
+	 * it so a concurrent inplace update cannot overwrite this change.
 	 */
-	tuple = SearchSysCacheCopy1(RELOID,
-								ObjectIdGetDatum(relid));
+	tuple = SearchSysCacheLockedCopy1(RELOID, ObjectIdGetDatum(relid));
 	if (!HeapTupleIsValid(tuple))
 		elog(ERROR, "cache lookup failed for relation %u", relid);
+	otid = tuple->t_self;
 
 	((Form_pg_class) GETSTRUCT(tuple))->relmvrefcount += mvrefcount;
 
-	CatalogTupleUpdate(pgrel, &tuple->t_self, tuple);
+	CatalogTupleUpdate(pgrel, &otid, tuple);
+	UnlockTuple(pgrel, &otid, InplaceUpdateTupleLock);
 
 	heap_freetuple(tuple);
 
