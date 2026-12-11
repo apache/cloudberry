@@ -362,6 +362,7 @@ jobs:
                                "src/bin/scripts:installcheck",
                                "src/interfaces/libpq:installcheck",
                                "src/test/postmaster:installcheck",
+                               "src/test/ldap:installcheck PG_TEST_EXTRA=ldap",
                                "src/test/modules/test_misc:installcheck-vacuum",
                                "src/test/modules/ssl_passphrase_callback:install installcheck",
                                "src/test/modules/test_custom_rmgrs:install installcheck",
@@ -1537,6 +1538,32 @@ jobs:
             fi
 
           } 2>&1 | tee -a build-logs/details/create-cloudberry-demo-cluster.log
+
+      # src/test/ldap starts its own slapd and loads its directory with the
+      # OpenLDAP client tools.  Neither is in the build image.  On Rocky 9 and
+      # 10 slapd comes from EPEL, which the image carries disabled; EPEL 8 has
+      # no openldap-servers, and on Rocky 8 the only build of it is in the
+      # distribution's own "devel" repository, the same 2.4.46 as the
+      # openldap-clients in BaseOS.  This is temporary: the packages move into
+      # the build images in a later change, and this step goes away then.
+      # Fail here rather than let the suite skip itself: without slapd every
+      # script says "skip_all" and prove reports NOTESTS.
+      - name: Install an LDAP server for src/test/ldap
+        if: success() && matrix.test == 'ic-tap'
+        run: |
+          set -eo pipefail
+          . /etc/os-release
+          slapd_repo=epel
+          if [[ "${VERSION_ID%%.*}" == "8" ]]; then slapd_repo=devel; fi
+          dnf install -y --setopt=retries=10 --enablerepo=${slapd_repo} \
+            openldap-servers openldap-clients
+          for f in /usr/sbin/slapd /usr/bin/ldapadd /usr/bin/ldappasswd \
+                   /etc/openldap/schema/core.schema; do
+            if [[ ! -e "${f}" ]]; then
+              echo "::error::${f} is missing after installing OpenLDAP"
+              exit 1
+            fi
+          done
 
       # The s3 half of contrib/datalake_fdw's regression needs something that
       # speaks S3.  SeaweedFS is one static binary, starts in a second, and

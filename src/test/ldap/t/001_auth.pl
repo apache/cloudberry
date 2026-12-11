@@ -255,13 +255,24 @@ $ENV{"PGPASSWORD"} = 'secret1';
 test_access($node, 'test1', 0, 'LDAPS with URL');
 
 # bad combination of LDAPS and StartTLS
+#
+# Cloudberry: unlike PostgreSQL, which accepts this line and fails the login,
+# Cloudberry rejects it when pg_hba.conf is parsed.  A restart would then stop
+# with "could not load pg_hba.conf", so reload instead: the reload must be
+# refused and the previous rules must stay in effect.
 unlink($node->data_dir . '/pg_hba.conf');
 $node->append_conf('pg_hba.conf',
 	qq{local all all ldap ldapurl="$ldaps_url/$ldap_basedn??sub?(uid=\$username)" ldaptls=1}
 );
-$node->restart;
+my $log_offset = -s $node->logfile;
+$node->reload;
+$node->wait_for_log(qr/pg_hba\.conf was not reloaded/, $log_offset);
+ok( $node->log_contains(
+		qr/cannot use 'ldaptls' with 'ldaps' scheme/, $log_offset),
+	'bad combination of LDAPS and StartTLS is rejected');
 
 $ENV{"PGPASSWORD"} = 'secret1';
-test_access($node, 'test1', 2, 'bad combination of LDAPS and StartTLS');
+test_access($node, 'test1', 0,
+	'previous rules stay in effect after the rejected reload');
 
 done_testing();
