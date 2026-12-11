@@ -33,6 +33,7 @@
 #include "utils/inet.h"
 #include "utils/lsyscache.h"
 #include "utils/numeric.h"
+#include "utils/pg_locale.h"
 #include "utils/timestamp.h"
 #include "utils/uuid.h"
 #include "utils/varbit.h"
@@ -418,13 +419,40 @@ cdblegacyhash_text(PG_FUNCTION_ARGS)
 	void	   *buf;		/* pointer to the data */
 	uint32		hash;
 
+	Oid			collid = PG_GET_COLLATION();
+	pg_locale_t mylocale = 0;
+
 	buf = (void *) VARDATA_ANY(text_buf);
 	len = VARSIZE_ANY_EXHDR(text_buf);
 	/* adjust length to not include trailing blanks */
 	if (len > 1)
 		len = ignoreblanks((char *) buf, len);
 
-	hash = hashFn(buf, len);
+	/*
+	 * Cloudberry: under a nondeterministic collation, values with different
+	 * bytes can be equal, so hash the sort key, as hashtext() does.  Under
+	 * any other collation, hash the bytes as always.
+	 */
+	if (OidIsValid(collid) && !lc_collate_is_c(collid))
+		mylocale = pg_newlocale_from_collation(collid);
+
+	if (pg_locale_deterministic(mylocale))
+		hash = hashFn(buf, len);
+	else
+	{
+		Size		bsize,
+					rsize;
+		char	   *keybuf;
+
+		bsize = pg_strnxfrm(NULL, 0, buf, len, mylocale);
+		keybuf = palloc(bsize + 1);
+		rsize = pg_strnxfrm(keybuf, bsize + 1, buf, len, mylocale);
+		if (rsize > bsize)
+			elog(ERROR, "pg_strnxfrm() returned unexpected result");
+
+		hash = hashFn(keybuf, bsize);
+		pfree(keybuf);
+	}
 
 	/* Avoid leaking memory for toasted inputs */
 	PG_FREE_IF_COPY(text_buf, 0);

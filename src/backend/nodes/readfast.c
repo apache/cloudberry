@@ -978,6 +978,7 @@ _readMotion(void)
 
 	READ_NODE_FIELD(hashExprs);
 	READ_OID_ARRAY(hashFuncs, list_length(local_node->hashExprs));
+	READ_OID_ARRAY(hashCollations, list_length(local_node->hashExprs));
 
 	READ_INT_FIELD(numSortCols);
 	READ_ATTRNUMBER_ARRAY(sortColIdx, local_node->numSortCols);

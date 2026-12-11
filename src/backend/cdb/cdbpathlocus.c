@@ -204,6 +204,41 @@ cdb_build_distribution_keys(PlannerInfo *root, Index rti, GpPolicy *policy)
 }
 
 /*
+ * cdbpathlocus_policy_key_collation
+ *	  The collation that defines equality for the i'th key of 'policy', which
+ *	  'expr' is going to be hashed on to place rows into the target relation.
+ *
+ * Cloudberry: for INSERT, UPDATE and MERGE that is the target column's
+ * collation, not the collation of the expression that computes the new
+ * value: rows must be placed where a lookup on the column will hash them.
+ * CREATE TABLE AS has no result relation yet; its columns take the
+ * collations of the query's expressions.
+ */
+Oid
+cdbpathlocus_policy_key_collation(PlannerInfo *root, GpPolicy *policy, int i,
+								  Expr *expr)
+{
+	Query	   *parse = root->parse;
+
+	if (parse->resultRelation > 0 &&
+		(parse->commandType == CMD_INSERT ||
+		 parse->commandType == CMD_UPDATE ||
+		 parse->commandType == CMD_MERGE))
+	{
+		RangeTblEntry *rte = planner_rt_fetch(parse->resultRelation, root);
+		Oid			typeoid;
+		int32		typmod;
+		Oid			collation;
+
+		get_atttypetypmodcoll(rte->relid, policy->attrs[i],
+							  &typeoid, &typmod, &collation);
+		return collation;
+	}
+
+	return exprCollation((Node *) expr);
+}
+
+/*
  * cdbpathlocus_for_insert
  *	  Build DistributionKeys that match the policy of the given relation.
  *
@@ -289,7 +324,7 @@ cdbpathlocus_for_insert(PlannerInfo *root, GpPolicy *policy,
 		eclass = get_eclass_for_sort_expr(root, (Expr *) expr,
 										  mergeopfamilies,
 										  opcintype,
-										  exprCollation((Node *) expr),
+										  cdbpathlocus_policy_key_collation(root, policy, i, expr),
 										  pathtarget->sortgrouprefs[attno - 1],
 										  NULL,
 										  true);
@@ -563,22 +598,29 @@ cdbpathlocus_from_subquery(struct PlannerInfo *root,
  * in the given targetlist, or has no Var nodes that are not in the targetlist;
  * and uses only rels in the given set of relids.  Returns NIL if the
  * distkey cannot be expressed in terms of the given relids and targetlist.
+ *
+ * Cloudberry: also returns, for each key, the collation of the equivalence
+ * class it was found in.  That is the collation under which the rows are
+ * meant to be equal, so it is the one to hash them with.
  */
 void
 cdbpathlocus_get_distkey_exprs(CdbPathLocus locus,
 							   Bitmapset *relids,
 							   List *targetlist,
 							   List **exprs_p,
-							   List **opfamilies_p)
+							   List **opfamilies_p,
+							   List **collations_p)
 {
 	List	   *result_exprs = NIL;
 	List	   *result_opfamilies = NIL;
+	List	   *result_collations = NIL;
 	ListCell   *distkeycell;
 
 	Assert(cdbpathlocus_is_valid(locus));
 
 	*exprs_p = NIL;
 	*opfamilies_p = NIL;
+	*collations_p = NIL;
 
 	if (CdbPathLocus_IsHashed(locus) || CdbPathLocus_IsHashedOJ(locus) || CdbPathLocus_IsHashedWorkers(locus))
 	{
@@ -587,6 +629,7 @@ cdbpathlocus_get_distkey_exprs(CdbPathLocus locus,
 			DistributionKey *distkey = (DistributionKey *) lfirst(distkeycell);
 			ListCell   *ec_cell;
 			Expr	   *item = NULL;
+			Oid			collation = InvalidOid;
 
 			foreach(ec_cell, distkey->dk_eclasses)
 			{
@@ -596,16 +639,21 @@ cdbpathlocus_get_distkey_exprs(CdbPathLocus locus,
 														distkey->dk_opfamily, NULL);
 
 				if (item)
+				{
+					collation = dk_eclass->ec_collation;
 					break;
+				}
 			}
 			if (!item)
 				return;
 
 			result_exprs = lappend(result_exprs, item);
 			result_opfamilies = lappend_oid(result_opfamilies, distkey->dk_opfamily);
+			result_collations = lappend_oid(result_collations, collation);
 		}
 		*exprs_p = result_exprs;
 		*opfamilies_p = result_opfamilies;
+		*collations_p = result_collations;
 	}
 }								/* cdbpathlocus_get_distkey_exprs */
 

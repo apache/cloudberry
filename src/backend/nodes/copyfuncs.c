@@ -386,6 +386,7 @@ _copyMotion(const Motion *from)
 	COPY_SCALAR_FIELD(motionID);
 	COPY_NODE_FIELD(hashExprs);
 	COPY_POINTER_FIELD(hashFuncs, list_length(from->hashExprs) * sizeof(Oid));
+	COPY_POINTER_FIELD(hashCollations, list_length(from->hashExprs) * sizeof(Oid));
 	COPY_SCALAR_FIELD(numHashSegments);
 	COPY_SCALAR_FIELD(segidColIdx);
 	COPY_SCALAR_FIELD(numSortCols);

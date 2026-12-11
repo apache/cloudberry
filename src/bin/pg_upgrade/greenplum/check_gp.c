@@ -26,6 +26,7 @@ static void check_orphaned_toastrels(void);
 static void check_online_expansion(void);
 static void check_for_array_of_partition_table_types(ClusterInfo *cluster);
 static void check_multi_column_list_partition_keys(ClusterInfo *cluster);
+static void check_nondeterministic_distribution_keys(ClusterInfo *cluster);
 static void check_for_plpython2_dependent_functions(ClusterInfo *cluster);
 static void check_views_with_removed_operators(void);
 static void check_views_with_removed_functions(void);
@@ -52,6 +53,7 @@ check_greenplum(void)
 	check_orphaned_toastrels();
 	check_for_array_of_partition_table_types(&old_cluster);
 	check_multi_column_list_partition_keys(&old_cluster);
+	check_nondeterministic_distribution_keys(&old_cluster);
 	check_for_plpython2_dependent_functions(&old_cluster);
 	check_views_with_removed_operators();
 	check_views_with_removed_functions();
@@ -652,6 +654,103 @@ check_multi_column_list_partition_keys(ClusterInfo *cluster)
 			   "| modifying the partition key to use a single column\n"
 			   "| or dropping the tables. A list of the problem tables\n"
 			   "| is in the file:\n\t%s\n\n", output_path);
+	}
+	else
+		check_ok();
+}
+
+/*
+ *	check_nondeterministic_distribution_keys
+ *
+ *	Cloudberry: older versions hashed every distribution key under the
+ *	default collation, so a table distributed by a column with a
+ *	nondeterministic collation has its rows placed by their bytes.  The new
+ *	cluster hashes such a key under its collation, which puts equal values
+ *	together; it would look for existing rows on the wrong segment.  Refuse
+ *	the upgrade until those tables are redistributed differently.
+ */
+static void
+check_nondeterministic_distribution_keys(ClusterInfo *cluster)
+{
+	char			output_path[MAXPGPATH];
+	FILE		   *script = NULL;
+	bool			found = false;
+	int				dbnum;
+
+	/*
+	 * Nondeterministic collations appeared in PostgreSQL 12, and the key is
+	 * hashed under its collation from the PostgreSQL 16 based versions on.
+	 */
+	if (GET_MAJOR_VERSION(cluster->major_version) < 1200 ||
+		GET_MAJOR_VERSION(cluster->major_version) >= 1600)
+		return;
+
+	prep_status("Checking for distribution keys with nondeterministic collations");
+
+	snprintf(output_path, sizeof(output_path), "%s/%s",
+			 log_opts.basedir, "nondeterministic_distribution_keys.txt");
+
+	for (dbnum = 0; dbnum < cluster->dbarr.ndbs; dbnum++)
+	{
+		PGresult   *res;
+		bool		db_used = false;
+		int			ntups;
+		int			rowno;
+		int			i_nspname,
+					i_relname,
+					i_attname;
+		DbInfo	   *active_db = &cluster->dbarr.dbs[dbnum];
+		PGconn	   *conn = connectToServer(cluster, active_db->db_name);
+
+		res = executeQueryOrDie(conn,
+			 "SELECT n.nspname, c.relname, a.attname "
+			 "FROM gp_distribution_policy p "
+			 "JOIN pg_class c ON c.oid = p.localoid "
+			 "JOIN pg_namespace n ON n.oid = c.relnamespace "
+			 "JOIN pg_attribute a ON a.attrelid = c.oid "
+			 "  AND a.attnum = ANY (p.distkey::int2[]) "
+			 "JOIN pg_collation co ON co.oid = a.attcollation "
+			 "WHERE NOT co.collisdeterministic "
+			 "ORDER BY 1, 2, 3");
+
+		ntups = PQntuples(res);
+		i_nspname = PQfnumber(res, "nspname");
+		i_relname = PQfnumber(res, "relname");
+		i_attname = PQfnumber(res, "attname");
+		for (rowno = 0; rowno < ntups; rowno++)
+		{
+			found = true;
+			if (script == NULL && (script = fopen_priv(output_path, "w")) == NULL)
+				pg_fatal("could not open file \"%s\": %s\n",
+						 output_path, strerror(errno));
+			if (!db_used)
+			{
+				fprintf(script, "In database: %s\n", active_db->db_name);
+				db_used = true;
+			}
+			fprintf(script, "  %s.%s (%s)\n",
+					PQgetvalue(res, rowno, i_nspname),
+					PQgetvalue(res, rowno, i_relname),
+					PQgetvalue(res, rowno, i_attname));
+		}
+
+		PQclear(res);
+		PQfinish(conn);
+	}
+
+	if (found)
+	{
+		fclose(script);
+		pg_log(PG_REPORT, "fatal\n");
+		gp_fatal_log(
+			   "| Your installation contains tables distributed by a\n"
+			   "| column with a nondeterministic collation.  Their rows\n"
+			   "| were placed by a hash that ignores the collation, and\n"
+			   "| the new version would look for them on other segments.\n"
+			   "| Change these tables to DISTRIBUTED RANDOMLY before\n"
+			   "| upgrading, and back to their distribution key after.\n"
+			   "| A list of the problem tables is in the file:\n\t%s\n\n",
+			   output_path);
 	}
 	else
 		check_ok();

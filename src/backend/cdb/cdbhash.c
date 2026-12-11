@@ -62,6 +62,43 @@ static inline int32 jump_consistent_hash(uint64 key, int32 num_segments);
  */
 
 /*
+ * Cloudberry: choose the collation to pass to a distribution key's hash
+ * function.
+ *
+ * Under a deterministic collation, text-like hash functions hash the bytes,
+ * the same as under the default collation, so map every deterministic
+ * collation to DEFAULT_COLLATION_OID: rows keep the placement they always
+ * had, and the segments need not load the collation's locale to hash.  Only
+ * a nondeterministic collation, under which values with different bytes can
+ * be equal, is passed through.
+ *
+ * A collation missing from the catalog is treated as deterministic.
+ * Collations imported with pg_import_system_collations() before it was
+ * dispatched exist only on the coordinator; they are all libc collations,
+ * which are always deterministic.  CREATE COLLATION is dispatched, so a
+ * nondeterministic collation exists on every segment.
+ */
+static Oid
+cdbhash_collation(Oid collation)
+{
+	HeapTuple	tp;
+	bool		deterministic = true;
+
+	/* text and bpchar hash functions insist on a valid collation */
+	if (!OidIsValid(collation) || collation == DEFAULT_COLLATION_OID)
+		return DEFAULT_COLLATION_OID;
+
+	tp = SearchSysCache1(COLLOID, ObjectIdGetDatum(collation));
+	if (HeapTupleIsValid(tp))
+	{
+		deterministic = ((Form_pg_collation) GETSTRUCT(tp))->collisdeterministic;
+		ReleaseSysCache(tp);
+	}
+
+	return deterministic ? DEFAULT_COLLATION_OID : collation;
+}
+
+/*
  * Create a CdbHash for this session.
  *
  * CdbHash maintains the following information about the hash.
@@ -71,11 +108,21 @@ static inline int32 jump_consistent_hash(uint64 key, int32 num_segments);
  * 1 - number of segments in Apache Cloudberry.
  * 2 - reduction method.
  * 3 - distribution key column hash functions.
+ * 4 - the collation to hash each distribution key column with.
+ *
+ * Cloudberry: 'hashcollations' gives, for each key, the collation that
+ * defines equality for that key: the column's collation for a table's
+ * distribution key, or the equivalence class's collation for a
+ * redistribution.  It matters for nondeterministic collations, where values
+ * that differ in their bytes can be equal and must hash alike.  It may be
+ * NULL, and any entry may be InvalidOid (non-collatable types); those use
+ * the database default collation.  Deterministic collations hash by bytes,
+ * so the result for them does not depend on which collation is passed.
  *
  * The hash value itself will be initialized for every tuple in cdbhashinit()
  */
 CdbHash *
-makeCdbHash(int numsegs, int natts, Oid *hashfuncs)
+makeCdbHash(int numsegs, int natts, Oid *hashfuncs, Oid *hashcollations)
 {
 	CdbHash    *h;
 	int			i;
@@ -94,14 +141,18 @@ makeCdbHash(int numsegs, int natts, Oid *hashfuncs)
 
 	/* Load hash function info */
 	h->hashfuncs = (FmgrInfo *) palloc(natts * sizeof(FmgrInfo));
+	h->hashcollations = (Oid *) palloc(natts * sizeof(Oid));
 	for (i = 0; i < natts; i++)
 	{
 		Oid			funcid = hashfuncs[i];
+		Oid			collation = hashcollations ? hashcollations[i] : InvalidOid;
 
 		if (isLegacyCdbHashFunction(funcid))
 			is_legacy_hash = true;
 
 		fmgr_info(funcid, &h->hashfuncs[i]);
+
+		h->hashcollations[i] = cdbhash_collation(collation);
 	}
 	h->natts = natts;
 	h->is_legacy_hash = is_legacy_hash;
@@ -131,25 +182,30 @@ makeCdbHashForRelation(Relation rel)
 	CdbHash    *h;
 	GpPolicy   *policy = rel->rd_cdbpolicy;
 	Oid		   *hashfuncs;
+	Oid		   *hashcollations;
 	int			i;
 	TupleDesc	desc = RelationGetDescr(rel);
 
 	hashfuncs = palloc(policy->nattrs * sizeof(Oid));
+	hashcollations = palloc(policy->nattrs * sizeof(Oid));
 
 	for (i = 0; i < policy->nattrs; i++)
 	{
 		AttrNumber	attnum = policy->attrs[i];
-		Oid			typeoid = TupleDescAttr(desc, attnum - 1)->atttypid;
+		Form_pg_attribute attr = TupleDescAttr(desc, attnum - 1);
 		Oid			opfamily;
 
 		opfamily = get_opclass_family(policy->opclasses[i]);
 
-		hashfuncs[i] = cdb_hashproc_in_opfamily(opfamily, typeoid);
+		hashfuncs[i] = cdb_hashproc_in_opfamily(opfamily, attr->atttypid);
+		hashcollations[i] = attr->attcollation;
 	}
 
-	h = makeCdbHash(policy->numsegments, policy->nattrs, hashfuncs);
+	h = makeCdbHash(policy->numsegments, policy->nattrs, hashfuncs,
+					hashcollations);
 
 	pfree(hashfuncs);
+	pfree(hashcollations);
 	return h;
 }
 
@@ -160,6 +216,8 @@ void freeCdbHash(CdbHash *hash)
 	{
 		if (hash->hashfuncs)
 			pfree(hash->hashfuncs);
+		if (hash->hashcollations)
+			pfree(hash->hashcollations);
 		pfree(hash);
 	}
 }
@@ -201,7 +259,7 @@ cdbhash(CdbHash *h, int attno, Datum datum, bool isnull)
 			uint32		hkey;
 
 			InitFunctionCallInfoData(*fcinfo, &h->hashfuncs[attno - 1], 1,
-									 DEFAULT_COLLATION_OID, /* have to specify collation for attribute of text or bpchar */
+									 h->hashcollations[attno - 1],
 									 NULL, NULL);
 
 			fcinfo->args[0].value = datum;
@@ -225,7 +283,7 @@ cdbhash(CdbHash *h, int attno, Datum datum, bool isnull)
 			uint32		hkey;
 
 			InitFunctionCallInfoData(*fcinfo, &h->hashfuncs[attno - 1], 1,
-									 DEFAULT_COLLATION_OID, /* legacy hash functions don't care about collations */
+									 h->hashcollations[attno - 1],
 									 NULL, NULL);
 
 			fcinfo->args[0].value = datum;

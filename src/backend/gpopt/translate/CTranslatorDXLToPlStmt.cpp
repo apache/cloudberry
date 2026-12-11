@@ -2608,6 +2608,8 @@ CTranslatorDXLToPlStmt::TranslateDXLMotion(
 		int i = 0;
 		ListCell *lc, *lcoid;
 		Oid *hashFuncs = (Oid *) gpdb::GPDBAlloc(numHashExprs * sizeof(Oid));
+		Oid *hashCollations =
+			(Oid *) gpdb::GPDBAlloc(numHashExprs * sizeof(Oid));
 
 		if (GPOS_FTRACE(EopttraceConsiderOpfamiliesForDistribution))
 		{
@@ -2636,8 +2638,18 @@ CTranslatorDXLToPlStmt::TranslateDXLMotion(
 		}
 
 
+		// Cloudberry: ORCA only plans queries whose collations are
+		// deterministic where they matter for distribution, so the hash
+		// expressions' own collations are right to hash them with.
+		i = 0;
+		foreach (lc, hash_expr_list)
+		{
+			hashCollations[i++] = gpdb::ExprCollation((Node *) lfirst(lc));
+		}
+
 		motion->hashExprs = hash_expr_list;
 		motion->hashFuncs = hashFuncs;
+		motion->hashCollations = hashCollations;
 	}
 
 	// cleanup
@@ -2761,6 +2773,8 @@ CTranslatorDXLToPlStmt::TranslateDXLRedistributeMotionToResultHashFilters(
 		result->hashFilterColIdx =
 			(AttrNumber *) gpdb::GPDBAlloc(length * sizeof(AttrNumber));
 		result->hashFilterFuncs = (Oid *) gpdb::GPDBAlloc(length * sizeof(Oid));
+		result->hashFilterCollations =
+			(Oid *) gpdb::GPDBAlloc(length * sizeof(Oid));
 
 		for (ULONG ul = 0; ul < length; ul++)
 		{
@@ -2809,6 +2823,8 @@ CTranslatorDXLToPlStmt::TranslateDXLRedistributeMotionToResultHashFilters(
 			result->hashFilterFuncs[ul] =
 				m_dxl_to_plstmt_context->GetDistributionHashFuncForType(
 					gpdb::ExprType((Node *) target_entry->expr));
+			result->hashFilterCollations[ul] =
+				gpdb::ExprCollation((Node *) target_entry->expr);
 		}
 	}
 	else

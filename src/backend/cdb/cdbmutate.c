@@ -100,27 +100,35 @@ Motion *
 make_hashed_motion(Plan *lefttree,
 				   List *hashExprs,
 				   List *hashOpfamilies,
+				   List *hashCollations,
 				   int numHashSegments)
 {
 	Motion	   *motion;
 	Oid		   *hashFuncs;
+	Oid		   *collations;
 	ListCell   *expr_cell;
 	ListCell   *opf_cell;
+	ListCell   *coll_cell;
 	int			i;
 
 	Assert(numHashSegments > 0);
 	Assert(list_length(hashExprs) == list_length(hashOpfamilies));
+	Assert(list_length(hashExprs) == list_length(hashCollations));
 
 	/* Look up the right hash functions for the hash expressions */
 	hashFuncs = palloc(list_length(hashExprs) * sizeof(Oid));
+	collations = palloc(list_length(hashExprs) * sizeof(Oid));
 	i = 0;
-	forboth(expr_cell, hashExprs, opf_cell, hashOpfamilies)
+	forthree(expr_cell, hashExprs, opf_cell, hashOpfamilies,
+			 coll_cell, hashCollations)
 	{
 		Node	   *expr = lfirst(expr_cell);
 		Oid			opfamily = lfirst_oid(opf_cell);
 		Oid			typeoid = exprType(expr);
 
-		hashFuncs[i++] = cdb_hashproc_in_opfamily(opfamily, typeoid);
+		hashFuncs[i] = cdb_hashproc_in_opfamily(opfamily, typeoid);
+		collations[i] = lfirst_oid(coll_cell);
+		i++;
 	}
 
 	motion = make_motion(NULL, lefttree,
@@ -128,6 +136,7 @@ make_hashed_motion(Plan *lefttree,
 	motion->motionType = MOTIONTYPE_HASH;
 	motion->hashExprs = hashExprs;
 	motion->hashFuncs = hashFuncs;
+	motion->hashCollations = collations;
 	motion->numHashSegments = numHashSegments;
 
 	return motion;
@@ -1117,7 +1126,8 @@ apply_shareinput_xslice(Plan *plan, PlannerInfo *root)
  * Hash a list of const values with GPDB's hash function
  */
 int32
-cdbhash_const_list(List *plConsts, int iSegments, Oid *hashfuncs)
+cdbhash_const_list(List *plConsts, int iSegments, Oid *hashfuncs,
+				   Oid *hashcollations)
 {
 	ListCell   *lc;
 	CdbHash    *pcdbhash;
@@ -1125,7 +1135,8 @@ cdbhash_const_list(List *plConsts, int iSegments, Oid *hashfuncs)
 
 	Assert(0 < list_length(plConsts));
 
-	pcdbhash = makeCdbHash(iSegments, list_length(plConsts), hashfuncs);
+	pcdbhash = makeCdbHash(iSegments, list_length(plConsts), hashfuncs,
+						   hashcollations);
 
 	cdbhashinit(pcdbhash);
 
@@ -1845,6 +1856,7 @@ cdbpathtoplan_create_sri_plan(RangeTblEntry *rte, PlannerInfo *subroot, Path *su
 	int			numHashAttrs;
 	AttrNumber *hashAttrs;
 	Oid		   *hashFuncs;
+	Oid		   *hashCollations;
 	int			i;
 	ListCell   *cell;
 
@@ -1906,16 +1918,22 @@ cdbpathtoplan_create_sri_plan(RangeTblEntry *rte, PlannerInfo *subroot, Path *su
 	{
 		/* Get hash functions for the columns. */
 		hashFuncs = palloc(numHashAttrs * sizeof(Oid));
+		hashCollations = palloc(numHashAttrs * sizeof(Oid));
 		i = 0;
 		foreach(cell, hashExprs)
 		{
 			Expr	   *elem = (Expr *) lfirst(cell);
 			Oid			att_type = exprType((Node *) elem);
 			Oid			opclass = targetPolicy->opclasses[i];
+			Form_pg_attribute attr = TupleDescAttr(RelationGetDescr(rel),
+												   targetPolicy->attrs[i] - 1);
 
-			hashFuncs[i++] =
+			hashFuncs[i] =
 				cdb_hashproc_in_opfamily(get_opclass_family(opclass),
 										 att_type);
+			/* rows go where the target column's collation hashes them */
+			hashCollations[i] = attr->attcollation;
+			i++;
 		}
 
 		/*
@@ -1932,7 +1950,8 @@ cdbpathtoplan_create_sri_plan(RangeTblEntry *rte, PlannerInfo *subroot, Path *su
 			DirectDispatchUpdateContentIdsForInsert(subroot,
 													&resultplan->plan,
 													targetPolicy,
-													hashFuncs);
+													hashFuncs,
+													hashCollations);
 
 			/*
 			 * we now either have a hash-code, or we've marked the plan
@@ -1943,6 +1962,7 @@ cdbpathtoplan_create_sri_plan(RangeTblEntry *rte, PlannerInfo *subroot, Path *su
 		resultplan->numHashFilterCols = numHashAttrs;
 		resultplan->hashFilterColIdx = hashAttrs;
 		resultplan->hashFilterFuncs = hashFuncs;
+		resultplan->hashFilterCollations = hashCollations;
 	}
 	else
 		resultplan = NULL;

@@ -1298,6 +1298,7 @@ _outMotion(StringInfo str, const Motion *node)
 
 	WRITE_NODE_FIELD(hashExprs);
 	WRITE_OID_ARRAY(hashFuncs, list_length(node->hashExprs));
+	WRITE_OID_ARRAY(hashCollations, list_length(node->hashExprs));
 	WRITE_INT_FIELD(numSortCols);
 	WRITE_ATTRNUMBER_ARRAY(sortColIdx, node->numSortCols);
 	WRITE_OID_ARRAY(sortOperators, node->numSortCols);

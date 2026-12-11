@@ -1635,11 +1635,19 @@ cdb_pull_up_eclass(PlannerInfo *root,
 	 * It should be OK to set nullable_relids = NULL, since this eclass is only
 	 * used for DistributionKey, so it would not participate in qual deduction.
 	 */
+	/*
+	 * Cloudberry: keep the collation of the EC we pull up, as
+	 * convert_subquery_pathkeys() does.  The member found in the targetlist
+	 * may have had a RelabelType that set the EC's collation stripped off;
+	 * taking the bare expression's collation instead would claim the rows
+	 * are distributed by a hash under a different collation, and under a
+	 * nondeterministic one that hash differs.
+	 */
 	outer_ec = get_eclass_for_sort_expr(root,
 										newexpr,
 										eclass->ec_opfamilies,
 										exprType((Node *) newexpr),
-										exprCollation((Node *) newexpr),
+										eclass->ec_collation,
 										sortref,
 										relids,
 										true);
