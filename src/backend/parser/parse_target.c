@@ -1756,6 +1756,9 @@ FigureColnameInternal(Node *node, char **name)
 	if (node == NULL)
 		return strength;
 
+	/* Guard against stack overflow on excessively deep raw expressions. */
+	check_stack_depth();
+
 	switch (nodeTag(node))
 	{
 		case T_ColumnRef:
