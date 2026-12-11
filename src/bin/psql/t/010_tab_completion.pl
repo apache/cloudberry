@@ -253,7 +253,11 @@ check_completion(
 	qr|tab_comp_dir/somefile |,
 	"filename completion with one possibility");
 
-clear_query();
+# Cloudberry: large objects are not supported, so \lo_import fails.  psql
+# then throws away the rest of the line, including the \r that clear_query
+# sends, and never prints "Query buffer reset".  Clear the line instead, so
+# that \lo_import does not run at all.
+clear_line();
 
 # note: readline might print a bell before the completion
 check_completion(
