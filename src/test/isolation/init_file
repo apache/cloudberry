@@ -1,3 +1,8 @@
 -- start_matchignore
 m/^Optimizer: Pivotal Optimizer \(GPORCA\).*/
 -- end_matchignore
+
+-- start_matchsubs
+m/\(heapam\.c:\d+\)/
+s/\(heapam\.c:\d+\)/\(heapam\.c:XXX\)/
+-- end_matchsubs
