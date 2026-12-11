@@ -2087,7 +2087,13 @@ gpdb::CdbHashConstList(List *constants, int num_segments, Oid *hashfuncs)
 {
 	GP_WRAP_START;
 	{
-		return cdbhash_const_list(constants, num_segments, hashfuncs);
+		/*
+		 * Cloudberry: ORCA falls back to the planner when a distribution key
+		 * that matters here has a nondeterministic collation (see
+		 * check_collation()), and every deterministic collation hashes by
+		 * bytes, so the default collation is right.
+		 */
+		return cdbhash_const_list(constants, num_segments, hashfuncs, NULL);
 	}
 	GP_WRAP_END;
 	return 0;

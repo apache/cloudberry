@@ -625,7 +625,8 @@ ExecInitSplitMerge(SplitMerge *node, EState *estate, int eflags)
 	{
 		splitmergestate->cdbhash = makeCdbHash(node->numHashSegments,
 											   node->numHashAttrs,
-											   node->hashFuncs);
+											   node->hashFuncs,
+											   node->hashCollations);
 	}
 
 	if (estate->es_instrument && (estate->es_instrument & INSTRUMENT_CDB))
