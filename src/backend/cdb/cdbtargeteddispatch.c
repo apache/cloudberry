@@ -555,7 +555,8 @@ DirectDispatchUpdateContentIdsFromPlan(PlannerInfo *root, Plan *plan)
 
 void
 DirectDispatchUpdateContentIdsForInsert(PlannerInfo *root, Plan *plan,
-										GpPolicy *targetPolicy, Oid *hashfuncs)
+										GpPolicy *targetPolicy, Oid *hashfuncs,
+										Oid *hashcollations)
 {
 	DirectDispatchInfo dispatchInfo;
 	int			i;
@@ -611,7 +612,8 @@ DirectDispatchUpdateContentIdsForInsert(PlannerInfo *root, Plan *plan,
 		uint32		hashcode;
 		CdbHash    *h;
 
-		h = makeCdbHash(targetPolicy->numsegments, targetPolicy->nattrs, hashfuncs);
+		h = makeCdbHash(targetPolicy->numsegments, targetPolicy->nattrs, hashfuncs,
+						hashcollations);
 
 		cdbhashinit(h);
 		for (i = 0; i < targetPolicy->nattrs; i++)

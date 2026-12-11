@@ -18,6 +18,7 @@
 #include "catalog/pg_type.h"
 #include "optimizer/clauses.h"
 #include "optimizer/predtest_valueset.h"
+#include "nodes/nodeFuncs.h"
 #include "utils/lsyscache.h"
 #include "nodes/makefuncs.h"
 #include "utils/datum.h"
@@ -386,6 +387,21 @@ TryProcessOpExprForPossibleValues(OpExpr *expr, Node *variable, Oid opfamily, Po
 	 * more details please refer to https://github.com/greenplum-db/gpdb/issues/14887
 	 */
 	if (!op_in_opfamily(expr->opno, opfamily))
+	{
+		return false;
+	}
+
+	/*
+	 * Cloudberry: rows are placed by hashing the column under the column's
+	 * collation.  An equality under a deterministic collation means equal
+	 * bytes, which hash alike under any collation, so it narrows the rows
+	 * down to one segment.  An equality under some other, nondeterministic
+	 * collation can match values that differ in their bytes and so live on
+	 * other segments: learn nothing from it.
+	 */
+	if (OidIsValid(expr->inputcollid) &&
+		expr->inputcollid != exprCollation(variable) &&
+		!get_collation_isdeterministic(expr->inputcollid))
 	{
 		return false;
 	}

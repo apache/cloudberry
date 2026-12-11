@@ -333,6 +333,10 @@ extern bool cdbpathlocus_equal(CdbPathLocus a, CdbPathLocus b);
 
 /************************************************************************/
 
+struct Expr;
+extern Oid cdbpathlocus_policy_key_collation(struct PlannerInfo *root,
+											  struct GpPolicy *policy, int i,
+											  struct Expr *expr);
 extern CdbPathLocus cdbpathlocus_for_insert(struct PlannerInfo *root,
 											struct GpPolicy *policy,
 											struct PathTarget *pathtarget);
@@ -376,7 +380,8 @@ extern void cdbpathlocus_get_distkey_exprs(CdbPathLocus locus,
 							   Bitmapset *relids,
 							   List *targetlist,
 							   List **exprs_p,
-							   List **opfamilies_p);
+							   List **opfamilies_p,
+							   List **collations_p);
 
 /*
  * cdbpathlocus_pull_above_projection

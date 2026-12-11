@@ -383,6 +383,7 @@ typedef struct Result
 	int			numHashFilterCols;
 	AttrNumber *hashFilterColIdx pg_node_attr(array_size(numHashFilterCols));
 	Oid		   *hashFilterFuncs pg_node_attr(array_size(numHashFilterCols));
+	Oid		   *hashFilterCollations pg_node_attr(array_size(numHashFilterCols));
 } Result;
 
 /* ----------------
@@ -1899,6 +1900,7 @@ typedef struct Motion
 	/* For Hash */
 	List		*hashExprs;			/* list of hash expressions */
 	Oid			*hashFuncs pg_node_attr(array_size(hashExprs));			/* merge16_delete_temp 	*/		/* corresponding hash functions */
+	Oid			*hashCollations pg_node_attr(array_size(hashExprs));	/* collations to hash them with */
 	int         numHashSegments;	/* the module number of the hash function */
 
 	/* For Explicit */
@@ -1935,6 +1937,7 @@ typedef struct SplitUpdate
 	int			numHashAttrs;
 	AttrNumber *hashAttnos pg_node_attr(array_size(numHashAttrs));
 	Oid		   *hashFuncs pg_node_attr(array_size(numHashAttrs));			/* corresponding hash functions */
+	Oid		   *hashCollations pg_node_attr(array_size(numHashAttrs));	/* collations to hash them with */
 	int			numHashSegments;	/* # of segs to use in hash computation */
 } SplitUpdate;
 
@@ -1950,6 +1953,7 @@ typedef struct SplitMerge
 	int			numHashAttrs;
 	AttrNumber *hashAttnos pg_node_attr(array_size(numHashAttrs));
 	Oid		   *hashFuncs pg_node_attr(array_size(numHashAttrs));			/* corresponding hash functions */
+	Oid		   *hashCollations pg_node_attr(array_size(numHashAttrs));	/* collations to hash them with */
 	int			numHashSegments;	/* # of segs to use in hash computation */
 
 	List	   *mergeActionLists;	/* per-target-table lists of actions for

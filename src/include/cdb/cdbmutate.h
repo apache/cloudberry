@@ -26,6 +26,7 @@ extern Motion *make_sorted_union_motion(PlannerInfo *root, Plan *lefttree, int n
 extern Motion *make_hashed_motion(Plan *lefttree,
 								  List *hashExpr,
 								  List *hashOpfamilies,
+								  List *hashCollations,
 								  int numHashSegments);
 
 extern Motion *make_broadcast_motion(Plan *lefttree);
@@ -46,7 +47,8 @@ extern Plan *apply_shareinput_xslice(Plan *plan, PlannerInfo *root);
 extern List *getExprListFromTargetList(List *tlist, int numCols, AttrNumber *colIdx);
 extern void remove_unused_initplans(Plan *plan, PlannerInfo *root);
 
-extern int32 cdbhash_const_list(List *plConsts, int iSegments, Oid *hashfuncs);
+extern int32 cdbhash_const_list(List *plConsts, int iSegments, Oid *hashfuncs,
+								 Oid *hashcollations);
 extern Node *makeSegmentFilterExpr(int segid);
 
 extern Node *exec_make_plan_constant(struct PlannedStmt *stmt, EState *estate,

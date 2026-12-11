@@ -43,12 +43,14 @@ typedef struct CdbHash
 
 	int			natts;
 	FmgrInfo   *hashfuncs;
+	Oid		   *hashcollations;	/* collation to pass to each hash function */
 } CdbHash;
 
 /*
  * Create and initialize a CdbHash in the current memory context.
  */
-extern CdbHash *makeCdbHash(int numsegs, int natts, Oid *typeoids);
+extern CdbHash *makeCdbHash(int numsegs, int natts, Oid *hashfuncs,
+							 Oid *hashcollations);
 extern CdbHash *makeCdbHashForRelation(Relation rel);
 extern void freeCdbHash(CdbHash *h);
 

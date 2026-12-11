@@ -27,7 +27,8 @@
 
 extern void DirectDispatchUpdateContentIdsFromPlan(PlannerInfo *root, Plan *plan);
 extern void DirectDispatchUpdateContentIdsForInsert(PlannerInfo *root, Plan *plan,
-													GpPolicy *targetPolicy, Oid *hashfuncs);
+													GpPolicy *targetPolicy, Oid *hashfuncs,
+													Oid *hashcollations);
 
 extern void MergeDirectDispatchCalculationInfo(DirectDispatchInfo *to, DirectDispatchInfo *from);
 
