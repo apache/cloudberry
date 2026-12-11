@@ -359,6 +359,7 @@ jobs:
                                "src/bin/pg_rewind:installcheck",
                                "src/bin/pg_waldump:installcheck",
                                "src/bin/pgbench:installcheck",
+                               "src/bin/psql:installcheck",
                                "src/bin/scripts:installcheck",
                                "src/interfaces/libpq:installcheck",
                                "src/test/postmaster:installcheck",
