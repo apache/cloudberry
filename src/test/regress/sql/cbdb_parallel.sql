@@ -1208,6 +1208,34 @@ select count(*) from (pj_t1 full join pj_t2 using (id)) fj full join pj_t3 using
 
 abort;
 
+--
+-- Parallel Append must not get a child that contains a Motion. Each child
+-- runs in only some of the workers, but the Motion sends rows to all of them,
+-- so the rows for a worker that never ran the child were lost.
+--
+begin;
+create table pa_rand(id int, grp int, score int) using ao_row distributed randomly;
+create table pa_repl(id int, grp int, score int) using ao_row distributed replicated;
+insert into pa_rand select g, g % 7, g % 50 from generate_series(1, 2000) g;
+insert into pa_repl select * from pa_rand;
+analyze pa_rand;
+analyze pa_repl;
+set local optimizer = off;
+set local enable_parallel = on;
+set local parallel_setup_cost = 0;
+set local min_parallel_table_scan_size = 0;
+set local max_parallel_workers_per_gather = 2;
+explain(costs off)
+select count(*) from (
+  select id from (select id, row_number() over (partition by grp order by score desc, id) as rn from pa_rand) s where rn <= 3
+  union all
+  select id from (select id, row_number() over (partition by grp order by score desc, id) as rn from pa_repl) s where rn <= 3) z;
+select count(*) from (
+  select id from (select id, row_number() over (partition by grp order by score desc, id) as rn from pa_rand) s where rn <= 3
+  union all
+  select id from (select id, row_number() over (partition by grp order by score desc, id) as rn from pa_repl) s where rn <= 3) z;
+abort;
+
 -- start_ignore
 drop schema test_parallel cascade;
 -- end_ignore

@@ -144,6 +144,8 @@ static void accumulate_append_subpath(Path *path,
 									  List **subpaths,
 									  List **special_subpaths);
 static Path *get_singleton_append_subpath(Path *path);
+static bool path_contains_motion(Path *path);
+static bool append_subpaths_contain_motion(AppendPath *apath);
 static void set_dummy_rel_pathlist(PlannerInfo *root, RelOptInfo *rel);
 static void set_subquery_pathlist(PlannerInfo *root, RelOptInfo *rel,
 								  Index rti, RangeTblEntry *rte);
@@ -1864,7 +1866,9 @@ add_paths_to_append_rel(PlannerInfo *root, RelOptInfo *rel,
 			if (enable_parallel_append)
 			{
 				/* Add the path if subpath didn't encounter motion hazard.*/
-				if (appendpath->path.parallel_safe && (appendpath->path.motionHazard == false))
+				if (appendpath->path.parallel_safe &&
+					!appendpath->path.motionHazard &&
+					!append_subpaths_contain_motion(appendpath))
 					add_partial_path(rel, (Path *)appendpath);
 				else
 				{
@@ -1937,7 +1941,9 @@ add_paths_to_append_rel(PlannerInfo *root, RelOptInfo *rel,
 											pa_partial_subpaths,
 											NIL, NULL, parallel_workers, true,
 											partial_rows);
-			if (appendpath->path.parallel_safe && appendpath->path.motionHazard == false)
+			if (appendpath->path.parallel_safe &&
+				!appendpath->path.motionHazard &&
+				!append_subpaths_contain_motion(appendpath))
 				add_partial_path(rel, (Path *) appendpath);
 		}
 	}
@@ -2028,7 +2034,9 @@ add_paths_to_append_rel(PlannerInfo *root, RelOptInfo *rel,
 											path->parallel_workers, true,
 											partial_rows);
 
-			if (appendpath->path.parallel_safe && appendpath->path.motionHazard == false)
+			if (appendpath->path.parallel_safe &&
+				!appendpath->path.motionHazard &&
+				!append_subpaths_contain_motion(appendpath))
 				add_partial_path(rel, (Path *) appendpath);
 		}
 	}
@@ -2476,6 +2484,147 @@ accumulate_append_subpath(Path *path, List **subpaths, List **special_subpaths)
 	}
 
 	*subpaths = lappend(*subpaths, path);
+}
+
+/*
+ * path_contains_motion
+ *		Does the path tree contain a Motion?
+ *
+ * GPDB: used to keep Parallel Append away from subpaths with a Motion. A
+ * Parallel Append hands each subpath to only some of the workers, but a
+ * Motion sends rows to every worker of its receiving slice, so the rows sent
+ * to a worker that never runs the subpath would be lost.
+ *
+ * We can't rely on Path.motionHazard for this: not every path type
+ * propagates it from its subpath (WindowAgg, for one, doesn't). Unknown
+ * path types are assumed to contain a Motion, which is always safe here.
+ */
+static bool
+path_contains_motion(Path *path)
+{
+	ListCell   *lc;
+
+	if (path == NULL)
+		return false;
+
+	check_stack_depth();
+
+	switch (nodeTag(path))
+	{
+		case T_CdbMotionPath:
+			return true;
+
+		/* scans without a subpath */
+		case T_Path:
+		case T_AppendOnlyPath:
+		case T_AOCSPath:
+		case T_IndexPath:
+		case T_BitmapHeapPath:
+		case T_TidPath:
+		case T_TidRangePath:
+		case T_ForeignPath:
+		case T_GroupResultPath:
+			return false;
+
+		case T_CtePath:
+			/* a shared CTE reference has no subpath; be conservative */
+			if (((CtePath *) path)->subpath == NULL)
+				return true;
+			return path_contains_motion(((CtePath *) path)->subpath);
+
+		case T_PartitionSelectorPath:
+			return path_contains_motion(((PartitionSelectorPath *) path)->subpath);
+		case T_SubqueryScanPath:
+			return path_contains_motion(((SubqueryScanPath *) path)->subpath);
+		case T_TableFunctionScanPath:
+			return path_contains_motion(((TableFunctionScanPath *) path)->subpath);
+		case T_MaterialPath:
+			return path_contains_motion(((MaterialPath *) path)->subpath);
+		case T_MemoizePath:
+			return path_contains_motion(((MemoizePath *) path)->subpath);
+		case T_UniquePath:
+			return path_contains_motion(((UniquePath *) path)->subpath);
+		case T_GatherPath:
+			return path_contains_motion(((GatherPath *) path)->subpath);
+		case T_GatherMergePath:
+			return path_contains_motion(((GatherMergePath *) path)->subpath);
+		case T_ProjectionPath:
+			return path_contains_motion(((ProjectionPath *) path)->subpath);
+		case T_RuntimeFilterPath:
+			return path_contains_motion(((RuntimeFilterPath *) path)->subpath);
+		case T_ProjectSetPath:
+			return path_contains_motion(((ProjectSetPath *) path)->subpath);
+		case T_SortPath:
+		case T_IncrementalSortPath:
+			return path_contains_motion(((SortPath *) path)->subpath);
+		case T_GroupPath:
+			return path_contains_motion(((GroupPath *) path)->subpath);
+		case T_UpperUniquePath:
+			return path_contains_motion(((UpperUniquePath *) path)->subpath);
+		case T_AggPath:
+			return path_contains_motion(((AggPath *) path)->subpath);
+		case T_GroupingSetsPath:
+			return path_contains_motion(((GroupingSetsPath *) path)->subpath);
+		case T_WindowAggPath:
+			return path_contains_motion(((WindowAggPath *) path)->subpath);
+		case T_TupleSplitPath:
+			return path_contains_motion(((TupleSplitPath *) path)->subpath);
+		case T_SetOpPath:
+			return path_contains_motion(((SetOpPath *) path)->subpath);
+		case T_LockRowsPath:
+			return path_contains_motion(((LockRowsPath *) path)->subpath);
+		case T_LimitPath:
+			return path_contains_motion(((LimitPath *) path)->subpath);
+
+		case T_NestPath:
+		case T_MergePath:
+		case T_HashPath:
+			return path_contains_motion(((JoinPath *) path)->outerjoinpath) ||
+				path_contains_motion(((JoinPath *) path)->innerjoinpath);
+
+		case T_RecursiveUnionPath:
+			return path_contains_motion(((RecursiveUnionPath *) path)->leftpath) ||
+				path_contains_motion(((RecursiveUnionPath *) path)->rightpath);
+
+		case T_AppendPath:
+			return append_subpaths_contain_motion((AppendPath *) path);
+
+		case T_MergeAppendPath:
+			foreach(lc, ((MergeAppendPath *) path)->subpaths)
+			{
+				if (path_contains_motion((Path *) lfirst(lc)))
+					return true;
+			}
+			return false;
+
+		case T_CustomPath:
+			foreach(lc, ((CustomPath *) path)->custom_paths)
+			{
+				if (path_contains_motion((Path *) lfirst(lc)))
+					return true;
+			}
+			return false;
+
+		default:
+			return true;
+	}
+}
+
+/*
+ * append_subpaths_contain_motion
+ *		Does any subpath of the Append contain a Motion?
+ */
+static bool
+append_subpaths_contain_motion(AppendPath *apath)
+{
+	ListCell   *lc;
+
+	foreach(lc, apath->subpaths)
+	{
+		if (path_contains_motion((Path *) lfirst(lc)))
+			return true;
+	}
+	return false;
 }
 
 /*
