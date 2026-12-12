@@ -18,12 +18,13 @@
  * under the License.
  *
  * format_types.h
- *	  Which PostgreSQL column types a lake table can hold.
+ *	  Which PostgreSQL column types, in which database encoding, a lake table
+ *	  can hold.
  *
  * The answer belongs to the format layer, which is what has to store the
  * values; but the place to give it is CREATE TABLE, before a table exists that
- * can never be written to.  This is the one function both ask, so that they
- * cannot disagree.  It is plain C so that the access method can call it
+ * can never be written to.  These are the functions both ask, so that they
+ * cannot disagree.  They are plain C so that the access method can call them
  * without seeing Arrow.
  *
  * postgres.h must be included before this header.
@@ -56,6 +57,16 @@ extern "C"
  * is refused for its padding as well, which no other reader would strip.
  */
 extern const char *dl_format_type_refusal(Oid typid, int32 typmod);
+
+/*
+ * NULL when the database's encoding is UTF8; otherwise `buf`, holding a
+ * sentence, complete in itself, that says why a lake table cannot be kept in
+ * this database.  A data file's strings and column names are UTF-8, so the
+ * answer is not about any one column: it holds for every table.  The sentence
+ * names the encoding, which is why it is written into the caller's `size`
+ * bytes instead of being static like the one above.
+ */
+extern const char *dl_format_encoding_refusal(char *buf, size_t size);
 
 #ifdef __cplusplus
 }

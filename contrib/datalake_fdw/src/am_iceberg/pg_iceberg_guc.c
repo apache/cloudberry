@@ -18,7 +18,7 @@
  * under the License.
  *
  * pg_iceberg_guc.c
- *	  Configuration variables for Iceberg table creation.
+ *	  Configuration variables for Iceberg tables and writes.
  *
  * IDENTIFICATION
  *	  contrib/datalake_fdw/src/am_iceberg/pg_iceberg_guc.c
@@ -28,12 +28,15 @@
 
 #include "postgres.h"
 
+#include <limits.h>
+
 #include "am_iceberg/pg_iceberg_guc.h"
 #include "utils/guc.h"
 
 char	   *iceberg_default_catalog;
 char	   *iceberg_default_volume;
 int			iceberg_batch_rows;
+int			iceberg_target_file_size;
 
 void
 pg_iceberg_define_gucs(void)
@@ -84,7 +87,26 @@ pg_iceberg_define_gucs(void)
 							1,
 							1024 * 1024,
 							PGC_USERSET,
-							0,
+							GUC_GPDB_NEED_SYNC,
+							NULL,
+							NULL,
+							NULL);
+
+	/*
+	 * When an INSERT starts the next data file on a segment.  A file is closed
+	 * at a row group boundary once it has reached this size, so it overshoots
+	 * by up to a row group.  Fewer, larger files are cheaper to plan and to
+	 * open; smaller ones spread a later scan over more segments.
+	 */
+	DefineCustomIntVariable("iceberg.target_file_size",
+							"Size at which an INSERT starts a new data file.",
+							NULL,
+							&iceberg_target_file_size,
+							128,
+							1,
+							INT_MAX / 2,
+							PGC_USERSET,
+							GUC_UNIT_MB | GUC_GPDB_NEED_SYNC,
 							NULL,
 							NULL,
 							NULL);
