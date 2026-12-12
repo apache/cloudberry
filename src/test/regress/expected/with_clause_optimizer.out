@@ -2414,3 +2414,38 @@ SELECT EXISTS(
 (1 row)
 
 DROP TABLE foo_issue_1204_test;
+-- The rows of a shared CTE scan are estimated per segment, like those of an
+-- inlined one: 1000 rows over 3 segments.
+create table cte_scan_rows_t (a int, b int) distributed by (a);
+insert into cte_scan_rows_t select i, i % 10 from generate_series(1, 1000) i;
+analyze cte_scan_rows_t;
+set optimizer = off;
+create function cte_scan_rows(query text) returns int language plpgsql as $$
+declare
+  l text;
+begin
+  for l in execute query loop
+    if l ~ 'Subquery Scan on c1' then
+      return substring(l from 'rows=(\d+)')::int;
+    end if;
+  end loop;
+  return null;
+end $$;
+set gp_cte_sharing = off;
+select cte_scan_rows('explain with c as (select a, b from cte_scan_rows_t) select count(*) from c c1 join c c2 on c1.b = c2.a') as inlined;
+ inlined 
+---------
+     333
+(1 row)
+
+set gp_cte_sharing = on;
+select cte_scan_rows('explain with c as (select a, b from cte_scan_rows_t) select count(*) from c c1 join c c2 on c1.b = c2.a') as shared;
+ shared 
+--------
+    333
+(1 row)
+
+drop function cte_scan_rows(text);
+reset gp_cte_sharing;
+reset optimizer;
+drop table cte_scan_rows_t;
