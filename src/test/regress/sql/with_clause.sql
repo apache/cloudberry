@@ -493,15 +493,22 @@ SELECT EXISTS(
 DROP TABLE foo_issue_1204_test;
 
 --
--- With gp_cte_sharing off, a CTE referenced more than once is shared by the
--- references that have no quals to push down into it, and inlined, with the
--- quals pushed down, for those that have.
+-- With gp_cte_sharing_auto on and gp_cte_sharing off, a CTE referenced more
+-- than once is shared by the references that have no quals to push down into
+-- it, and inlined, with the quals pushed down, for those that have.
 --
 create table cte_auto (a int, b int) distributed by (a);
 insert into cte_auto select i, i % 10 from generate_series(1, 1000) i;
 analyze cte_auto;
 set optimizer = off;
 set gp_cte_sharing = off;
+-- gp_cte_sharing_auto is off by default: never shared then
+explain (costs off)
+with c as (select b, count(*) n from cte_auto group by b)
+select count(*) from cte_auto where b in (select b from c)
+union all
+select count(*) from cte_auto where a in (select b from c);
+set gp_cte_sharing_auto = on;
 -- no quals on the references: shared
 explain (costs off)
 with c as (select b, count(*) n from cte_auto group by b)
@@ -564,6 +571,7 @@ with c as (select a, b from cte_auto)
 select * from c c1 join c c2 using (a) order by a limit 5;
 with c as (select a, b from cte_auto)
 select * from c c1 join c c2 using (a) order by a limit 5;
+reset gp_cte_sharing_auto;
 reset gp_cte_sharing;
 reset optimizer;
 drop table cte_auto;

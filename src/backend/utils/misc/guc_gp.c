@@ -286,6 +286,7 @@ bool		gp_enable_agg_pushdown = false;
 bool		gp_dynamic_partition_pruning = true;
 bool		gp_log_dynamic_partition_pruning = false;
 bool		gp_cte_sharing = false;
+bool		gp_cte_sharing_auto = false;
 bool		gp_enable_relsize_collection = false;
 bool		gp_recursive_cte = true;
 bool		gp_eager_two_phase_agg = false;
@@ -1813,6 +1814,17 @@ struct config_bool ConfigureNamesBool_gp[] =
 			NULL
 		},
 		&gp_cte_sharing,
+		false,
+		NULL, NULL, NULL
+	},
+
+	{
+		{"gp_cte_sharing_auto", PGC_USERSET, QUERY_TUNING_METHOD,
+			gettext_noop("With gp_cte_sharing off, share the references to a CTE that have no quals to push down into it."),
+			gettext_noop("The other references are inlined, with their quals pushed down. "
+						 "A shared CTE is materialized, which uses workfiles.")
+		},
+		&gp_cte_sharing_auto,
 		false,
 		NULL, NULL, NULL
 	},

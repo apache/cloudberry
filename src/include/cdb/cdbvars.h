@@ -655,6 +655,8 @@ extern bool gp_dynamic_partition_pruning;
 
 /* Sharing of plan fragments for common table expressions */
 extern bool gp_cte_sharing;
+/* Share the references to a CTE that have no quals to push down */
+extern bool gp_cte_sharing_auto;
 /* Enable RECURSIVE clauses in common table expressions */
 extern bool gp_recursive_cte;
 
