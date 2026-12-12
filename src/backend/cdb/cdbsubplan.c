@@ -368,6 +368,10 @@ set_slice_tree_root(SliceTable *sliceTable, int sliceIndex, int rootIndex,
  * from its own Motions, which are identified by the sending slice. Finally
  * we tear down the interconnect, wait for the QEs, and restore the slice
  * table, which the main plan's dispatch uses afterwards.
+ *
+ * While grafted, the QE slices are children of the first root slice only:
+ * they are removed from the children of their own root slice, so that the
+ * dispatched slice table stays consistent (see AssertSliceTableIsValid()).
  */
 static void
 run_initplans_together(QueryDesc *queryDesc, List *group)
@@ -379,14 +383,16 @@ run_initplans_together(QueryDesc *queryDesc, List *group)
 	ExecSlice  *rootSlice = NULL;
 	List	   *savedRootChildren = NIL;
 	List	   *grafted = NIL;		/* (slice, old parentIndex) pairs */
+	List	   *otherRoots = NIL;	/* the other root slices */
+	List	   *otherRootChildren = NIL;	/* and their children */
 	List	   *savedRoots = NIL;	/* (slice, old rootIndex) pairs */
-	ListCell   *lc;
+	ListCell   *lc,
+			   *lc2;
 
 	foreach(lc, group)
 	{
 		SubPlanState *sps = (SubPlanState *) lfirst(lc);
 		int			sliceIndex = initplan_root_slice(queryDesc, sps);
-		ListCell   *lc2;
 
 		if (firstRoot < 0)
 		{
@@ -405,6 +411,10 @@ run_initplans_together(QueryDesc *queryDesc, List *group)
 			rootSlice->children = lappend_int(rootSlice->children, child);
 			set_slice_tree_root(sliceTable, child, firstRoot, &savedRoots);
 		}
+		otherRoots = lappend_int(otherRoots, sliceIndex);
+		otherRootChildren = lappend(otherRootChildren,
+									sliceTable->slices[sliceIndex].children);
+		sliceTable->slices[sliceIndex].children = NIL;
 	}
 
 	sliceTable->localSlice = firstRoot;
@@ -467,6 +477,8 @@ run_initplans_together(QueryDesc *queryDesc, List *group)
 
 	/* Restore the slice table */
 	rootSlice->children = savedRootChildren;
+	forboth(lc, otherRoots, lc2, otherRootChildren)
+		sliceTable->slices[lfirst_int(lc)].children = (List *) lfirst(lc2);
 	for (int i = 0; i < list_length(grafted); i += 2)
 		sliceTable->slices[list_nth_int(grafted, i)].parentIndex = list_nth_int(grafted, i + 1);
 	for (int i = 0; i < list_length(savedRoots); i += 2)
