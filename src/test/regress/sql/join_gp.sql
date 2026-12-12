@@ -1491,6 +1491,10 @@ select ck_join_rows('explain select * from ck_a1 join ck_a2 using (x, y)') betwe
 select ck_join_rows('explain select * from ck_a1 a join ck_a1 b using (x, y)') > 3000 as close_to_actual;
 select ck_join_rows('explain select * from ck_a1 a join (select * from ck_a1 where x < 1000) b using (x, y)') > 1500 as close_to_actual;
 select count(*) from ck_a1 a join ck_a1 b using (x, y);
+-- A subquery that is not pulled up is the table its columns come from:
+-- independent for two tables, the same combinations for the same one.
+select ck_join_rows('explain select * from (select * from ck_a1 offset 0) a join (select * from ck_a2 offset 0) b using (x, y)') between 10 and 100 as close_to_actual;
+select ck_join_rows('explain select * from (select * from ck_a1 offset 0) a join (select * from ck_a1 offset 0) b using (x, y)') > 3000 as close_to_actual;
 -- The hashes of columns are combined only if ANALYZE kept them for the same
 -- rows, not after analyzing only one of them.
 analyze ck_a1 (x);
