@@ -1331,6 +1331,42 @@ from dedup_initplan d1 where a <= 3 order by b;
  3 | 993 | 993
 (3 rows)
 
+-- Referring to a CTE defined in a subquery, which refers to the level above
+-- it: must not be merged
+select o.a, (with c as (select o.a as v)
+             select (select v from c) + (select v from c)) as doubled
+from dedup_initplan o where o.a < 5 order by 1;
+ a | doubled 
+---+---------
+ 1 |       2
+ 2 |       4
+ 3 |       6
+ 4 |       8
+(4 rows)
+
+select o.x, l.a, l.b
+from (values (1), (2), (3)) as o(x)
+cross join lateral (with c as (select o.x as v)
+                    select (select v from c) as a, (select v from c) as b
+                    offset 0) as l
+order by 1;
+ x | a | b 
+---+---+---
+ 1 | 1 | 1
+ 2 | 2 | 2
+ 3 | 3 | 3
+(3 rows)
+
+-- The same, with a CTE that doesn't refer to the level above it
+select o.a, (with c as (select max(a) as v from dedup_initplan)
+             select (select v from c) + (select v from c)) as doubled
+from dedup_initplan o where o.a < 3 order by 1;
+ a | doubled 
+---+---------
+ 1 |    2000
+ 2 |    2000
+(2 rows)
+
 reset optimizer;
 drop table dedup_initplan;
 --

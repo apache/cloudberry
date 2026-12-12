@@ -308,7 +308,10 @@ check_multi_subquery_correlated(PlannerInfo *root, Var *var)
  * ALL is flattened), so ctelevelsup is reset to 0. Instead, we check that the
  * CTE references resolve to the very same CTE definitions. The subquery must
  * not contain any other reference to outer query levels, and no volatile
- * functions.
+ * functions. And the CTEs must be defined in the top query level: one
+ * defined in a subquery can refer to the levels above it, e.g. in
+ * "(WITH c AS (SELECT o.a AS v) SELECT (SELECT v FROM c) + (SELECT v FROM c))",
+ * so a subquery that reads it can't be computed at the top level.
  */
 typedef struct DedupWalkerContext
 {
@@ -474,7 +477,7 @@ find_duplicate_expr_sublinks(Query *parse)
 /*
  * Resolve the outer CTE references of a subquery that occurs in query level
  * 'root' to the CommonTableExprs they refer to. Returns false if one can't be
- * found.
+ * found, or isn't defined in the top query level.
  */
 static bool
 resolve_outer_ctes(PlannerInfo *root, List *outer_ctes, List *outer_cte_ups,
@@ -495,7 +498,7 @@ resolve_outer_ctes(PlannerInfo *root, List *outer_ctes, List *outer_cte_ups,
 		/* up = 1 is the level that contains the sublink, i.e. root */
 		for (int i = 1; i < up && level; i++)
 			level = level->parent_root;
-		if (level == NULL)
+		if (level == NULL || level->parent_root != NULL)
 			return false;
 		foreach(lc, level->parse->cteList)
 		{

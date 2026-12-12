@@ -535,6 +535,22 @@ select b, (select max(a) from dedup_initplan d2 where d2.b = d1.b) as m1,
           (select max(a) from dedup_initplan d2 where d2.b = d1.b) as m2
 from dedup_initplan d1 where a <= 3 order by b;
 
+-- Referring to a CTE defined in a subquery, which refers to the level above
+-- it: must not be merged
+select o.a, (with c as (select o.a as v)
+             select (select v from c) + (select v from c)) as doubled
+from dedup_initplan o where o.a < 5 order by 1;
+select o.x, l.a, l.b
+from (values (1), (2), (3)) as o(x)
+cross join lateral (with c as (select o.x as v)
+                    select (select v from c) as a, (select v from c) as b
+                    offset 0) as l
+order by 1;
+-- The same, with a CTE that doesn't refer to the level above it
+select o.a, (with c as (select max(a) as v from dedup_initplan)
+             select (select v from c) + (select v from c)) as doubled
+from dedup_initplan o where o.a < 3 order by 1;
+
 reset optimizer;
 drop table dedup_initplan;
 
