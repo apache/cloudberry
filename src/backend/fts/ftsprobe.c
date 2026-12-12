@@ -27,10 +27,14 @@
 #include "access/xact.h"
 #include "cdb/cdbfts.h"
 #include "cdb/cdbvars.h"
+#include "storage/ipc.h"
+#include "storage/latch.h"
+#include "storage/proc.h"
 #include "postmaster/fts.h"
 #include "postmaster/ftsprobe.h"
 #include "postmaster/postmaster.h"
 #include "utils/snapmgr.h"
+#include "utils/wait_event.h"
 
 static struct pollfd *PollFds;
 
@@ -457,7 +461,26 @@ ftsPoll(fts_context *context)
 									 */
 	}
 	if (nfds == 0)
+	{
+		int			rc;
+
+		/*
+		 * Failed connections have no socket to poll while they wait for the
+		 * next retry.  Do a short latch wait instead of spinning until the
+		 * retry timer expires, while still responding promptly to signals and
+		 * postmaster shutdown.
+		 */
+		rc = WaitLatch(&MyProc->procLatch,
+					   WL_LATCH_SET | WL_TIMEOUT | WL_POSTMASTER_DEATH,
+					   50L,
+					   WAIT_EVENT_FTS_PROBE_MAIN);
+		ResetLatch(&MyProc->procLatch);
+
+		if (rc & WL_POSTMASTER_DEATH)
+			proc_exit(1);
+
 		return;
+	}
 
 	nready = poll(PollFds, nfds, 50);
 	if (nready < 0)
