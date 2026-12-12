@@ -91,6 +91,7 @@
 
 #include "miscadmin.h"
 #include "optimizer/clauses.h"
+#include "optimizer/cost.h"
 #include "optimizer/joinpartprune.h"
 #include "optimizer/optimizer.h"
 #include "optimizer/paramassign.h"
@@ -653,7 +654,13 @@ cost_join_partition_pruning(PlannerInfo *root, JoinPath *jpath)
 	Cost		saving = 0;
 	ListCell   *lc;
 
+	/*
+	 * Without enable_partition_pruning, create_append_plan() and
+	 * create_merge_append_plan() don't build the pruning info, and no
+	 * Partition Selector is added.
+	 */
 	if (!gp_dynamic_partition_pruning ||
+		!enable_partition_pruning ||
 		Gp_role != GP_ROLE_DISPATCH)
 		return 0;
 

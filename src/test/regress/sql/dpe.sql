@@ -682,3 +682,14 @@ where f.date_sk = d.date_sk and d.month = 3
 select count(*) from dpe_cost_fact f, dpe_cost_date d, dpe_cost_item i
 where f.date_sk = d.date_sk and d.month = 3
   and f.item_sk = i.item_sk and i.category = 7;
+
+-- With enable_partition_pruning off, no Partition Selectors are added, so
+-- the join order is the one without join pruning.
+set optimizer = off;
+set enable_partition_pruning = off;
+explain (costs off)
+select count(*) from dpe_cost_fact f, dpe_cost_date d, dpe_cost_item i
+where f.date_sk = d.date_sk and d.month = 3
+  and f.item_sk = i.item_sk and i.category = 7;
+reset enable_partition_pruning;
+reset optimizer;
