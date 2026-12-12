@@ -5019,6 +5019,20 @@ create_ctescan_plan(PlannerInfo *root, Path *best_path,
 		 */
 		subplan = create_plan(best_path->parent->subroot, ((CtePath *) best_path)->subpath, root->curSlice);
 	}
+	else if (cteplaninfo->nrefs_shared_by_auto == 1)
+	{
+		RelOptInfo *sub_final_rel;
+
+		/*
+		 * GPDB: shared because it has no quals to push down, but the only
+		 * reference that was: the others were in other query levels, and had
+		 * quals to push down or weren't shared otherwise. A Shared Scan of a
+		 * single reference would only materialize the CTE, so scan its plan
+		 * directly.
+		 */
+		sub_final_rel = fetch_upper_rel(best_path->parent->subroot, UPPERREL_FINAL, NULL);
+		subplan = create_plan(best_path->parent->subroot, sub_final_rel->cheapest_total_path, root->curSlice);
+	}
 	else
 	{
 		/*
