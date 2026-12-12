@@ -978,15 +978,40 @@ convert_testexpr_mutator(Node *node,
  * Note that a hashed SubPlan cannot spill to disk, so if this underestimates
  * the number of distinct values, the hash table uses more memory than
  * hash_mem.
+ *
+ * estimate_num_groups() needs the Vars to be of relations of the subquery.
+ * The output of a set operation is made of Vars with varno 0 (see
+ * generate_append_tlist()), so we use the number of rows for that, and for
+ * any other Vars that aren't.
  */
 static double
 subquery_hash_entries(PlannerInfo *subroot, List *exprs, double rows)
 {
 	double		nd;
+	List	   *vars;
+	ListCell   *lc;
 
 	if (subroot == NULL || exprs == NIL ||
 		rows <= 1)
 		return rows;
+
+	vars = pull_var_clause((Node *) exprs,
+						   PVC_RECURSE_AGGREGATES |
+						   PVC_RECURSE_WINDOWFUNCS |
+						   PVC_RECURSE_PLACEHOLDERS);
+	foreach(lc, vars)
+	{
+		Var		   *var = lfirst_node(Var, lc);
+
+		if (var->varno < 1 || var->varno >= subroot->simple_rel_array_size ||
+			subroot->simple_rel_array[var->varno] == NULL)
+		{
+			list_free(vars);
+			return rows;
+		}
+	}
+	list_free(vars);
+
 	nd = estimate_num_groups(subroot, exprs, rows, NULL, NULL);
 	return Min(rows, nd);
 }

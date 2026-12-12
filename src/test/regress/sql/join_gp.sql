@@ -1430,6 +1430,10 @@ select count(*) from (select distinct c.name, d.id from cn_fact f join cn_cust c
 set work_mem = '64kB';
 explain (costs off) select count(*) from cn_fact f where f.did not in (select grp from cn_dim) or f.v < 0;
 select count(*) from cn_fact f where f.did not in (select grp from cn_dim) or f.v < 0;
+-- The output of a set operation is not made of columns of the subquery's
+-- relations; the hash table is sized by its rows then.
+select count(*) from cn_fact f where f.did in (select grp from cn_dim intersect select cust from cn_fact) or f.v < 0;
+select count(*) from cn_fact f where f.did in (select grp from cn_dim where id < 500 union select cust from cn_fact where cust < 100) or f.v < 0;
 reset work_mem;
 reset optimizer;
 reset enable_parallel;
