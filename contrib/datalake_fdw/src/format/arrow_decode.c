@@ -41,6 +41,7 @@
 #include "varatt.h"
 
 #include "format/arrow_decode.h"
+#include "format/decimal.h"
 #include "format/format_types.h"
 
 /*
@@ -73,6 +74,57 @@
 
 /* A timestamp is "tsu:" followed by the time zone, which may be empty. */
 #define DL_ARROW_FORMAT_TIMESTAMP_US	"tsu:"
+
+/*
+ * A decimal is "d:P,S", or "d:P,S,N" for one N bits wide when that is not 128.
+ * Parquet keeps a small decimal as a 32- or 64-bit integer, and Arrow reads it
+ * back as a decimal128 unless told otherwise; the narrower widths are accepted
+ * for whoever is told otherwise.
+ */
+#define DL_ARROW_FORMAT_DECIMAL		"d:"
+
+/*
+ * The precision, scale and width of a decimal format, or false for a format
+ * that is not one.
+ */
+static bool
+dl_arrow_decimal_format(const char *format, int *precision, int *scale,
+						int *bits)
+{
+	int			consumed = 0;
+
+	*bits = 128;
+	if (strncmp(format, DL_ARROW_FORMAT_DECIMAL, strlen(DL_ARROW_FORMAT_DECIMAL)) != 0)
+		return false;
+	format += strlen(DL_ARROW_FORMAT_DECIMAL);
+
+	if (sscanf(format, "%d,%d%n", precision, scale, &consumed) != 2)
+		return false;
+	format += consumed;
+	if (*format == '\0')
+		return true;
+	return sscanf(format, ",%d%n", bits, &consumed) == 1 && format[consumed] == '\0';
+}
+
+/*
+ * Fast width lookup for a decimal format already validated by
+ * dl_arrow_decode_check(): "d:P,S" is 128 bits, "d:P,S,32" is 32, "d:P,S,64"
+ * is 64, "d:P,S,128" is 128.  Avoids per-value sscanf() on the hot path.
+ */
+static int
+dl_arrow_decimal_bits(const char *format)
+{
+	const char *comma1 = strchr(format, ',');
+	const char *comma2 = comma1 != NULL ? strchr(comma1 + 1, ',') : NULL;
+
+	if (comma2 == NULL)
+		return 128;
+	if (comma2[1] == '3')
+		return 32;
+	if (comma2[1] == '6')
+		return 64;
+	return 128;
+}
 
 static DlErrCode
 dl_arrow_decode_refuse(const char *arrow_format, Oid atttypid, int32 atttypmod)
@@ -235,6 +287,32 @@ dl_arrow_decode_check(const struct ArrowSchema *field, Oid atttypid,
 			accepted = uuid_formats;
 			break;
 
+		case NUMERICOID:
+			{
+				int			precision;
+				int			scale;
+				int			file_precision;
+				int			file_scale;
+				int			bits;
+
+				/*
+				 * The scale has to be the column's: a decimal at another one is
+				 * a different number for every unscaled value, and Iceberg
+				 * never changes a column's scale.  The precision may be
+				 * smaller -- the column widened after the file was written --
+				 * or, from a writer that ignored the schema, larger; each value
+				 * is checked against the column's when it is read.
+				 */
+				if (!dl_decimal_typmod(atttypmod, &precision, &scale) ||
+					!dl_arrow_decimal_format(format, &file_precision,
+											 &file_scale, &bits) ||
+					file_scale != scale ||
+					!(bits == 32 || bits == 64 || bits == 128))
+					return dl_arrow_decode_refuse(format, atttypid, atttypmod);
+
+				return DL_OK;
+			}
+
 		case TIMESTAMPOID:
 		case TIMESTAMPTZOID:
 			{
@@ -373,7 +451,7 @@ dl_arrow_varlen(const struct ArrowArray *column, const char *format,
 DlErrCode
 dl_arrow_decode_value(const struct ArrowSchema *field,
 					  const struct ArrowArray *column, int64_t row,
-					  Oid atttypid, Datum *value, bool *isnull)
+					  Oid atttypid, int32 atttypmod, Datum *value, bool *isnull)
 {
 	const char *format = field->format;
 
@@ -536,6 +614,41 @@ dl_arrow_decode_value(const struct ArrowSchema *field,
 				return DL_OK;
 			}
 
+		case NUMERICOID:
+			{
+				int			bits = dl_arrow_decimal_bits(format);
+				int64		index = column->offset + row;
+				DlDecimal128 unscaled;
+
+				if (bits == 128)
+				{
+					/*
+					 * Two 64-bit words in the machine's order, the low one
+					 * first on a little-endian machine.
+					 */
+					const uint64 *words = ((const uint64 *) column->buffers[1]) + index * 2;
+
+#ifdef WORDS_BIGENDIAN
+					unscaled.high = (int64) words[0];
+					unscaled.low = words[1];
+#else
+					unscaled.low = words[0];
+					unscaled.high = (int64) words[1];
+#endif
+				}
+				else
+				{
+					int64		narrow = bits == 64
+						? ((const int64 *) column->buffers[1])[index]
+						: ((const int32 *) column->buffers[1])[index];
+
+					unscaled.low = (uint64) narrow;
+					unscaled.high = narrow < 0 ? -1 : 0;
+				}
+
+				return dl_decimal_to_numeric(&unscaled, atttypmod, value);
+			}
+
 		default:
 
 			/*
@@ -543,6 +656,6 @@ dl_arrow_decode_value(const struct ArrowSchema *field,
 			 * switch does not list.
 			 */
 			*isnull = true;
-			return dl_arrow_decode_refuse(format, atttypid, -1);
+			return dl_arrow_decode_refuse(format, atttypid, atttypmod);
 	}
 }

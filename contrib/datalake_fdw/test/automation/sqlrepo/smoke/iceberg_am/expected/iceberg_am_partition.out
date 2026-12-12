@@ -1,0 +1,205 @@
+-- Iceberg's hidden partitioning: the partition_by option, and the transforms
+-- that put each row in its partition.  Run against the stub engine; writing
+-- partitioned tables is builtin_agent_partition's.
+--
+-- The transforms have to agree with every other engine's to the bit, so they
+-- are checked against values Iceberg's own code gives: the hashes of the
+-- spec's appendix, through the bucket counts its Java library computes, and
+-- the edges where a floor division or a character count would differ.
+SET client_min_messages = warning;
+DROP TABLE IF EXISTS dlpart_t, dlpart_quoted, dlpart_wide CASCADE;
+DROP SERVER IF EXISTS dlpart_cat CASCADE;
+DROP SERVER IF EXISTS dlpart_vol CASCADE;
+CREATE EXTENSION IF NOT EXISTS datalake_fdw;
+CREATE EXTENSION IF NOT EXISTS datalake_fdw_test;
+RESET client_min_messages;
+-- Each value, through each transform, as the single-value JSON a partition
+-- holds; "iceberg" is what Iceberg's Java library gives for the same value.
+SELECT transform, type, value,
+       datalake_iceberg_transform(transform, value, type) AS ours,
+       datalake_iceberg_transform(transform, value, type) = iceberg AS agrees
+FROM (VALUES
+  ('bucket[16]', 'int4', '34', '3'),
+  ('bucket[16]', 'int8', '34', '3'),
+  ('bucket[16]', 'int2', '34', '3'),
+  ('bucket[16]', 'text', 'iceberg', '9'),
+  ('bucket[1000]', 'date', '2017-11-16', '226'),
+  ('bucket[1000]', 'time', '22:31:08', '659'),
+  ('bucket[1000]', 'timestamp', '2017-11-16 22:31:08', '207'),
+  ('bucket[1000]', 'timestamptz', '2017-11-16 14:31:08-08', '207'),
+  ('bucket[1000]', 'numeric(9,2)', '14.20', '59'),
+  ('bucket[1000]', 'uuid', 'f79c3e09-677c-4bbd-a479-3f349cb785e7', '340'),
+  ('bucket[1000]', 'bytea', '\x00010203', '441'),
+  ('truncate[10]', 'int4', '-1', '-10'),
+  ('truncate[10]', 'int8', '-1', '-10'),
+  ('truncate[10]', 'int4', '-25', '-30'),
+  ('truncate[10]', 'int4', '-2147483640', '-2147483640'),
+  ('truncate[1073741824]', 'int4', '-1', '-1073741824'),
+  ('truncate[1073741824]', 'int4', '2147483647', '1073741824'),
+  ('truncate[2000000000]', 'int8', '-1', '-2000000000'),
+  ('truncate[50]', 'numeric(9,2)', '12.34', '"12.00"'),
+  ('truncate[3]', 'text', 'ié€😀x', '"ié€"'),
+  ('truncate[2]', 'bytea', '\x00ff01', '"00FF"'),
+  ('year', 'date', '1969-12-31', '-1'),
+  ('month', 'timestamp', '1969-12-31 23:59:59.999999', '-1'),
+  ('day', 'timestamp', '1969-12-31 23:59:59.999999', '"1969-12-31"'),
+  ('hour', 'timestamp', '1969-12-31 23:59:59.999999', '-1'),
+  ('day', 'timestamptz', '2017-11-16 23:30:00-08', '"2017-11-17"'),
+  ('identity', 'timestamp', '2017-11-16 22:31:08.000001', '"2017-11-16T22:31:08.000001"'),
+  ('identity', 'timestamptz', '2017-11-16 22:31:08+00', '"2017-11-16T22:31:08+00:00"'),
+  ('identity', 'time', '22:31:08.5', '"22:31:08.500000"'),
+  ('identity', 'date', '2017-11-16', '"2017-11-16"'),
+  ('identity', 'numeric(9,2)', '14.2', '"14.20"'),
+  ('identity', 'bytea', '\x00ff0102', '"00FF0102"'),
+  ('identity', 'float8', '0', '0.0'),
+  ('identity', 'float8', '1.5', '1.5'),
+  ('identity', 'bool', 'true', 'true')
+) v (transform, type, value, iceberg);
+      transform       |     type     |                value                 |             ours             | agrees 
+----------------------+--------------+--------------------------------------+------------------------------+--------
+ bucket[16]           | int4         | 34                                   | 3                            | t
+ bucket[16]           | int8         | 34                                   | 3                            | t
+ bucket[16]           | int2         | 34                                   | 3                            | t
+ bucket[16]           | text         | iceberg                              | 9                            | t
+ bucket[1000]         | date         | 2017-11-16                           | 226                          | t
+ bucket[1000]         | time         | 22:31:08                             | 659                          | t
+ bucket[1000]         | timestamp    | 2017-11-16 22:31:08                  | 207                          | t
+ bucket[1000]         | timestamptz  | 2017-11-16 14:31:08-08               | 207                          | t
+ bucket[1000]         | numeric(9,2) | 14.20                                | 59                           | t
+ bucket[1000]         | uuid         | f79c3e09-677c-4bbd-a479-3f349cb785e7 | 340                          | t
+ bucket[1000]         | bytea        | \x00010203                           | 441                          | t
+ truncate[10]         | int4         | -1                                   | -10                          | t
+ truncate[10]         | int8         | -1                                   | -10                          | t
+ truncate[10]         | int4         | -25                                  | -30                          | t
+ truncate[10]         | int4         | -2147483640                          | -2147483640                  | t
+ truncate[1073741824] | int4         | -1                                   | -1073741824                  | t
+ truncate[1073741824] | int4         | 2147483647                           | 1073741824                   | t
+ truncate[2000000000] | int8         | -1                                   | -2000000000                  | t
+ truncate[50]         | numeric(9,2) | 12.34                                | "12.00"                      | t
+ truncate[3]          | text         | ié€😀x                               | "ié€"                        | t
+ truncate[2]          | bytea        | \x00ff01                             | "00FF"                       | t
+ year                 | date         | 1969-12-31                           | -1                           | t
+ month                | timestamp    | 1969-12-31 23:59:59.999999           | -1                           | t
+ day                  | timestamp    | 1969-12-31 23:59:59.999999           | "1969-12-31"                 | t
+ hour                 | timestamp    | 1969-12-31 23:59:59.999999           | -1                           | t
+ day                  | timestamptz  | 2017-11-16 23:30:00-08               | "2017-11-17"                 | t
+ identity             | timestamp    | 2017-11-16 22:31:08.000001           | "2017-11-16T22:31:08.000001" | t
+ identity             | timestamptz  | 2017-11-16 22:31:08+00               | "2017-11-16T22:31:08+00:00"  | t
+ identity             | time         | 22:31:08.5                           | "22:31:08.500000"            | t
+ identity             | date         | 2017-11-16                           | "2017-11-16"                 | t
+ identity             | numeric(9,2) | 14.2                                 | "14.20"                      | t
+ identity             | bytea        | \x00ff0102                           | "00FF0102"                   | t
+ identity             | float8       | 0                                    | 0.0                          | t
+ identity             | float8       | 1.5                                  | 1.5                          | t
+ identity             | bool         | true                                 | true                         | t
+(35 rows)
+
+-- What no partition can hold is refused, not turned into something else.
+SELECT datalake_iceberg_transform('identity', 'NaN', 'float8');
+ERROR:  cannot partition by NaN
+DETAIL:  An Iceberg partition has no value for it.
+SELECT datalake_iceberg_transform('identity', '24:00:00', 'time');
+ERROR:  iceberg: time 24:00:00 cannot be written to a lake table
+DETAIL:  An Iceberg time ends before 24:00:00.
+SELECT datalake_iceberg_transform('day', 'infinity', 'timestamp');
+ERROR:  cannot partition by an infinite timestamp
+DETAIL:  An Iceberg partition has no value for it.
+SELECT datalake_iceberg_transform('hour', '2017-11-16', 'date');
+ERROR:  hour cannot partition by type date
+-- Nor are the truncates of an integer that Java's Iceberg computes with a
+-- wrapped int or long: a width past 2^30 for an int, and a value whose
+-- truncation is less than its type's least.
+SELECT datalake_iceberg_transform('truncate[2000000000]', '1000000000', 'int4');
+ERROR:  truncate[2000000000] cannot partition by type integer
+DETAIL:  A truncate of an integer column takes a width of at most 1073741824.
+SELECT datalake_iceberg_transform('truncate[10]', '-2147483648', 'int4');
+ERROR:  cannot partition -2147483648 by truncate[10]
+DETAIL:  Truncated, it would be less than the least Iceberg int.
+SELECT datalake_iceberg_transform('truncate[10]', '-9223372036854775808', 'int8');
+ERROR:  cannot partition -9223372036854775808 by truncate[10]
+DETAIL:  Truncated, it would be less than the least Iceberg long.
+CREATE SERVER dlpart_cat FOREIGN DATA WRAPPER iceberg_catalog_fdw
+  OPTIONS (type 'builtin');
+CREATE SERVER dlpart_vol FOREIGN DATA WRAPPER iceberg_volume_fdw
+  OPTIONS (base_path 's3://dlpart-bucket/prefix/', endpoint 'http://fake:9000');
+-- A spec is checked against the table's columns when it is created.
+SET client_min_messages = warning;
+CREATE TABLE dlpart_t (id int, region text, ts timestamptz, n numeric(10,2))
+  USING iceberg WITH (catalog = 'dlpart_cat', volume = 'dlpart_vol',
+                      partition_by = 'region, day(ts), bucket(16, id), truncate(100, n)');
+CREATE TABLE dlpart_quoted ("Mixed Case" int, a_bucket text)
+  USING iceberg WITH (catalog = 'dlpart_cat', volume = 'dlpart_vol',
+                      partition_by = ' "Mixed Case" ,TRUNCATE(4, a_bucket)');
+RESET client_min_messages;
+SELECT relname, reloptions FROM pg_class
+WHERE relname IN ('dlpart_t', 'dlpart_quoted') ORDER BY relname;
+    relname    |                                               reloptions                                                
+---------------+---------------------------------------------------------------------------------------------------------
+ dlpart_quoted | {catalog=dlpart_cat,volume=dlpart_vol,"partition_by= \"Mixed Case\" ,TRUNCATE(4, a_bucket)"}
+ dlpart_t      | {catalog=dlpart_cat,volume=dlpart_vol,"partition_by=region, day(ts), bucket(16, id), truncate(100, n)"}
+(2 rows)
+
+CREATE TABLE dlpart_bad (a int)
+  USING iceberg WITH (catalog = 'dlpart_cat', volume = 'dlpart_vol', partition_by = 'b');
+ERROR:  invalid partition_by "b"
+DETAIL:  The table has no column "b".
+CREATE TABLE dlpart_bad (a int)
+  USING iceberg WITH (catalog = 'dlpart_cat', volume = 'dlpart_vol', partition_by = 'day(a)');
+ERROR:  invalid partition_by "day(a)"
+DETAIL:  Column "a" is of type integer, which day cannot partition by.
+CREATE TABLE dlpart_bad (t timestamp)
+  USING iceberg WITH (catalog = 'dlpart_cat', volume = 'dlpart_vol',
+                      partition_by = 'day(t), hour(t)');
+ERROR:  invalid partition_by "day(t), hour(t)"
+DETAIL:  Column "t" is partitioned twice the same way, or by two time transforms.
+CREATE TABLE dlpart_bad (a int)
+  USING iceberg WITH (catalog = 'dlpart_cat', volume = 'dlpart_vol', partition_by = 'a, a');
+ERROR:  invalid partition_by "a, a"
+DETAIL:  Column "a" is partitioned twice the same way, or by two time transforms.
+CREATE TABLE dlpart_bad (a int, a_bucket int)
+  USING iceberg WITH (catalog = 'dlpart_cat', volume = 'dlpart_vol',
+                      partition_by = 'bucket(2, a)');
+ERROR:  invalid partition_by "bucket(2, a)"
+DETAIL:  The partition field "a_bucket" would have the name of a column.
+CREATE TABLE dlpart_bad (a int)
+  USING iceberg WITH (catalog = 'dlpart_cat', volume = 'dlpart_vol',
+                      partition_by = 'bucket(0, a)');
+ERROR:  invalid partition_by "bucket(0, a)"
+DETAIL:  The number of buckets, or the width, has to be from 1 to 2147483647.
+HINT:  Write columns and transforms of columns, separated by commas: col, year(col), month(col), day(col), hour(col), bucket(N, col), truncate(N, col).
+CREATE TABLE dlpart_bad (a int)
+  USING iceberg WITH (catalog = 'dlpart_cat', volume = 'dlpart_vol', partition_by = 'frob(a)');
+ERROR:  invalid partition_by "frob(a)"
+DETAIL:  "frob" is not a transform.
+HINT:  Write columns and transforms of columns, separated by commas: col, year(col), month(col), day(col), hour(col), bucket(N, col), truncate(N, col).
+CREATE TABLE dlpart_bad (a int)
+  USING iceberg WITH (catalog = 'dlpart_cat', volume = 'dlpart_vol', partition_by = 'a,');
+ERROR:  invalid partition_by "a,"
+DETAIL:  Expected a column or a transform at the end.
+HINT:  Write columns and transforms of columns, separated by commas: col, year(col), month(col), day(col), hour(col), bucket(N, col), truncate(N, col).
+CREATE TABLE dlpart_bad (a int)
+  USING iceberg WITH (catalog = 'dlpart_cat', volume = 'dlpart_vol',
+                      partition_by = 'bucket(4 a)');
+ERROR:  invalid partition_by "bucket(4 a)"
+DETAIL:  Expected "," at "a)".
+HINT:  Write columns and transforms of columns, separated by commas: col, year(col), month(col), day(col), hour(col), bucket(N, col), truncate(N, col).
+-- An int's truncate takes a width of up to 2^30, a bigint's any width.
+CREATE TABLE dlpart_bad (a int)
+  USING iceberg WITH (catalog = 'dlpart_cat', volume = 'dlpart_vol',
+                      partition_by = 'truncate(2000000000, a)');
+ERROR:  invalid partition_by "truncate(2000000000, a)"
+DETAIL:  A truncate of integer column "a" takes a width of at most 1073741824.
+SET client_min_messages = warning;
+CREATE TABLE dlpart_wide (a int, l bigint)
+  USING iceberg WITH (catalog = 'dlpart_cat', volume = 'dlpart_vol',
+                      partition_by = 'truncate(1073741824, a), truncate(2000000000, l)');
+RESET client_min_messages;
+-- The spec is the table's for good: a lake table's options cannot change.
+ALTER TABLE dlpart_t SET (partition_by = 'region');
+ERROR:  iceberg: ALTER TABLE on iceberg tables is not supported yet
+ALTER TABLE dlpart_t RESET (partition_by);
+ERROR:  iceberg: ALTER TABLE on iceberg tables is not supported yet
+SET client_min_messages = warning;
+DROP SERVER dlpart_cat CASCADE;
+DROP SERVER dlpart_vol CASCADE;
+RESET client_min_messages;

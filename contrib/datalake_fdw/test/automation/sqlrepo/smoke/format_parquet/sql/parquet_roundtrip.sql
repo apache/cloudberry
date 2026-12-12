@@ -23,6 +23,7 @@ SET TimeZone = 'UTC';
 \set empty_file '/tmp/datalake_fdw_regress_empty.parquet'
 \set batch_file '/tmp/datalake_fdw_regress_batch.parquet'
 \set gzip_file '/tmp/datalake_fdw_regress_gzip.parquet'
+\set decimal_file '/tmp/datalake_fdw_regress_decimal.parquet'
 \set missing_file '/tmp/datalake_fdw_regress_does_not_exist.parquet'
 COPY (SELECT 1) TO PROGRAM 'rm -f /tmp/datalake_fdw_regress_*.parquet';
 
@@ -180,11 +181,43 @@ SELECT datalake_parquet_write(:'gzip_file',
 SELECT count(*) AS rows_read_gzip
 FROM datalake_parquet_read(:'gzip_file') AS t (k int, v text);
 
+-- Decimals.  A numeric(P,S) is stored as the decimal(P,S) of its unscaled
+-- integer; the 38-digit extremes are what show the integer is carried whole,
+-- and the smallest fractions that the scale is applied the right way round.
+SELECT datalake_parquet_write(:'decimal_file', $$
+	SELECT k, a::numeric(5,2) AS a, b::numeric(38,10) AS b, c::numeric(38,0) AS c
+	FROM (VALUES
+		(1, 0, 0, 0),
+		(2, 999.99, 9999999999999999999999999999.9999999999,
+		 99999999999999999999999999999999999999),
+		(3, -999.99, -9999999999999999999999999999.9999999999,
+		 -99999999999999999999999999999999999999),
+		(4, 0.01, 0.0000000001, 1),
+		(5, NULL, NULL, NULL)) v (k, a, b, c)$$) AS decimal_rows;
+SELECT * FROM datalake_parquet_read(:'decimal_file')
+	AS t (k int, a numeric(5,2), b numeric(38,10), c numeric(38,0)) ORDER BY k;
+-- A column declared wider than the file's decimal reads it: Iceberg widens a
+-- decimal column without rewriting the files.
+SELECT k, a FROM datalake_parquet_read(:'decimal_file')
+	AS t (k int, a numeric(7,2), b numeric(38,10), c numeric(38,0)) ORDER BY k;
+-- One declared narrower refuses a value that does not fit, rather than return
+-- one the column could never hold.
+SELECT k, a FROM datalake_parquet_read(:'decimal_file')
+	AS t (k int, a numeric(4,2), b numeric(38,10), c numeric(38,0));
+-- Another scale is another number for every value; refused.
+SELECT k, a FROM datalake_parquet_read(:'decimal_file')
+	AS t (k int, a numeric(5,3), b numeric(38,10), c numeric(38,0));
+-- NaN has no decimal; it is refused, not written as something else.
+SELECT datalake_parquet_write(:'missing_file', $$SELECT 'NaN'::numeric(5,2)$$);
+
 -- Refusals.  Each of these would otherwise be a wrong answer rather than an
 -- error: a column silently dropped, a value reinterpreted, a short read.
-CREATE TABLE dlparq_unsupported (k int, n numeric) DISTRIBUTED RANDOMLY;
+CREATE TABLE dlparq_unsupported (k int, n numeric, w numeric(40,2))
+	DISTRIBUTED RANDOMLY;
 SELECT datalake_parquet_write(:'missing_file',
-							  'SELECT * FROM dlparq_unsupported');
+							  'SELECT k, n FROM dlparq_unsupported');
+SELECT datalake_parquet_write(:'missing_file',
+							  'SELECT k, w FROM dlparq_unsupported');
 
 -- A length limit has nowhere to live in the file, and padding would be written
 -- as data; both are refused on the way in and on the way out.
