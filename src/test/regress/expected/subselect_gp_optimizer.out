@@ -1357,6 +1357,19 @@ order by 1;
  3 | 3 | 3
 (3 rows)
 
+set gp_cte_sharing = on;
+select o.a, (with c as (select o.a as v)
+             select (select v from c) + (select v from c)) as doubled
+from dedup_initplan o where o.a < 5 order by 1;
+ a | doubled 
+---+---------
+ 1 |       2
+ 2 |       4
+ 3 |       6
+ 4 |       8
+(4 rows)
+
+reset gp_cte_sharing;
 -- The same, with a CTE that doesn't refer to the level above it
 select o.a, (with c as (select max(a) as v from dedup_initplan)
              select (select v from c) + (select v from c)) as doubled

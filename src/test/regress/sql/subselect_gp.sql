@@ -546,6 +546,11 @@ cross join lateral (with c as (select o.x as v)
                     select (select v from c) as a, (select v from c) as b
                     offset 0) as l
 order by 1;
+set gp_cte_sharing = on;
+select o.a, (with c as (select o.a as v)
+             select (select v from c) + (select v from c)) as doubled
+from dedup_initplan o where o.a < 5 order by 1;
+reset gp_cte_sharing;
 -- The same, with a CTE that doesn't refer to the level above it
 select o.a, (with c as (select max(a) as v from dedup_initplan)
              select (select v from c) + (select v from c)) as doubled
