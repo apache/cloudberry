@@ -80,6 +80,7 @@
 #include "access/stratnum.h"
 #include "access/htup_details.h"
 #include "access/tsmapi.h"
+#include "catalog/pg_statistic.h"
 #include "catalog/pg_statistic_ext.h"
 #include "catalog/pg_type.h"
 #include "common/hashfn.h"
@@ -6045,9 +6046,13 @@ compare_uint64(const void *a, const void *b)
  *
  * Rows with a NULL in any of the columns are left out, as they don't join.
  * The estimator is the one of extended ndistinct statistics.
+ *
+ * The statistics are those of the table the columns come from, which for a
+ * subquery is the table its columns come from; *source is set to it.
  */
 static bool
-combination_ndistinct_hash(PlannerInfo *root, List *exprs, RelOptInfo *rel, double *result)
+combination_ndistinct_hash(PlannerInfo *root, List *exprs, RelOptInfo *rel, double *result,
+						   Oid *source)
 {
 	AttStatsSlot sslots[HASH_SAMPLE_MAX_COMBINED];
 	AttrNumber	attnums[HASH_SAMPLE_MAX_COMBINED];
@@ -6084,11 +6089,22 @@ combination_ndistinct_hash(PlannerInfo *root, List *exprs, RelOptInfo *rel, doub
 			break;
 
 		examine_variable(root, (Node *) var, 0, &vardata);
-		if (!HeapTupleIsValid(vardata.statsTuple) ||
-			!get_attstatsslot(&sslots[ncols], vardata.statsTuple,
-							  STATISTIC_KIND_HASH_SAMPLE, InvalidOid,
-							  ATTSTATSSLOT_NUMBERS))
+		if (!HeapTupleIsValid(vardata.statsTuple))
 			ok = false;
+		else
+		{
+			Oid			starelid = ((Form_pg_statistic) GETSTRUCT(vardata.statsTuple))->starelid;
+
+			if (ncols == 0)
+				*source = starelid;
+			else if (starelid != *source)
+				ok = false;		/* columns of different tables */
+			if (ok &&
+				!get_attstatsslot(&sslots[ncols], vardata.statsTuple,
+								  STATISTIC_KIND_HASH_SAMPLE, InvalidOid,
+								  ATTSTATSSLOT_NUMBERS))
+				ok = false;
+		}
 		ReleaseVariableStats(vardata);
 		if (!ok)
 			break;
@@ -6162,23 +6178,27 @@ combination_ndistinct_hash(PlannerInfo *root, List *exprs, RelOptInfo *rel, doub
  * ndistinct statistics on the columns, if there are any, or for columns with
  * many values, the number estimated from the hashes of their values ANALYZE
  * kept; those measure how the columns are correlated in the relation, and
- * *measured is set to true.
+ * *measured_in is set to the table whose statistics they are: the relation,
+ * or the table the columns of a subquery come from.
  * Otherwise it's the product of their numbers of distinct values, as if they
- * were independent. Returns false if any of them has no statistics.
+ * were independent, and *measured_in is InvalidOid. Returns false if any of
+ * them has no statistics.
  */
 static bool
 combination_ndistinct(PlannerInfo *root, List *exprs, RelOptInfo *rel, double *result,
-					  bool *measured)
+					  Oid *measured_in)
 {
 	double		nd = 1.0;
 	ListCell   *lc;
 
-	*measured = false;
-	if (combination_ndistinct_ext(root, exprs, rel, &nd) ||
-		combination_ndistinct_hash(root, exprs, rel, &nd))
+	*measured_in = InvalidOid;
+	if (combination_ndistinct_ext(root, exprs, rel, &nd))
+		*measured_in = planner_rt_fetch(rel->relid, root)->relid;
+	else if (!combination_ndistinct_hash(root, exprs, rel, &nd, measured_in))
+		*measured_in = InvalidOid;
+	if (OidIsValid(*measured_in))
 	{
 		*result = Min(nd, Max(rel->tuples, 1.0));
-		*measured = true;
 		return true;
 	}
 
@@ -6512,8 +6532,8 @@ get_composite_key_join_selectivity(PlannerInfo *root,
 		Selectivity combined;
 		double		outer_nd;
 		double		inner_nd;
-		bool		outer_measured;
-		bool		inner_measured;
+		Oid			outer_measured_in;
+		Oid			inner_measured_in;
 
 		/* Find the pair of relations with the most remaining clauses */
 		foreach(lc, termlists)
@@ -6578,9 +6598,9 @@ get_composite_key_join_selectivity(PlannerInfo *root,
 		outer_rel = find_base_rel(root, best_outer);
 		inner_rel = find_base_rel(root, best_inner);
 		if (!combination_ndistinct(root, outer_exprs, outer_rel, &outer_nd,
-								   &outer_measured) ||
+								   &outer_measured_in) ||
 			!combination_ndistinct(root, inner_exprs, inner_rel, &inner_nd,
-								   &inner_measured))
+								   &inner_measured_in))
 			continue;			/* no statistics */
 		combined = 1.0 / Max(Max(outer_nd, inner_nd), 1.0);
 		if (product >= combined * COMPOSITE_KEY_MAX_RATIO)
@@ -6593,11 +6613,11 @@ get_composite_key_join_selectivity(PlannerInfo *root,
 		 * the selectivities says. That's the case with many values, which
 		 * the test above lets through. But not if the two are the same
 		 * table, joined to itself or to a part of itself: then they have the
-		 * same combinations, independent or not.
+		 * same combinations, independent or not. A subquery is the table its
+		 * columns, and their statistics, come from.
 		 */
-		if (outer_measured && inner_measured &&
-			planner_rt_fetch(best_outer, root)->relid !=
-			planner_rt_fetch(best_inner, root)->relid &&
+		if (OidIsValid(outer_measured_in) && OidIsValid(inner_measured_in) &&
+			outer_measured_in != inner_measured_in &&
 			combination_looks_independent(root, outer_exprs, outer_rel, outer_nd) &&
 			combination_looks_independent(root, inner_exprs, inner_rel, inner_nd))
 			continue;
