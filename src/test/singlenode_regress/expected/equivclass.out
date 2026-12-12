@@ -324,8 +324,8 @@ explain (costs off)
      union all
      select ff + 4 as x from ec1) as ss2
   where ss1.x = ec1.f1 and ss1.x = ss2.x and ec1.ff = 42::int8;
-                           QUERY PLAN                            
------------------------------------------------------------------
+                              QUERY PLAN                               
+-----------------------------------------------------------------------
  Merge Join
    Merge Cond: ((((ec1_4.ff + 2) + 1)) = (((ec1_1.ff + 2) + 1)))
    ->  Merge Append
@@ -333,19 +333,26 @@ explain (costs off)
          ->  Index Scan using ec1_expr2 on ec1 ec1_4
          ->  Index Scan using ec1_expr3 on ec1 ec1_5
          ->  Index Scan using ec1_expr4 on ec1 ec1_6
-   ->  Materialize
+   ->  Sort
+         Sort Key: ec1.f1 USING <
          ->  Nested Loop
-               Join Filter: ((((ec1_1.ff + 2) + 1)) = ec1.f1)
-               ->  Merge Append
-                     Sort Key: (((ec1_1.ff + 2) + 1))
-                     ->  Index Scan using ec1_expr2 on ec1 ec1_1
-                     ->  Index Scan using ec1_expr3 on ec1 ec1_2
-                     ->  Index Scan using ec1_expr4 on ec1 ec1_3
-               ->  Materialize
-                     ->  Index Scan using ec1_pkey on ec1
-                           Index Cond: (ff = '42'::bigint)
+               ->  Index Scan using ec1_pkey on ec1
+                     Index Cond: (ff = '42'::bigint)
+               ->  Append
+                     ->  Bitmap Heap Scan on ec1 ec1_1
+                           Recheck Cond: (((ff + 2) + 1) = ec1.f1)
+                           ->  Bitmap Index Scan on ec1_expr2
+                                 Index Cond: (((ff + 2) + 1) = ec1.f1)
+                     ->  Bitmap Heap Scan on ec1 ec1_2
+                           Recheck Cond: (((ff + 3) + 1) = ec1.f1)
+                           ->  Bitmap Index Scan on ec1_expr3
+                                 Index Cond: (((ff + 3) + 1) = ec1.f1)
+                     ->  Bitmap Heap Scan on ec1 ec1_3
+                           Recheck Cond: ((ff + 4) = ec1.f1)
+                           ->  Bitmap Index Scan on ec1_expr4
+                                 Index Cond: ((ff + 4) = ec1.f1)
  Optimizer: Postgres query optimizer
-(19 rows)
+(26 rows)
 
 -- check partially indexed scan
 set enable_nestloop = on;

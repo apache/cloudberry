@@ -845,51 +845,47 @@ explain (costs off) select * from t_hashdist cross join (select random () from t
 (8 rows)
 
 explain (costs off) select * from t_hashdist cross join (select a, sum(random()) from t_replicate_volatile group by a) x;
-                              QUERY PLAN                              
-----------------------------------------------------------------------
+                           QUERY PLAN                           
+----------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
    ->  Nested Loop
          ->  Broadcast Motion 1:3  (slice2; segments: 1)
                ->  Result
-                     ->  GroupAggregate
+                     ->  HashAggregate
                            Group Key: t_replicate_volatile.a
-                           ->  Sort
-                                 Sort Key: t_replicate_volatile.a
-                                 ->  Seq Scan on t_replicate_volatile
+                           ->  Seq Scan on t_replicate_volatile
          ->  Materialize
                ->  Seq Scan on t_hashdist
  Optimizer: Postgres query optimizer
-(12 rows)
+(10 rows)
 
 explain (costs off) select * from t_hashdist cross join (select random() as k, sum(a) from t_replicate_volatile group by k) x;
-                              QUERY PLAN                              
-----------------------------------------------------------------------
+                           QUERY PLAN                           
+----------------------------------------------------------------
  Nested Loop
    ->  Gather Motion 3:1  (slice1; segments: 3)
          ->  Seq Scan on t_hashdist
    ->  Materialize
          ->  Result
                ->  Gather Motion 1:1  (slice2; segments: 1)
-                     ->  GroupAggregate
-                           Group Key: (random())
-                           ->  Sort
-                                 Sort Key: (random())
-                                 ->  Seq Scan on t_replicate_volatile
+                     ->  HashAggregate
+                           Group Key: random()
+                           ->  Seq Scan on t_replicate_volatile
  Optimizer: Postgres query optimizer
-(12 rows)
+(10 rows)
 
 explain (costs off) select * from t_hashdist cross join (select a, sum(b) as s from t_replicate_volatile group by a having sum(b) > random() order by a) x ;
-                                           QUERY PLAN                                           
-------------------------------------------------------------------------------------------------
+                                              QUERY PLAN                                              
+------------------------------------------------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
    ->  Nested Loop
          ->  Broadcast Motion 1:3  (slice2; segments: 1)
                ->  Result
-                     ->  GroupAggregate
-                           Group Key: t_replicate_volatile.a
-                           Filter: ((sum(t_replicate_volatile.b))::double precision > random())
-                           ->  Sort
-                                 Sort Key: t_replicate_volatile.a
+                     ->  Sort
+                           Sort Key: t_replicate_volatile.a
+                           ->  HashAggregate
+                                 Group Key: t_replicate_volatile.a
+                                 Filter: ((sum(t_replicate_volatile.b))::double precision > random())
                                  ->  Seq Scan on t_replicate_volatile
          ->  Materialize
                ->  Seq Scan on t_hashdist

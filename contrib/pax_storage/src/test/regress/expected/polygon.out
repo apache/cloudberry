@@ -114,14 +114,15 @@ SELECT count(*) FROM quad_poly_tbl WHERE p &< polygon '((300,300),(400,600),(600
 
 EXPLAIN (COSTS OFF)
 SELECT count(*) FROM quad_poly_tbl WHERE p && polygon '((300,300),(400,600),(600,500),(700,200))';
-                                    QUERY PLAN                                     
------------------------------------------------------------------------------------
- Aggregate
+                                       QUERY PLAN                                        
+-----------------------------------------------------------------------------------------
+ Finalize Aggregate
    ->  Gather Motion 3:1  (slice1; segments: 3)
-         ->  Seq Scan on quad_poly_tbl
-               Filter: (p && '((300,300),(400,600),(600,500),(700,200))'::polygon)
+         ->  Partial Aggregate
+               ->  Seq Scan on quad_poly_tbl
+                     Filter: (p && '((300,300),(400,600),(600,500),(700,200))'::polygon)
  Optimizer: Postgres query optimizer
-(5 rows)
+(6 rows)
 
 SELECT count(*) FROM quad_poly_tbl WHERE p && polygon '((300,300),(400,600),(600,500),(700,200))';
  count 
@@ -239,14 +240,15 @@ SELECT count(*) FROM quad_poly_tbl WHERE p |>> polygon '((300,300),(400,600),(60
 
 EXPLAIN (COSTS OFF)
 SELECT count(*) FROM quad_poly_tbl WHERE p <@ polygon '((300,300),(400,600),(600,500),(700,200))';
-                                    QUERY PLAN                                     
------------------------------------------------------------------------------------
- Aggregate
+                                       QUERY PLAN                                        
+-----------------------------------------------------------------------------------------
+ Finalize Aggregate
    ->  Gather Motion 3:1  (slice1; segments: 3)
-         ->  Seq Scan on quad_poly_tbl
-               Filter: (p <@ '((300,300),(400,600),(600,500),(700,200))'::polygon)
+         ->  Partial Aggregate
+               ->  Seq Scan on quad_poly_tbl
+                     Filter: (p <@ '((300,300),(400,600),(600,500),(700,200))'::polygon)
  Optimizer: Postgres query optimizer
-(5 rows)
+(6 rows)
 
 SELECT count(*) FROM quad_poly_tbl WHERE p <@ polygon '((300,300),(400,600),(600,500),(700,200))';
  count 
@@ -256,14 +258,15 @@ SELECT count(*) FROM quad_poly_tbl WHERE p <@ polygon '((300,300),(400,600),(600
 
 EXPLAIN (COSTS OFF)
 SELECT count(*) FROM quad_poly_tbl WHERE p @> polygon '((340,550),(343,552),(341,553))';
-                               QUERY PLAN                                
--------------------------------------------------------------------------
- Aggregate
+                                  QUERY PLAN                                   
+-------------------------------------------------------------------------------
+ Finalize Aggregate
    ->  Gather Motion 3:1  (slice1; segments: 3)
-         ->  Seq Scan on quad_poly_tbl
-               Filter: (p @> '((340,550),(343,552),(341,553))'::polygon)
+         ->  Partial Aggregate
+               ->  Seq Scan on quad_poly_tbl
+                     Filter: (p @> '((340,550),(343,552),(341,553))'::polygon)
  Optimizer: Postgres query optimizer
-(5 rows)
+(6 rows)
 
 SELECT count(*) FROM quad_poly_tbl WHERE p @> polygon '((340,550),(343,552),(341,553))';
  count 
@@ -273,14 +276,15 @@ SELECT count(*) FROM quad_poly_tbl WHERE p @> polygon '((340,550),(343,552),(341
 
 EXPLAIN (COSTS OFF)
 SELECT count(*) FROM quad_poly_tbl WHERE p ~= polygon '((200, 300),(210, 310),(230, 290))';
-                               QUERY PLAN                                
--------------------------------------------------------------------------
- Aggregate
+                                  QUERY PLAN                                   
+-------------------------------------------------------------------------------
+ Finalize Aggregate
    ->  Gather Motion 3:1  (slice1; segments: 3)
-         ->  Seq Scan on quad_poly_tbl
-               Filter: (p ~= '((200,300),(210,310),(230,290))'::polygon)
+         ->  Partial Aggregate
+               ->  Seq Scan on quad_poly_tbl
+                     Filter: (p ~= '((200,300),(210,310),(230,290))'::polygon)
  Optimizer: Postgres query optimizer
-(5 rows)
+(6 rows)
 
 SELECT count(*) FROM quad_poly_tbl WHERE p ~= polygon '((200, 300),(210, 310),(230, 290))';
  count 

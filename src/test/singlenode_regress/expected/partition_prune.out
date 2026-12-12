@@ -1468,9 +1468,12 @@ explain (costs off) select * from mc2p t1, lateral (select count(*) from mc3p t2
 
 -- also here, because values for all keys are provided
 explain (costs off) select * from mc2p t1, lateral (select count(*) from mc3p t2 where t2.a = 1 and abs(t2.b) = 1 and t2.c = 1) s where t1.a = 1;
-                             QUERY PLAN                             
---------------------------------------------------------------------
+                          QUERY PLAN                          
+--------------------------------------------------------------
  Nested Loop
+   ->  Aggregate
+         ->  Seq Scan on mc3p1 t2
+               Filter: ((a = 1) AND (c = 1) AND (abs(b) = 1))
    ->  Append
          ->  Seq Scan on mc2p1 t1_1
                Filter: (a = 1)
@@ -1478,12 +1481,8 @@ explain (costs off) select * from mc2p t1, lateral (select count(*) from mc3p t2
                Filter: (a = 1)
          ->  Seq Scan on mc2p_default t1_3
                Filter: (a = 1)
-   ->  Materialize
-         ->  Aggregate
-               ->  Seq Scan on mc3p1 t2
-                     Filter: ((a = 1) AND (c = 1) AND (abs(b) = 1))
  Optimizer: Postgres query optimizer
-(13 rows)
+(12 rows)
 
 --
 -- pruning with clauses containing <> operator
@@ -3140,9 +3139,9 @@ select * from stable_qual_pruning where a < localtimestamp;
 --------------------------------------------------------------------------------------
  Append (actual rows=0 loops=1)
    ->  Seq Scan on stable_qual_pruning1 stable_qual_pruning_1 (actual rows=0 loops=1)
-         Filter: (a < 'Wed Jul 12 19:59:52.327873 2023'::timestamp without time zone)
+         Filter: (a < 'Tue Dec 08 08:04:23.802476 2026'::timestamp without time zone)
    ->  Seq Scan on stable_qual_pruning2 stable_qual_pruning_2 (actual rows=0 loops=1)
-         Filter: (a < 'Wed Jul 12 19:59:52.327873 2023'::timestamp without time zone)
+         Filter: (a < 'Tue Dec 08 08:04:23.802476 2026'::timestamp without time zone)
  Optimizer: Postgres query optimizer
 (6 rows)
 
@@ -3185,7 +3184,7 @@ select * from stable_qual_pruning
                                                       QUERY PLAN                                                       
 -----------------------------------------------------------------------------------------------------------------------
  Seq Scan on stable_qual_pruning2 stable_qual_pruning (actual rows=0 loops=1)
-   Filter: (a = ANY ('{"Tue Feb 01 00:00:00 2000","Wed Jul 12 19:59:52.333201 2023"}'::timestamp without time zone[]))
+   Filter: (a = ANY ('{"Tue Feb 01 00:00:00 2000","Tue Dec 08 08:04:23.803493 2026"}'::timestamp without time zone[]))
  Optimizer: Postgres query optimizer
 (3 rows)
 
