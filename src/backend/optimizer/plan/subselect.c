@@ -19,6 +19,7 @@
 #include "postgres.h"
 
 #include "access/htup_details.h"
+#include "common/hashfn.h"
 #include "catalog/catalog.h"
 #include "catalog/pg_operator.h"
 #include "catalog/pg_type.h"
@@ -41,6 +42,7 @@
 #include "parser/parse_oper.h"
 #include "rewrite/rewriteManip.h"
 #include "utils/builtins.h"
+#include "utils/datum.h"
 #include "utils/lsyscache.h"
 #include "utils/syscache.h"
 
@@ -380,35 +382,137 @@ dedup_walker(Node *node, DedupWalkerContext *ctx)
 }
 
 /*
- * Examine a scalar subquery. Returns false if it refers to outer query levels
- * other than through CTE references, or contains volatile functions.
- * Otherwise returns a normalized copy in *normalized, and the RTEs of the
- * outer CTE references and how many levels above the subquery they point to.
+ * Hash a scalar subquery, for find_duplicate_expr_sublinks() to compare only
+ * subqueries with the same hash. Subqueries that are equal() must have the
+ * same hash, so only fields that equal() compares are hashed; in particular
+ * not locations, and not ctelevelsup, which is normalized only in copies.
+ * Not every field is hashed: subqueries with the same hash still have to be
+ * compared with equal().
+ */
+static void
+dedup_hash_sortgroupclauses(List *clauses, uint32 *hash)
+{
+	ListCell   *lc;
+
+	*hash = hash_combine(*hash, (uint32) list_length(clauses));
+	foreach(lc, clauses)
+	{
+		SortGroupClause *sgc = lfirst_node(SortGroupClause, lc);
+
+		*hash = hash_combine(*hash, sgc->tleSortGroupRef);
+		*hash = hash_combine(*hash, (uint32) sgc->sortop);
+		*hash = hash_combine(*hash, (uint32) sgc->nulls_first);
+	}
+}
+
+static bool
+dedup_hash_walker(Node *node, uint32 *hash)
+{
+	if (node == NULL)
+		return false;
+	*hash = hash_combine(*hash, (uint32) nodeTag(node));
+	switch (nodeTag(node))
+	{
+		case T_Query:
+			{
+				Query	   *query = (Query *) node;
+
+				/* query_tree_walker() doesn't visit these */
+				dedup_hash_sortgroupclauses(query->sortClause, hash);
+				dedup_hash_sortgroupclauses(query->groupClause, hash);
+				dedup_hash_sortgroupclauses(query->distinctClause, hash);
+				return query_tree_walker(query, dedup_hash_walker,
+										 (void *) hash, QTW_EXAMINE_RTES_BEFORE);
+			}
+		case T_RangeTblEntry:
+			{
+				RangeTblEntry *rte = (RangeTblEntry *) node;
+
+				*hash = hash_combine(*hash, (uint32) rte->rtekind);
+				*hash = hash_combine(*hash, (uint32) rte->relid);
+				if (rte->eref && rte->eref->aliasname)
+					*hash = hash_combine(*hash, string_hash(rte->eref->aliasname,
+															NAMEDATALEN));
+				/* query_tree_walker() goes on with its contents */
+				return false;
+			}
+		case T_Var:
+			{
+				Var		   *var = (Var *) node;
+
+				*hash = hash_combine(*hash, (uint32) var->varno);
+				*hash = hash_combine(*hash, (uint32) var->varattno);
+				*hash = hash_combine(*hash, var->varlevelsup);
+				return false;
+			}
+		case T_Const:
+			{
+				Const	   *c = (Const *) node;
+
+				*hash = hash_combine(*hash, (uint32) c->consttype);
+				if (c->constisnull)
+					return false;
+				if (c->constbyval)
+					*hash = hash_combine(*hash,
+										 hash_bytes((const unsigned char *) &c->constvalue,
+													sizeof(Datum)));
+				else
+					*hash = hash_combine(*hash,
+										 hash_bytes((const unsigned char *) DatumGetPointer(c->constvalue),
+													datumGetSize(c->constvalue, false,
+																 c->constlen)));
+				return false;
+			}
+		case T_TargetEntry:
+			{
+				TargetEntry *tle = (TargetEntry *) node;
+
+				*hash = hash_combine(*hash, (uint32) tle->resno);
+				if (tle->resname)
+					*hash = hash_combine(*hash, string_hash(tle->resname,
+															NAMEDATALEN));
+				break;
+			}
+		case T_OpExpr:
+			*hash = hash_combine(*hash, (uint32) ((OpExpr *) node)->opno);
+			break;
+		case T_FuncExpr:
+			*hash = hash_combine(*hash, (uint32) ((FuncExpr *) node)->funcid);
+			break;
+		case T_Aggref:
+			*hash = hash_combine(*hash, (uint32) ((Aggref *) node)->aggfnoid);
+			break;
+		default:
+			break;
+	}
+	return expression_tree_walker(node, dedup_hash_walker, (void *) hash);
+}
+
+/*
+ * Examine a scalar subquery, without copying it. Returns false if it refers
+ * to outer query levels other than through CTE references, or contains
+ * volatile functions. Otherwise returns its hash, and if outer_ctes isn't
+ * NULL, the RTEs of the outer CTE references and how many levels above the
+ * subquery they point to.
  */
 static bool
-examine_dedup_subquery(Query *subquery, Query **normalized,
+examine_dedup_subquery(Query *subquery, uint32 *hash,
 					   List **outer_ctes, List **outer_cte_ups)
 {
 	DedupWalkerContext ctx;
-	Query	   *copy;
-	ListCell   *lc;
 
-	if (contain_volatile_functions((Node *) subquery))
-		return false;
-
-	copy = copyObject(subquery);
 	ctx.depth = -1;
 	ctx.outer_ref = false;
 	ctx.outer_ctes = NIL;
 	ctx.outer_cte_ups = NIL;
-	(void) dedup_walker((Node *) copy, &ctx);
+	(void) dedup_walker((Node *) subquery, &ctx);
 	if (ctx.outer_ref)
 		return false;
+	if (contain_volatile_functions((Node *) subquery))
+		return false;
 
-	foreach(lc, ctx.outer_ctes)
-		((RangeTblEntry *) lfirst(lc))->ctelevelsup = 0;
-
-	*normalized = copy;
+	*hash = 0;
+	(void) dedup_hash_walker((Node *) subquery, hash);
 	if (outer_ctes)
 		*outer_ctes = ctx.outer_ctes;
 	if (outer_cte_ups)
@@ -416,62 +520,145 @@ examine_dedup_subquery(Query *subquery, Query **normalized,
 	return true;
 }
 
-typedef struct CollectSublinksContext
+/*
+ * Return a copy of a scalar subquery accepted by examine_dedup_subquery(),
+ * with its references to CTEs of outer levels normalized, for equal().
+ */
+static Query *
+normalize_dedup_subquery(Query *subquery)
 {
-	List	   *subqueries;		/* normalized subqueries of EXPR sublinks */
-} CollectSublinksContext;
+	DedupWalkerContext ctx;
+	Query	   *copy = copyObject(subquery);
+	ListCell   *lc;
+
+	ctx.depth = -1;
+	ctx.outer_ref = false;
+	ctx.outer_ctes = NIL;
+	ctx.outer_cte_ups = NIL;
+	(void) dedup_walker((Node *) copy, &ctx);
+	foreach(lc, ctx.outer_ctes)
+		((RangeTblEntry *) lfirst(lc))->ctelevelsup = 0;
+	return copy;
+}
+
+typedef struct DedupCandidate
+{
+	Query	   *subquery;		/* as in the statement */
+	uint32		hash;
+	Query	   *normalized;		/* made when needed */
+	bool		grouped;		/* already in a group of equal ones? */
+} DedupCandidate;
 
 static bool
-collect_expr_sublinks_walker(Node *node, CollectSublinksContext *ctx)
+collect_expr_sublinks_walker(Node *node, List **candidates)
 {
 	if (node == NULL)
 		return false;
 	if (IsA(node, SubLink) && ((SubLink *) node)->subLinkType == EXPR_SUBLINK)
 	{
-		Query	   *normalized;
+		Query	   *subquery = (Query *) ((SubLink *) node)->subselect;
+		uint32		hash;
 
-		if (examine_dedup_subquery((Query *) ((SubLink *) node)->subselect,
-								   &normalized, NULL, NULL))
-			ctx->subqueries = lappend(ctx->subqueries, normalized);
+		if (examine_dedup_subquery(subquery, &hash, NULL, NULL))
+		{
+			DedupCandidate *cand = palloc0(sizeof(DedupCandidate));
+
+			cand->subquery = subquery;
+			cand->hash = hash;
+			*candidates = lappend(*candidates, cand);
+		}
 		/* fall through, to look for sublinks inside it too */
 	}
 	if (IsA(node, Query))
 		return query_tree_walker((Query *) node, collect_expr_sublinks_walker,
-								 (void *) ctx, 0);
-	return expression_tree_walker(node, collect_expr_sublinks_walker, (void *) ctx);
+								 (void *) candidates, 0);
+	return expression_tree_walker(node, collect_expr_sublinks_walker,
+								  (void *) candidates);
+}
+
+static int
+dedup_candidate_cmp(const ListCell *a, const ListCell *b)
+{
+	uint32		ha = ((DedupCandidate *) lfirst(a))->hash;
+	uint32		hb = ((DedupCandidate *) lfirst(b))->hash;
+
+	return (ha > hb) - (ha < hb);
 }
 
 /*
- * Return the (normalized) uncorrelated scalar subqueries that occur more
- * than once in the statement.
+ * Find the uncorrelated scalar subqueries that occur more than once in the
+ * statement, and set glob->dedupInitplanCandidates to them (normalized), and
+ * glob->dedupInitplanCandidateHashes to their hashes.
+ *
+ * This runs for every statement planned in the QD, so it avoids copying
+ * subqueries and comparing them pairwise: they are sorted by hash, and only
+ * those with the same hash are copied and compared. In case many different
+ * subqueries have the same hash, the comparisons are limited to
+ * DEDUP_MAX_COMPARISONS: the subqueries not compared yet are then not
+ * merged.
  */
-List *
-find_duplicate_expr_sublinks(Query *parse)
+#define DEDUP_MAX_COMPARISONS 10000
+
+void
+find_duplicate_expr_sublinks(PlannerGlobal *glob, Query *parse)
 {
-	CollectSublinksContext ctx;
-	List	   *result = NIL;
-	ListCell   *lc;
+	List	   *candidates = NIL;
+	int			n;
+	int			comparisons = 0;
 
-	ctx.subqueries = NIL;
-	(void) query_tree_walker(parse, collect_expr_sublinks_walker, (void *) &ctx, 0);
+	glob->dedupInitplanCandidates = NIL;
+	glob->dedupInitplanCandidateHashes = NIL;
 
-	foreach(lc, ctx.subqueries)
+	(void) query_tree_walker(parse, collect_expr_sublinks_walker,
+							 (void *) &candidates, 0);
+	if (list_length(candidates) < 2)
+		return;
+	list_sort(candidates, dedup_candidate_cmp);
+
+	n = list_length(candidates);
+	for (int start = 0; start < n;)
 	{
-		Query	   *q = (Query *) lfirst(lc);
-		ListCell   *lc2;
-		int			n = 0;
+		uint32		hash = ((DedupCandidate *) list_nth(candidates, start))->hash;
+		int			end = start + 1;
 
-		if (list_member(result, q))
-			continue;
-		foreach(lc2, ctx.subqueries)
+		while (end < n && ((DedupCandidate *) list_nth(candidates, end))->hash == hash)
+			end++;
+
+		/* Group the subqueries with this hash into equal ones */
+		for (int i = start; end - start >= 2 && i < end; i++)
 		{
-			if (equal(q, lfirst(lc2)))
-				n++;
+			DedupCandidate *a = list_nth(candidates, i);
+			bool		dup = false;
+
+			if (a->grouped)
+				continue;
+			if (a->normalized == NULL)
+				a->normalized = normalize_dedup_subquery(a->subquery);
+			for (int j = i + 1; j < end; j++)
+			{
+				DedupCandidate *b = list_nth(candidates, j);
+
+				if (b->grouped)
+					continue;
+				if (++comparisons > DEDUP_MAX_COMPARISONS)
+					break;
+				if (b->normalized == NULL)
+					b->normalized = normalize_dedup_subquery(b->subquery);
+				if (equal(a->normalized, b->normalized))
+					b->grouped = dup = true;
+			}
+			if (dup)
+			{
+				glob->dedupInitplanCandidates =
+					lappend(glob->dedupInitplanCandidates, a->normalized);
+				glob->dedupInitplanCandidateHashes =
+					lappend_int(glob->dedupInitplanCandidateHashes, (int) hash);
+			}
 		}
-		if (n >= 2)
-			result = lappend(result, q);
+		if (comparisons > DEDUP_MAX_COMPARISONS)
+			break;
+		start = end;
 	}
-	return result;
 }
 
 /*
@@ -515,6 +702,25 @@ resolve_outer_ctes(PlannerInfo *root, List *outer_ctes, List *outer_cte_ups,
 		*result = lappend(*result, found);
 	}
 	return true;
+}
+
+/*
+ * Is the normalized subquery one of glob->dedupInitplanCandidates? Only those
+ * with the same hash are compared.
+ */
+static bool
+is_dedup_candidate(PlannerGlobal *glob, uint32 hash, Query *normalized)
+{
+	ListCell   *lq,
+			   *lh;
+
+	forboth(lq, glob->dedupInitplanCandidates,
+			lh, glob->dedupInitplanCandidateHashes)
+	{
+		if ((uint32) lfirst_int(lh) == hash && equal(lfirst(lq), normalized))
+			return true;
+	}
+	return false;
 }
 
 static bool
@@ -579,14 +785,18 @@ make_subplan(PlannerInfo *root, Query *orig_subquery,
 	 */
 	if (subLinkType == EXPR_SUBLINK && root->glob->dedupInitplanCandidates != NIL)
 	{
+		uint32		hash;
 		Query	   *normalized;
 		List	   *outer_ctes;
 		List	   *outer_cte_ups;
 
-		if (examine_dedup_subquery(orig_subquery, &normalized,
+		/* Copy the subquery only if it can be a candidate */
+		if (examine_dedup_subquery(orig_subquery, &hash,
 								   &outer_ctes, &outer_cte_ups) &&
-			list_member(root->glob->dedupInitplanCandidates, normalized) &&
-			resolve_outer_ctes(root, outer_ctes, outer_cte_ups, &dedup_ctes))
+			list_member_int(root->glob->dedupInitplanCandidateHashes, (int) hash) &&
+			resolve_outer_ctes(root, outer_ctes, outer_cte_ups, &dedup_ctes) &&
+			is_dedup_candidate(root->glob, hash,
+							   (normalized = normalize_dedup_subquery(orig_subquery))))
 		{
 			ListCell   *lq,
 					   *lc,

@@ -241,11 +241,12 @@ typedef struct PlannerGlobal
 
 	/*
 	 * GPDB: scalar subqueries that appear more than once in the statement
-	 * (dedupInitplanCandidates), and for those that have been made into an
-	 * initplan, the subquery, the CTEs it refers to, and the Param that holds
-	 * its result (parallel lists).
+	 * (dedupInitplanCandidates) and their hashes, and for those that have
+	 * been made into an initplan, the subquery, the CTEs it refers to, and
+	 * the Param that holds its result (parallel lists).
 	 */
 	List	   *dedupInitplanCandidates;
+	List	   *dedupInitplanCandidateHashes;
 	List	   *dedupInitplanQueries;
 	List	   *dedupInitplanCtes;
 	List	   *dedupInitplanParams;
