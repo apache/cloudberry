@@ -284,6 +284,8 @@ bool		gp_enable_agg_distinct = true;
 bool		gp_enable_dqa_pruning = true;
 bool		gp_enable_agg_pushdown = false;
 bool		gp_dynamic_partition_pruning = true;
+bool		gp_composite_key_join_selectivity = true;
+bool		gp_analyze_hash_sample = true;
 bool		gp_log_dynamic_partition_pruning = false;
 bool		gp_cte_sharing = false;
 bool		gp_enable_relsize_collection = false;
@@ -1804,6 +1806,32 @@ struct config_bool ConfigureNamesBool_gp[] =
 			NULL
 		},
 		&gp_dynamic_partition_pruning,
+		true,
+		NULL, NULL, NULL
+	},
+
+	{
+		{"gp_composite_key_join_selectivity", PGC_USERSET, QUERY_TUNING_METHOD,
+			gettext_noop("Estimate several equijoin clauses between the same two relations together."),
+			gettext_noop("Instead of multiplying their selectivities, which underestimates joins on "
+						 "composite keys, bound the combined selectivity by the number of distinct "
+						 "combinations of the columns on each side."),
+			GUC_NOT_IN_SAMPLE | GUC_EXPLAIN
+		},
+		&gp_composite_key_join_selectivity,
+		true,
+		NULL, NULL, NULL
+	},
+
+	{
+		{"gp_analyze_hash_sample", PGC_USERSET, STATS_ANALYZE,
+			gettext_noop("ANALYZE keeps hashes of the values of the columns with many distinct values in some sampled rows."),
+			gettext_noop("The planner estimates the distinct combinations of those columns from them, "
+						 "which tell gp_composite_key_join_selectivity whether the columns are "
+						 "independent, without extended statistics on them."),
+			GUC_NOT_IN_SAMPLE
+		},
+		&gp_analyze_hash_sample,
 		true,
 		NULL, NULL, NULL
 	},
