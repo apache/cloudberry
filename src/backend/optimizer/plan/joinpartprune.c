@@ -108,34 +108,31 @@ static Path *create_partition_selector_path(PlannerInfo *root,
 											PartitionPruneInfo *pruneinfo);
 
 /*
- * Check if a Partition Selector could be placed at this join.
+ * Is this the right kind of join for a Partition Selector on its inner side
+ * to prune Appends on its outer side?
  *
  * This doesn't check if it would actually be useful here; that decision
- * is made in create_append_plan(). This merely checks if this is the
- * right kind of join.
+ * is made in create_append_plan(). Both push_partition_selector_candidate_for_join()
+ * and the costing in cost_join_partition_pruning() go by this, so that the
+ * costing only counts on Partition Selectors that create_plan() will add.
  */
-void
-push_partition_selector_candidate_for_join(PlannerInfo *root, JoinPath *join_path)
+static bool
+join_can_have_partition_selector(JoinPath *join_path)
 {
 	Path	   *innerpath = join_path->innerjoinpath;
-	Relids		inner_relids = innerpath->parent->relids;
-	bool		good_type = false;
-	PartitionSelectorCandidateInfo *candidate;
-
-	/* SINGLENODE_FIXME: enable partition selector in the future? */
-	if (Gp_role != GP_ROLE_DISPATCH || !gp_dynamic_partition_pruning)
-	{
-		root->partition_selector_candidates = lcons(NULL, root->partition_selector_candidates);
-		return;
-	}
 
 	if (!(join_path->jointype == JOIN_INNER ||
 		  join_path->jointype == JOIN_RIGHT ||
 		  join_path->jointype == JOIN_SEMI))
-	{
-		root->partition_selector_candidates = lcons(NULL, root->partition_selector_candidates);
-		return;
-	}
+		return false;
+
+	/*
+	 * CBDB_PARALLEL_FIXME: PartitionSelector is not parallel-aware, so
+	 * create_hashjoin_plan() doesn't add any at a Parallel Hash Join (only
+	 * hash joins can be parallel-aware).
+	 */
+	if (join_path->path.parallel_aware)
+		return false;
 
 	/*
 	 * For the partition selector in the inner side of the join to have any
@@ -143,18 +140,18 @@ push_partition_selector_candidate_for_join(PlannerInfo *root, JoinPath *join_pat
 	 * first. For a hash join, that is always true.
 	 */
 	if (join_path->path.pathtype == T_HashJoin)
-	{
-		good_type = true;
-	}
+		return true;
+
 	/*
 	 * If we're doing a merge join, and will sort the inner side, then the sort
 	 * will process all the inner rows before scanning the outer side. The Sort
 	 * node will later be placed on top of the PartitionSelector we create here.
+	 * Likewise if there is a Material node on the inner side.
 	 */
-	else if (join_path->path.pathtype == T_MergeJoin && ((MergePath *) join_path)->innersortkeys)
-	{
-		good_type = true;
-	}
+	if (join_path->path.pathtype == T_MergeJoin)
+		return IsA(innerpath, MaterialPath) ||
+			((MergePath *) join_path)->innersortkeys != NIL;
+
 	/*
 	 * For a nested loop join, if there happens to be a Material node on the inner
 	 * side, then we can place the Partition Selector below it. Even though a nested
@@ -165,26 +162,26 @@ push_partition_selector_candidate_for_join(PlannerInfo *root, JoinPath *join_pat
 	 * node is expensive. It would almost certainly make this plan worse than
 	 * something else that the planner considered and rejected.
 	 */
-	else if (join_path->path.pathtype == T_NestLoop && !path_contains_inner_index(innerpath))
-	{
-		if (IsA(innerpath, MaterialPath))
-			good_type = true;
-		else
-			good_type = false;
-	}
-	else if (join_path->path.pathtype == T_MergeJoin)
-	{
-		if (IsA(innerpath, MaterialPath))
-			good_type = true;
-		else if (((MergePath *) join_path)->innersortkeys)
-			good_type = true;
-		else
-			good_type = false;
-	}
-	else
-		good_type = false;
+	if (join_path->path.pathtype == T_NestLoop)
+		return !path_contains_inner_index(innerpath) &&
+			IsA(innerpath, MaterialPath);
 
-	if (!good_type)
+	return false;
+}
+
+/*
+ * Check if a Partition Selector could be placed at this join, and push a
+ * candidate for it, or NULL, to root->partition_selector_candidates.
+ */
+void
+push_partition_selector_candidate_for_join(PlannerInfo *root, JoinPath *join_path)
+{
+	Relids		inner_relids = join_path->innerjoinpath->parent->relids;
+	PartitionSelectorCandidateInfo *candidate;
+
+	/* SINGLENODE_FIXME: enable partition selector in the future? */
+	if (Gp_role != GP_ROLE_DISPATCH || !gp_dynamic_partition_pruning ||
+		!join_can_have_partition_selector(join_path))
 	{
 		root->partition_selector_candidates = lcons(NULL, root->partition_selector_candidates);
 		return;
@@ -418,16 +415,13 @@ static List *join_prune_clauses_for_append(PlannerInfo *root, JoinPath *jpath,
 
 /*
  * Is this a join at which create_plan() could place Partition Selectors?
- * Same conditions as push_partition_selector_candidate_for_join(), but we
- * only handle hash joins for now.
+ * We only handle hash joins for now.
  */
 static bool
 is_join_prune_candidate(JoinPath *jpath)
 {
 	return jpath->path.pathtype == T_HashJoin &&
-		(jpath->jointype == JOIN_INNER ||
-		 jpath->jointype == JOIN_RIGHT ||
-		 jpath->jointype == JOIN_SEMI);
+		join_can_have_partition_selector(jpath);
 }
 
 /*

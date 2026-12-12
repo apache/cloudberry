@@ -692,4 +692,26 @@ select count(*) from dpe_cost_fact f, dpe_cost_date d, dpe_cost_item i
 where f.date_sk = d.date_sk and d.month = 3
   and f.item_sk = i.item_sk and i.category = 7;
 reset enable_partition_pruning;
+-- A Parallel Hash Join gets no Partition Selectors either, so it isn't
+-- discounted: the join to the date dimension that prunes is a Hash Join that
+-- isn't parallel-aware.
+set enable_seqscan = on;
+set enable_parallel = on;
+set max_parallel_workers_per_gather = 2;
+set parallel_setup_cost = 0;
+set parallel_tuple_cost = 0;
+set min_parallel_table_scan_size = 0;
+explain (costs off)
+select count(*) from dpe_cost_fact f, dpe_cost_date d, dpe_cost_item i
+where f.date_sk = d.date_sk and d.month = 3
+  and f.item_sk = i.item_sk and i.category = 7;
+select count(*) from dpe_cost_fact f, dpe_cost_date d, dpe_cost_item i
+where f.date_sk = d.date_sk and d.month = 3
+  and f.item_sk = i.item_sk and i.category = 7;
+reset enable_seqscan;
+reset enable_parallel;
+reset max_parallel_workers_per_gather;
+reset parallel_setup_cost;
+reset parallel_tuple_cost;
+reset min_parallel_table_scan_size;
 reset optimizer;
