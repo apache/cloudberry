@@ -3497,6 +3497,21 @@ create_ctescan_path(PlannerInfo *root, RelOptInfo *rel,
 		pathnode->barrierHazard = true;
 		/* Shared scan. We'll use the cost estimates from the CTE rel. */
 		cost_ctescan(pathnode, root, rel, pathnode->param_info);
+
+		/*
+		 * GPDB: cost_ctescan() estimates the rows of the whole CTE, as a CTE
+		 * rel has no distribution policy to divide them by. Like the rows of
+		 * a non-shared scan above, and of other scans, make them per
+		 * segment, and the cost of scanning them.
+		 */
+		if (CdbPathLocus_IsPartitioned(locus))
+		{
+			double		numsegments = CdbPathLocus_NumSegments(locus);
+
+			pathnode->rows = clamp_row_est(pathnode->rows / numsegments);
+			pathnode->total_cost = pathnode->startup_cost +
+				(pathnode->total_cost - pathnode->startup_cost) / numsegments;
+		}
 	}
 
 	return pathnode;

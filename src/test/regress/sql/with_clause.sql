@@ -572,6 +572,23 @@ select * from c c1 join c c2 using (a) order by a limit 5;
 with c as (select a, b from cte_auto)
 select * from c c1 join c c2 using (a) order by a limit 5;
 reset gp_cte_sharing_auto;
+-- The rows of a shared CTE scan are estimated per segment, like those of an
+-- inlined one: 1000 rows over 3 segments.
+create function cte_scan_rows(query text) returns int language plpgsql as $$
+declare
+  l text;
+begin
+  for l in execute query loop
+    if l ~ 'Subquery Scan on c1' then
+      return substring(l from 'rows=(\d+)')::int;
+    end if;
+  end loop;
+  return null;
+end $$;
+select cte_scan_rows('explain with c as (select a, b from cte_auto) select count(*) from c c1 join c c2 on c1.b = c2.a') as inlined;
+set gp_cte_sharing = on;
+select cte_scan_rows('explain with c as (select a, b from cte_auto) select count(*) from c c1 join c c2 on c1.b = c2.a') as shared;
+drop function cte_scan_rows(text);
 reset gp_cte_sharing;
 reset optimizer;
 drop table cte_auto;
