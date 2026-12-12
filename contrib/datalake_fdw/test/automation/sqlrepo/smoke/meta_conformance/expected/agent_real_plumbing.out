@@ -1,0 +1,112 @@
+-- The agent engine's plumbing against a real datalake agent: the handshake,
+-- the agent's error detail, a deadline, a cancel and an agent that is down.
+-- It runs where DATALAKE_TEST_AGENT_ENDPOINT names the agent and
+-- DATALAKE_TEST_AGENT_PID its process, which is stopped and resumed with
+-- signals to make it slow on demand.
+--
+-- What the agent answers changes as its operations land, so an answer is
+-- reduced to whether it came from the agent: success, or a failure the agent
+-- described.  A transport failure is neither.
+SET client_min_messages = warning;
+CREATE EXTENSION IF NOT EXISTS datalake_fdw;
+CREATE EXTENSION IF NOT EXISTS datalake_fdw_test;
+RESET client_min_messages;
+\set ECHO none
+-- The handshake: a health check, then the call; then only the call.
+SELECT datalake_agent_rpc_calls() AS calls_before \gset
+SELECT pg_temp.answered(datalake_meta_call('agent', 'exists', 'c', 'ns', 'real_t'))
+	AS first_call_answered;
+ first_call_answered 
+---------------------
+ t
+(1 row)
+
+SELECT datalake_agent_rpc_calls() - :calls_before AS rpcs_first_call;
+ rpcs_first_call 
+-----------------
+               2
+(1 row)
+
+SELECT pg_temp.answered(datalake_meta_call('agent', 'exists', 'c', 'ns', 'real_t'))
+	AS second_call_answered;
+ second_call_answered 
+----------------------
+ t
+(1 row)
+
+SELECT datalake_agent_rpc_calls() - :calls_before AS rpcs_after_second;
+ rpcs_after_second 
+-------------------
+                 3
+(1 row)
+
+-- A failure the agent describes arrives with its detail.
+SELECT datalake_meta_call('agent', 'load', 'c', 'ns', 'real_missing') LIKE '% with detail'
+	AS failure_has_detail;
+ failure_has_detail 
+--------------------
+ t
+(1 row)
+
+-- Deadline: an agent that has stopped answering is reported once the deadline
+-- passes.
+\set ECHO none
+SET datalake_fdw.agent_timeout = '500ms';
+SELECT clock_timestamp() AS t0 \gset
+SELECT datalake_meta_call('agent', 'exists', 'c', 'ns', 'real_t') AS while_stopped;
+ while_stopped  
+----------------
+ IO with detail
+(1 row)
+
+SELECT clock_timestamp() - :'t0'::timestamptz BETWEEN interval '450 ms' AND interval '3 s'
+	AS failed_at_deadline;
+ failed_at_deadline 
+--------------------
+ t
+(1 row)
+
+RESET datalake_fdw.agent_timeout;
+-- Cancel: the same call gives way to a cancel at once.
+SET statement_timeout = '300ms';
+SELECT clock_timestamp() AS t0 \gset
+SELECT datalake_meta_call('agent', 'exists', 'c', 'ns', 'real_t');
+ERROR:  canceling statement due to statement timeout
+RESET statement_timeout;
+SELECT clock_timestamp() - :'t0'::timestamptz < interval '3 s' AS cancelled_promptly;
+ cancelled_promptly 
+--------------------
+ t
+(1 row)
+
+-- Resumed, the agent answers on the same channel.
+\set ECHO none
+SELECT pg_temp.answered(datalake_meta_call('agent', 'exists', 'c', 'ns', 'real_t'))
+	AS answered_after_resume;
+ answered_after_resume 
+-----------------------
+ t
+(1 row)
+
+SELECT datalake_agent_channels() AS channels;
+ channels 
+----------
+        1
+(1 row)
+
+-- An agent that is not there: a clear error at once.
+SET datalake_fdw.agent_address = 'unix:///tmp/dl_no_agent_here.sock';
+SELECT clock_timestamp() AS t0 \gset
+SELECT datalake_meta_call('agent', 'exists', 'c', 'ns', 'real_t') AS agent_down;
+   agent_down   
+----------------
+ IO with detail
+(1 row)
+
+SELECT clock_timestamp() - :'t0'::timestamptz < interval '3 s' AS failed_promptly;
+ failed_promptly 
+-----------------
+ t
+(1 row)
+
+RESET datalake_fdw.agent_address;
