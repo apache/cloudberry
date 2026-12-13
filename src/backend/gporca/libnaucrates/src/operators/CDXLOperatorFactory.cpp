@@ -2644,6 +2644,18 @@ CDXLOperatorFactory::GetDatumVal(CDXLMemoryManager *dxl_memory_manager,
 	// get the type id and value of the datum from attributes
 	IMDId *mdid = ExtractConvertAttrValueToMdId(dxl_memory_manager, attrs,
 												EdxltokenTypeId, target_elem);
+
+	/*
+	 * A serialized datum may carry any mdid type; verify it before the
+	 * GPDB-specific cast below.
+	 */
+	if (nullptr == mdid || IMDId::EmdidGeneral != mdid->MdidType())
+	{
+		GPOS_RAISE(gpdxl::ExmaDXL, gpdxl::ExmiDXLInvalidAttributeValue,
+				   CDXLTokens::XmlstrToken(EdxltokenTypeId),
+				   GPOS_WSZ_WSZLEN("GPDB datum"));
+	}
+
 	GPOS_ASSERT(IMDId::EmdidGeneral == mdid->MdidType());
 	CMDIdGPDB *gpdb_mdid = CMDIdGPDB::CastMdid(mdid);
 
