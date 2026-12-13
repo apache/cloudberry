@@ -355,13 +355,32 @@ copy_out_minipage(MinipagePerColumnGroup *minipageInfo,
 	value = (struct varlena *)
 		DatumGetPointer(minipage_value);
 	detoast_value = pg_detoast_datum(value);
-	Assert(VARSIZE(detoast_value) <= minipage_size(NUM_MINIPAGE_ENTRIES));
+	if (VARSIZE(detoast_value) > minipage_size(NUM_MINIPAGE_ENTRIES))
+		ereport(ERROR,
+				(errcode(ERRCODE_DATA_CORRUPTED),
+				 errmsg("block directory minipage is too large: %u bytes",
+						VARSIZE(detoast_value))));
 
 	memcpy(minipageInfo->minipage, detoast_value, VARSIZE(detoast_value));
 	if (detoast_value != value)
 		pfree(detoast_value);
 
-	Assert(minipageInfo->minipage->nEntry <= NUM_MINIPAGE_ENTRIES);
+	if (minipageInfo->minipage->nEntry > NUM_MINIPAGE_ENTRIES)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATA_CORRUPTED),
+				 errmsg("block directory minipage has too many entries: %u",
+						minipageInfo->minipage->nEntry)));
+
+	for (uint32 i = 0; i < minipageInfo->minipage->nEntry; i++)
+	{
+		MinipageEntry *entry = &minipageInfo->minipage->entry[i];
+
+		if (entry->firstRowNum <= 0 || entry->rowCount <= 0 ||
+			entry->firstRowNum > PG_INT64_MAX - entry->rowCount)
+			ereport(ERROR,
+					(errcode(ERRCODE_DATA_CORRUPTED),
+					 errmsg("block directory minipage entry is out of range")));
+	}
 
 	minipageInfo->numMinipageEntries = minipageInfo->minipage->nEntry;
 }
