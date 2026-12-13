@@ -98,6 +98,89 @@ svec_send(PG_FUNCTION_ARGS)
 	PG_RETURN_BYTEA_P(pq_endtypsend(&buf));
 }
 /*
+ * Verify that the counts and lengths received off the wire describe a
+ * consistent sparse vector before one is materialized: the values array
+ * must hold exactly one float8 per unique value, and the run lengths in
+ * the RLE index must decode to exactly total_value_count values.  The
+ * decompressors walk the index and expand the values array by these
+ * counts, so a vector that does not satisfy them is rejected here.
+ */
+static void
+svec_check_recv_counts(SparseData sdata)
+{
+	char	   *iptr;
+	int64		run_total = 0;
+	int			remaining;
+	int			i;
+
+	if (sdata->type_of_data != FLOAT8OID)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_BINARY_REPRESENTATION),
+				 errmsg("svec binary representation has invalid data type %u",
+						sdata->type_of_data)));
+
+	if (sdata->unique_value_count < 0 || sdata->total_value_count < 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_BINARY_REPRESENTATION),
+				 errmsg("svec binary representation has negative counts")));
+
+	if (sdata->vals->len !=
+		(int64) sdata->unique_value_count * (int64) sizeof(float8))
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_BINARY_REPRESENTATION),
+				 errmsg("svec values length does not match unique value count")));
+
+	iptr = sdata->index->data;
+	remaining = sdata->index->len;
+	for (i = 0; i < sdata->unique_value_count; i++)
+	{
+		int			entry_size;
+		int64		run_length;
+
+		if (remaining < 1)
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_BINARY_REPRESENTATION),
+					 errmsg("svec run-length index is shorter than the unique value count")));
+
+		entry_size = int8compstoragesize(iptr);
+		if (entry_size != 1 && entry_size != 3 &&
+			entry_size != 5 && entry_size != 9)
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_BINARY_REPRESENTATION),
+					 errmsg("svec run-length index has an invalid entry size %d",
+							entry_size)));
+		if (entry_size > remaining)
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_BINARY_REPRESENTATION),
+					 errmsg("svec run-length entry runs past the end of the index")));
+
+		run_length = compword_to_int8(iptr);
+		if (run_length <= 0)
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_BINARY_REPRESENTATION),
+					 errmsg("svec run-length index has a non-positive run length")));
+
+		if (run_length > sdata->total_value_count - run_total)
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_BINARY_REPRESENTATION),
+					 errmsg("svec run lengths do not add up to the total value count")));
+
+		run_total += run_length;
+		iptr += entry_size;
+		remaining -= entry_size;
+	}
+
+	if (remaining != 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_BINARY_REPRESENTATION),
+				 errmsg("svec run-length index has trailing bytes")));
+	if (run_total != sdata->total_value_count)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_BINARY_REPRESENTATION),
+				 errmsg("svec run lengths do not add up to the total value count")));
+}
+
+/*
  *        svec_recv            - converts external binary format to text
  */
 PG_FUNCTION_INFO_V1(svec_recv);
@@ -115,6 +198,9 @@ svec_recv(PG_FUNCTION_ARGS)
 	sdata->index->len         = pq_getmsgint(buf, sizeof(int));
 	sdata->vals->data         = (char *)pq_getmsgbytes(buf,sdata->vals->len);
 	sdata->index->data        = (char *)pq_getmsgbytes(buf,sdata->index->len);
+
+	svec_check_recv_counts(sdata);
+
 	svec = svec_from_sparsedata(sdata,true); //Note that this copies the data
 //	freeSparseDataAndData(sdata);
 	pfree(sdata);
