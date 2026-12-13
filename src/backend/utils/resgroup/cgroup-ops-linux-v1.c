@@ -215,7 +215,7 @@ detect_component_dirs_v1(void)
 	 *     1:name=systemd:/init.scope
 	 *     0::/init.scope
 	 */
-	while (fscanf(f, "%*d:%s", buf) != EOF)
+	while (fscanf(f, "%*d:%511s", buf) != EOF)
 	{
 		CGroupComponentType components[CGROUP_COMPONENT_COUNT];
 		int			ncomps = 0;
@@ -350,7 +350,7 @@ check_component_hierarchy_v1()
 	 * 1:name=systemd:/init.scope
 	 * 0::/init.scope
 	 */
-	while (fscanf(f, "%*d:%s", buf) != EOF)
+	while (fscanf(f, "%*d:%511s", buf) != EOF)
 	{
 		char       *ptr;
 		char       *tmp;
