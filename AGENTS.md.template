@@ -82,7 +82,7 @@ tooling, upgrade behavior, and user data safety.
 - [src/common/](src/common/) — code shared by backend and
   frontend utilities.
 - [src/interfaces/](src/interfaces/) — client interfaces such
-  as libpq, ECPG, and GPPC.
+  as libpq and ECPG.
 - [src/test/](src/test/) — regression, isolation, unit, and
   integration test infrastructure.
 - [gpMgmt/](gpMgmt/) — Python management utilities and

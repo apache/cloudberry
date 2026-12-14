@@ -922,7 +922,6 @@ code or new licensing patterns.
             <exclude>src/include/gpopt/.clang-format</exclude>
             <exclude>src/include/pg_config.h.win32</exclude>
             <exclude>src/include/libpq/hba.h</exclude>
-            <exclude>src/include/gppc/gppc_config.h</exclude>
             <exclude>src/include/commands/extprotocolcmds.h</exclude>
             <exclude>src/include/commands/user.h</exclude>
             <exclude>src/include/port/netbsd.h</exclude>
@@ -1194,7 +1193,6 @@ code or new licensing patterns.
             <exclude>src/interfaces/libpq/win32.h</exclude>
             <exclude>src/interfaces/libpq/exports.txt</exclude>
             <exclude>src/interfaces/libpq/nls.mk</exclude>
-            <exclude>src/interfaces/gppc/test/tabfunc_gppc_demo.c</exclude>
             <exclude>src/DEVELOPERS</exclude>
 
             <exclude>BUILD_NUMBER</exclude>
