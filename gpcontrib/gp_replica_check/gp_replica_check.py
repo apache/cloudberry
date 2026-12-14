@@ -218,16 +218,24 @@ def start_verification(segmap, dblist, relation_types):
                 replica_check_list.append(replica_check)
                 replica_check.start()
 
+    nfailed = 0
     for replica_check in replica_check_list:
         replica_check.join()
         if not replica_check.result:
             failed = True
+            nfailed += 1
 
+    # Cloudberry: also sum up in the words of pg_regress's summary line, which
+    # CI's parse-results.pl reads.  Each primary/mirror pair compared in one
+    # database counts as one test.
+    ntotal = len(replica_check_list)
     if failed:
         print("replica check failed for one or more segments. Please check above logs for details.")
+        print("%d of %d tests failed." % (nfailed, ntotal))
         sys.exit(1)
 
     print("replica check succeeded")
+    print("All %d tests passed." % ntotal)
 
 def defargs():
     parser = argparse.ArgumentParser(description='Run replication check on all segments')
