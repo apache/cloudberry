@@ -708,6 +708,15 @@ IsPinnedObject(Oid classId, Oid objectId)
 		return false;
 
 	/*
+	 * REL_2_STABLE creates mdb_admin with a fixed OID below the pinned range
+	 * boundary.  It is not a predefined role on this branch.  Keep it
+	 * unpinned so binary upgrade records ownership and ACL dependencies and
+	 * administrators can reassign its objects, revoke privileges, or drop it.
+	 */
+	if (classId == AuthIdRelationId && objectId == Rel2MdbAdminRoleOid)
+		return false;
+
+	/*
 	 * There are a few objects defined in the catalog .dat files that, as a
 	 * matter of policy, we prefer not to treat as pinned.  We used to handle
 	 * that by excluding them from pg_depend, but it's just as easy to
