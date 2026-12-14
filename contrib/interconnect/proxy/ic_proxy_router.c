@@ -202,7 +202,18 @@ void
 ic_proxy_router_route(uv_loop_t *loop, ICProxyPkt *pkt,
 					  ic_proxy_sent_cb callback, void *opaque)
 {
-	Assert(ic_proxy_pkt_is_valid(pkt));
+	/* the lookups below index the peer table by destination dbid */
+	if (!ic_proxy_pkt_is_valid(pkt) || pkt->dstDbid == IC_PROXY_INVALID_DBID)
+	{
+		elog(WARNING, "ic-proxy: dropping a packet with an invalid destination dbid");
+
+		if (callback)
+			callback(opaque, pkt, UV_ECANCELED);
+
+		ic_proxy_pkt_cache_free(pkt);
+		return;
+	}
+
 	if (pkt->dstDbid == pkt->srcDbid)
 	{
 		/*
