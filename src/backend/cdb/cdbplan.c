@@ -340,6 +340,11 @@ plan_tree_mutator(Node *node,
 
 				FLATCOPY(newcscan, cscan, CustomScan);
 				SCANMUTATE(newcscan, cscan);
+				MUTATE(newcscan->custom_plans, cscan->custom_plans, List *);
+				MUTATE(newcscan->custom_exprs, cscan->custom_exprs, List *);
+				MUTATE(newcscan->custom_scan_tlist, cscan->custom_scan_tlist, List *);
+				newcscan->custom_private = copyObject(cscan->custom_private);
+				newcscan->custom_relids = bms_copy(cscan->custom_relids);
 				return (Node *) newcscan;
 			}
 			break;
