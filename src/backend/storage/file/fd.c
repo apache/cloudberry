@@ -2328,19 +2328,14 @@ FileWrite(File file, const void *buffer, size_t amount, off_t offset,
 	}
 
 	/*
-	 * Also update the stats in workfile manager. This might also
-	 * throw an error, if we're over the limits.
-	 *
-	 * Because we update the stats in workfile manager first, if the write
-	 * fails, the workfile manager's status will be out of sync with reality.
-	 * That's OK, the inaccuracy doesn't accumulate, and it doesn't need to be
-	 * totallyaccurate.
+	 * Reserve space before writing so concurrent workfiles cannot exceed
+	 * the shared limits.  Keep the reservation across EINTR retries.
 	 */
-	if ((VfdCache[file].fdstate & FD_WORKFILE) != 0)
+	if ((vfdP->fdstate & FD_WORKFILE) && amount > 0)
 	{
 		off_t		newPos = offset + amount;
 
-		if (newPos > VfdCache[file].fileSize)
+		if (newPos > vfdP->fileSize)
 			UpdateWorkFileSize(file, newPos);
 	}
 
@@ -2359,7 +2354,7 @@ retry:
 		/*
 		 * Maintain fileSize and temporary_files_size if it's a temp file.
 		 */
-		if (vfdP->fdstate & FD_TEMP_FILE_LIMIT)
+		if ((vfdP->fdstate & FD_TEMP_FILE_LIMIT) && returnCode > 0)
 		{
 			off_t		past_write = offset + returnCode;
 
@@ -2392,6 +2387,15 @@ retry:
 		/* OK to retry if interrupted */
 		if (errno == EINTR)
 			goto retry;
+	}
+
+	/* Release any unused reservation after a short or failed write. */
+	if (returnCode != amount && (vfdP->fdstate & FD_WORKFILE))
+	{
+		int			save_errno = errno;
+
+		UpdateWorkFileSize(file, vfdP->fileSize);
+		errno = save_errno;
 	}
 
 	return returnCode;
@@ -2578,6 +2582,8 @@ FileTruncate(File file, int64 offset, uint32 wait_event_info)
 		Assert(VfdCache[file].fdstate & FD_TEMP_FILE_LIMIT);
 		temporary_files_size -= VfdCache[file].fileSize - offset;
 		VfdCache[file].fileSize = offset;
+		if (VfdCache[file].fdstate & FD_WORKFILE)
+			UpdateWorkFileSize(file, offset);
 	}
 
 	return returnCode;
