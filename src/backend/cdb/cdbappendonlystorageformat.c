@@ -22,7 +22,7 @@
 #define MAX_AOHEADER_CHECK_ERROR_STR 300
 static char AoHeaderCheckErrorStr[MAX_AOHEADER_CHECK_ERROR_STR] = "\0";
 
-static pg_crc32
+pg_crc32
 AppendOnlyStorageFormat_ComputeHeaderChecksum(
 											  uint8 *headerPtr,
 											  int32 headerLen)
@@ -47,7 +47,7 @@ AppendOnlyStorageFormat_ComputeHeaderChecksum(
 	return crc;
 }
 
-static pg_crc32
+pg_crc32
 AppendOnlyStorageFormat_ComputeBlockChecksum(
 											 uint8 *headerPtr,
 											 int32 headerLen,
