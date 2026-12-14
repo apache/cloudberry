@@ -70,6 +70,13 @@ on:
       # gp_stat_replication lives here, and gpstate and gprecoverseg steps
       # query it directly.
       - 'src/backend/catalog/system_views.sql'
+      # The utilities call the functions in segadmin.c to change the segment
+      # configuration and request FTS probes, and wait for the states that
+      # FTS sets.
+      - 'src/backend/utils/gp/**'
+      - 'src/backend/fts/**'
+      # gpcheckcat and the utilities read the catalog tables directly.
+      - 'src/include/catalog/**'
       - '.github/workflows/behave-cloudberry.yml'
   workflow_dispatch:
     inputs:
