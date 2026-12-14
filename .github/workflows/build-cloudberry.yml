@@ -363,6 +363,7 @@ jobs:
                                "src/interfaces/libpq:installcheck",
                                "src/test/postmaster:installcheck",
                                "src/test/ldap:installcheck PG_TEST_EXTRA=ldap",
+                               "src/test/modules/ldap_password_func:install installcheck PG_TEST_EXTRA=ldap",
                                "src/test/modules/test_misc:installcheck-vacuum",
                                "src/test/modules/ssl_passphrase_callback:install installcheck",
                                "src/test/modules/test_custom_rmgrs:install installcheck",
@@ -1539,16 +1540,17 @@ jobs:
 
           } 2>&1 | tee -a build-logs/details/create-cloudberry-demo-cluster.log
 
-      # src/test/ldap starts its own slapd and loads its directory with the
-      # OpenLDAP client tools.  Neither is in the build image.  On Rocky 9 and
-      # 10 slapd comes from EPEL, which the image carries disabled; EPEL 8 has
-      # no openldap-servers, and on Rocky 8 the only build of it is in the
-      # distribution's own "devel" repository, the same 2.4.46 as the
-      # openldap-clients in BaseOS.  This is temporary: the packages move into
-      # the build images in a later change, and this step goes away then.
-      # Fail here rather than let the suite skip itself: without slapd every
-      # script says "skip_all" and prove reports NOTESTS.
-      - name: Install an LDAP server for src/test/ldap
+      # src/test/ldap and src/test/modules/ldap_password_func start their own
+      # slapd and load its directory with the OpenLDAP client tools.  Neither
+      # is in the build image.  On Rocky 9 and 10 slapd comes from EPEL, which
+      # the image carries disabled; EPEL 8 has no openldap-servers, and on
+      # Rocky 8 the only build of it is in the distribution's own "devel"
+      # repository, the same 2.4.46 as the openldap-clients in BaseOS.  This is
+      # temporary: the packages move into the build images in a later change,
+      # and this step goes away then.  Fail here rather than let the suites
+      # skip themselves: without slapd every script says "skip_all" and prove
+      # reports NOTESTS.
+      - name: Install an LDAP server for the LDAP TAP tests
         if: success() && matrix.test == 'ic-tap'
         run: |
           set -eo pipefail
