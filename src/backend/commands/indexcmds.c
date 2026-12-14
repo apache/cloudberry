@@ -2038,6 +2038,10 @@ DefineIndex(Oid relationId,
 		/* create index concurrently cannot run inside a transaction block */
 		if (!concurrent)
 			flags |= DF_NEED_TWO_PHASE;
+
+		/* Send the effective build mode for temporary tables. */
+		stmt->concurrent = concurrent;
+
 		/* make sure the QE uses the same index name that we chose */
 		stmt->oldNumber = InvalidOid;
 		Assert(stmt->relation != NULL);

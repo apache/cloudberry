@@ -559,7 +559,7 @@ REINDEX TABLE concur_heap;
 CREATE TEMP TABLE concur_temp (f1 int, f2 text)
   ON COMMIT PRESERVE ROWS;
 INSERT INTO concur_temp VALUES (1, 'foo'), (2, 'bar');
-CREATE INDEX concur_temp_ind ON concur_temp(f1);
+CREATE INDEX CONCURRENTLY concur_temp_ind ON concur_temp(f1);
 DROP INDEX concur_temp_ind;
 DROP TABLE concur_temp;
 -- ON COMMIT DROP
@@ -568,13 +568,13 @@ CREATE TEMP TABLE concur_temp (f1 int, f2 text)
   ON COMMIT DROP;
 INSERT INTO concur_temp VALUES (1, 'foo'), (2, 'bar');
 -- Fails when running in a transaction.
-CREATE INDEX concur_temp_ind ON concur_temp(f1);
+CREATE INDEX CONCURRENTLY concur_temp_ind ON concur_temp(f1);
 COMMIT;
 -- ON COMMIT DELETE ROWS
 CREATE TEMP TABLE concur_temp (f1 int, f2 text)
   ON COMMIT DELETE ROWS;
 INSERT INTO concur_temp VALUES (1, 'foo'), (2, 'bar');
-CREATE INDEX concur_temp_ind ON concur_temp(f1);
+CREATE INDEX CONCURRENTLY concur_temp_ind ON concur_temp(f1);
 DROP INDEX concur_temp_ind;
 DROP TABLE concur_temp;
 
