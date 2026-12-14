@@ -491,7 +491,9 @@ select wait_until_query_output_to_file('/tmp/bfv_cte.out');
 -- s/One-Time Filter: \(gp_execution_segment\(\) =\d+\)/One-Time Filter: \(gp_execution_segment\(\) =#\)/
 -- end_matchsubs
 -- Filter out irrelevant LOG messages from segments other than seg2.
-\! cat /tmp/bfv_cte.out | grep -P '^(?!LOG)|^(LOG.*seg2)' | grep -vP 'LOG.*fault|decreased xslice state refcount'
+-- The SISC READER LOGs come from different QE processes (slice2 and slice4),
+-- so their arrival order at the QD is not deterministic: sort them.
+\! cat /tmp/bfv_cte.out | grep -P '^(?!LOG)|^(LOG.*seg2)' | grep -vP 'LOG.*fault|decreased xslice state refcount' | awk '/SISC READER|SISC \(shareid=0, slice=[24]\): initialized/ { fflush(); print | "LC_ALL=C sort"; next } { close("LC_ALL=C sort"); print }'
 SET
 SET
 SET
