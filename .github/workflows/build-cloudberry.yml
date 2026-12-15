@@ -377,6 +377,7 @@ jobs:
                                "src/test/modules/dummy_seclabel:install installcheck",
                                "src/test/modules/parallel_customscan:install installcheck",
                                "src/test/modules/test_bloomfilter:install installcheck",
+                               "src/test/modules/test_copy_callbacks:install installcheck",
                                "src/test/modules/test_ddl_deparse:install installcheck",
                                "src/test/modules/test_ginpostinglist:install installcheck",
                                "src/test/modules/test_integerset:install installcheck",
