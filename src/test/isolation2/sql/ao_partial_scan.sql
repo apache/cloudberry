@@ -4,6 +4,8 @@
 -- heap blocks and physical varblocks. We use a fault point to see how many
 -- varblocks get scanned and verify it against the range of block directory
 -- entries that should be involved.
+-- The fault is restricted to this session, so that AO scans by other sessions
+-- do not add to its hit count.
 
 -- GPDB_PORT: IF NOT EXISTS, because pg_isolation2_regress already provides
 -- pageinspect in this database.
@@ -29,7 +31,7 @@ CREATE TABLE ao_partial_scan1(i int, j int) USING ao_row;
 2: COMMIT;
 
 -- Doing an index build will result in scanning the relation whole.
-SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid)
+SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid, current_setting('gp_session_id')::int)
   FROM gp_segment_configuration WHERE content = 1 AND role = 'p';
 CREATE INDEX ON ao_partial_scan1 USING brin(j) WITH (pages_per_range = 3);
 SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'status', dbid)
@@ -58,7 +60,7 @@ SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'reset', d
 1U: SELECT * FROM gp_toolkit.__gp_aoblkdir('ao_partial_scan1')
     WHERE first_row_no < ((33554435 - 33554432) * 32768) AND segno = 1 ORDER BY 1,2,3,4,5;
 
-SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid)
+SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid, current_setting('gp_session_id')::int)
   FROM gp_segment_configuration WHERE content = 1 AND role = 'p';
 SELECT brin_summarize_range('ao_partial_scan1_j_idx', 33554432);
 SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'status', dbid)
@@ -69,7 +71,7 @@ SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'reset', d
 -- Sanity: the summary info is reflected in the data page.
 1U: SELECT * FROM brin_page_items(get_raw_page('ao_partial_scan1_j_idx', 2), 'ao_partial_scan1_j_idx');
 
-SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid)
+SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid, current_setting('gp_session_id')::int)
   FROM gp_segment_configuration WHERE content = 1 AND role = 'p';
 SELECT brin_summarize_range('ao_partial_scan1_j_idx', 33554438);
 SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'status', dbid)
@@ -87,7 +89,7 @@ SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'reset', d
 1U: SELECT * FROM gp_toolkit.__gp_aoblkdir('ao_partial_scan1')
   WHERE tupleid = '(0,2)' AND entry_no >= 1 ORDER BY 1,2,3,4,5;
 
-SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid)
+SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid, current_setting('gp_session_id')::int)
   FROM gp_segment_configuration WHERE content = 1 AND role = 'p';
 SELECT brin_summarize_range('ao_partial_scan1_j_idx', 33554441);
 SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'status', dbid)
@@ -99,7 +101,7 @@ SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'reset', d
 1U: SELECT * FROM brin_page_items(get_raw_page('ao_partial_scan1_j_idx', 2), 'ao_partial_scan1_j_idx');
 
 -- A similar 55 blocks can be expected from scanning the first range in seg2.
-SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid)
+SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid, current_setting('gp_session_id')::int)
   FROM gp_segment_configuration WHERE content = 1 AND role = 'p';
 SELECT brin_summarize_range('ao_partial_scan1_j_idx', 67108867);
 SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'status', dbid)
@@ -124,7 +126,7 @@ INSERT INTO ao_partial_scan2 SELECT 20, j FROM generate_series(1, 32768) j;
 ABORT;
 
 -- Doing an index build will result in scanning the committed rows only.
-SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid)
+SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid, current_setting('gp_session_id')::int)
   FROM gp_segment_configuration WHERE content = 1 AND role = 'p';
 CREATE INDEX ON ao_partial_scan2 USING brin(i) WITH (pages_per_range = 1);
 SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'status', dbid)
@@ -145,7 +147,7 @@ SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'reset', d
 -- Summarizing the first range now should only scan the committed rows. (same
 -- as the index build). In other words, we will scan an equal number of
 -- varblocks as there are block directory entries, starting from entry_no = 0.
-SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid)
+SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid, current_setting('gp_session_id')::int)
   FROM gp_segment_configuration WHERE content = 1 AND role = 'p';
 SELECT brin_summarize_range('ao_partial_scan2_i_idx', 33554432);
 SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'status', dbid)
@@ -159,7 +161,7 @@ SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'reset', d
 -- The start of 33554433 falls into a hole at the end of the segfile. In this
 -- case we will start our scan from the last block directory entry and will
 -- read that one varblock.
-SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid)
+SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid, current_setting('gp_session_id')::int)
   FROM gp_segment_configuration WHERE content = 1 AND role = 'p';
 SELECT brin_summarize_range('ao_partial_scan2_i_idx', 33554433);
 SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'status', dbid)
@@ -183,7 +185,7 @@ ABORT;
 INSERT INTO ao_partial_scan3 SELECT 20, j FROM generate_series(1, 32768 * 3) j;
 
 -- Doing an index build will result in scanning the committed rows only.
-SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid)
+SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid, current_setting('gp_session_id')::int)
   FROM gp_segment_configuration WHERE content = 1 AND role = 'p';
 CREATE INDEX ON ao_partial_scan3 USING brin(i) WITH (pages_per_range = 3);
 SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'status', dbid)
@@ -209,7 +211,7 @@ SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'reset', d
 1U: SELECT * FROM gp_toolkit.__gp_aoblkdir('ao_partial_scan3')
     WHERE first_row_no < ((33554435 - 33554432) * 32768) ORDER BY 1,2,3,4,5;
 
-SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid)
+SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid, current_setting('gp_session_id')::int)
   FROM gp_segment_configuration WHERE content = 1 AND role = 'p';
 
 SELECT brin_summarize_range('ao_partial_scan3_i_idx', 33554432);
@@ -234,7 +236,7 @@ INSERT INTO ao_partial_scan4 SELECT 1, j FROM generate_series(1, 32767) j;
 INSERT INTO ao_partial_scan4 SELECT 20, j FROM generate_series(1, 1) j;
 
 -- Doing an index build will result in scanning the whole relation.
-SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid)
+SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid, current_setting('gp_session_id')::int)
   FROM gp_segment_configuration WHERE content = 1 AND role = 'p';
 CREATE INDEX ON ao_partial_scan4 USING brin(i) WITH (pages_per_range = 1);
 SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'status', dbid)
@@ -256,7 +258,7 @@ SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'reset', d
 -- Summarizing 33554433 will map to a hole between block directory entries, so
 -- we will start our scan from the entry preceding the hole. So, we will scan
 -- the last two varblocks.
-SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid)
+SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid, current_setting('gp_session_id')::int)
   FROM gp_segment_configuration WHERE content = 1 AND role = 'p';
 SELECT brin_summarize_range('ao_partial_scan4_i_idx', 33554433);
 SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'status', dbid)
@@ -306,7 +308,7 @@ CREATE TABLE aoco_partial_scan1(d int, i int, j int2) USING ao_column DISTRIBUTE
 2: COMMIT;
 
 -- Doing an index build will result in scanning the relation whole.
-SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid)
+SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid, current_setting('gp_session_id')::int)
   FROM gp_segment_configuration WHERE content = 1 AND role = 'p';
 CREATE INDEX ON aoco_partial_scan1 USING brin(i, j) WITH (pages_per_range = 3);
 SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'status', dbid)
@@ -337,7 +339,7 @@ ORDER BY 1,2,3;
 
 -- Now summarize these desummarized ranges piecemeal and check that we scan only
 -- a subset of the blocks each time.
-SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid)
+SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid, current_setting('gp_session_id')::int)
   FROM gp_segment_configuration WHERE content = 1 AND role = 'p';
 SELECT brin_summarize_range('aoco_partial_scan1_i_j_idx', 33554432);
 SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'status', dbid)
@@ -349,7 +351,7 @@ SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'reset', d
 1U: SELECT * FROM brin_page_items(get_raw_page('aoco_partial_scan1_i_j_idx', 2), 'aoco_partial_scan1_i_j_idx');
 1U: SELECT * FROM verify_rownum_vs_values('aoco_partial_scan1_i_j_idx', 1);
 
-SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid)
+SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid, current_setting('gp_session_id')::int)
   FROM gp_segment_configuration WHERE content = 1 AND role = 'p';
 SELECT brin_summarize_range('aoco_partial_scan1_i_j_idx', 33554438);
 SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'status', dbid)
@@ -361,7 +363,7 @@ SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'reset', d
 1U: SELECT * FROM brin_page_items(get_raw_page('aoco_partial_scan1_i_j_idx', 2), 'aoco_partial_scan1_i_j_idx');
 1U: SELECT * FROM verify_rownum_vs_values('aoco_partial_scan1_i_j_idx', 1);
 
-SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid)
+SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid, current_setting('gp_session_id')::int)
   FROM gp_segment_configuration WHERE content = 1 AND role = 'p';
 SELECT brin_summarize_range('aoco_partial_scan1_i_j_idx', 33554471);
 SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'status', dbid)
@@ -375,7 +377,7 @@ SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'reset', d
 
 -- A similar result is expected from scanning the first range in seg2, as for
 -- the first range in seg1.
-SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid)
+SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid, current_setting('gp_session_id')::int)
   FROM gp_segment_configuration WHERE content = 1 AND role = 'p';
 SELECT brin_summarize_range('aoco_partial_scan1_i_j_idx', 67108867);
 SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'status', dbid)
@@ -401,7 +403,7 @@ INSERT INTO aoco_partial_scan2 SELECT 20, k, 200 FROM generate_series(1, 32768) 
 ABORT;
 
 -- Doing an index build will result in scanning the committed rows only.
-SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid)
+SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid, current_setting('gp_session_id')::int)
   FROM gp_segment_configuration WHERE content = 1 AND role = 'p';
 CREATE INDEX ON aoco_partial_scan2 USING brin(i, j) WITH (pages_per_range = 1);
 SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'status', dbid)
@@ -425,7 +427,7 @@ SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'reset', d
 -- as the index build). In other words, we will scan an equal number of
 -- varblocks as there are block directory entries, for col = (i, j) starting
 -- from entry_no = 0.
-SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid)
+SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid, current_setting('gp_session_id')::int)
   FROM gp_segment_configuration WHERE content = 1 AND role = 'p';
 SELECT brin_summarize_range('aoco_partial_scan2_i_j_idx', 33554432);
 SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'status', dbid)
@@ -436,7 +438,7 @@ SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'reset', d
 -- The start of 33554433 falls into a hole at the end of the segfile. In this
 -- case we will start our scan from the last block directory entry and will
 -- read that one varblock each for col = (i, j).
-SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid)
+SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid, current_setting('gp_session_id')::int)
   FROM gp_segment_configuration WHERE content = 1 AND role = 'p';
 SELECT brin_summarize_range('aoco_partial_scan2_i_j_idx', 33554433);
 SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'status', dbid)
@@ -461,7 +463,7 @@ ABORT;
 INSERT INTO aoco_partial_scan3 SELECT 20, k, k/32768 FROM generate_series(1, 32768 * 3) k;
 
 -- Doing an index build will result in scanning the committed rows only.
-SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid)
+SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid, current_setting('gp_session_id')::int)
   FROM gp_segment_configuration WHERE content = 1 AND role = 'p';
 CREATE INDEX ON aoco_partial_scan3 USING brin(i, j) WITH (pages_per_range = 3);
 SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'status', dbid)
@@ -489,7 +491,7 @@ SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'reset', d
     WHERE columngroup_no IN (1, 2) AND
           first_row_no < ((33554435 - 33554432) * 32768) ORDER BY 1,2,3,4,5;
 
-SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid)
+SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid, current_setting('gp_session_id')::int)
   FROM gp_segment_configuration WHERE content = 1 AND role = 'p';
 SELECT brin_summarize_range('aoco_partial_scan3_i_j_idx', 33554432);
 SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'status', dbid)
@@ -513,7 +515,7 @@ INSERT INTO aoco_partial_scan4 SELECT 1 FROM generate_series(1, 32767);
 INSERT INTO aoco_partial_scan4 SELECT 20 FROM generate_series(1, 1);
 
 -- Doing an index build will result in scanning the whole relation.
-SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid)
+SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid, current_setting('gp_session_id')::int)
   FROM gp_segment_configuration WHERE content = 1 AND role = 'p';
 CREATE INDEX ON aoco_partial_scan4 USING brin(i) WITH (pages_per_range = 1);
 SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'status', dbid)
@@ -535,7 +537,7 @@ SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'reset', d
 -- Summarizing 33554433 will map to a hole between block directory entries, so
 -- we will start our scan from the entry preceding the hole. So, we will scan
 -- the last two varblocks
-SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid)
+SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid, current_setting('gp_session_id')::int)
   FROM gp_segment_configuration WHERE content = 1 AND role = 'p';
 SELECT brin_summarize_range('aoco_partial_scan4_i_idx', 33554433);
 SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'status', dbid)
@@ -563,7 +565,7 @@ ALTER TABLE aoco_partial_scan5 ADD COLUMN j int DEFAULT 10;
 -- But the new column won't have any blocks to scan.
 -- The number of scanned blocks equal to the total number of blocks of the
 -- table shown by gp_toolkit.__gp_aoblkdir later.
-SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid)
+SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid, current_setting('gp_session_id')::int)
   FROM gp_segment_configuration WHERE content = 1 AND role = 'p';
 CREATE INDEX ON aoco_partial_scan5 USING brin(i, j) WITH (pages_per_range = 3);
 SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'status', dbid)
@@ -579,7 +581,7 @@ SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'reset', d
 
 -- Second index built only on column j. The block count should be the same as 
 -- the first index because we'll use the first column as the anchor column.
-SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid)
+SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid, current_setting('gp_session_id')::int)
   FROM gp_segment_configuration WHERE content = 1 AND role = 'p';
 CREATE INDEX ON aoco_partial_scan5 USING brin(j) WITH (pages_per_range = 3);
 SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'status', dbid)
@@ -628,7 +630,7 @@ SELECT brin_summarize_range('aoco_partial_scan5_j_idx', 33554432);
 CREATE TABLE count_proj(a int, b bigint, c int2) USING ao_column;
 INSERT INTO count_proj SELECT i,i,i%32768 FROM generate_series(1,1000000) i;
 
-SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid)
+SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid, current_setting('gp_session_id')::int)
   FROM gp_segment_configuration WHERE content = 1 AND role = 'p';
 SELECT count(a) FROM count_proj;
 SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'status', dbid)
@@ -636,7 +638,7 @@ SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'status', 
 SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'reset', dbid)
   FROM gp_segment_configuration WHERE content = 1 AND role = 'p';
 
-SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid)
+SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid, current_setting('gp_session_id')::int)
   FROM gp_segment_configuration WHERE content = 1 AND role = 'p';
 SELECT count(b) FROM count_proj;
 SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'status', dbid)
@@ -644,7 +646,7 @@ SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'status', 
 SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'reset', dbid)
   FROM gp_segment_configuration WHERE content = 1 AND role = 'p';
 
-SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid)
+SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid, current_setting('gp_session_id')::int)
   FROM gp_segment_configuration WHERE content = 1 AND role = 'p';
 SELECT count(c) FROM count_proj;
 SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'status', dbid)
@@ -653,7 +655,7 @@ SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'reset', d
   FROM gp_segment_configuration WHERE content = 1 AND role = 'p';
 
 -- should match count(c), the smallest column
-SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid)
+SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'skip', '', '', '', 1, -1, 0, dbid, current_setting('gp_session_id')::int)
   FROM gp_segment_configuration WHERE content = 1 AND role = 'p';
 SELECT count(*) FROM count_proj;
 SELECT gp_inject_fault('AppendOnlyStorageRead_ReadNextBlock_success', 'status', dbid)
