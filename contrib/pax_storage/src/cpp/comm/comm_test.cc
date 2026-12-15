@@ -59,7 +59,10 @@ TEST_F(CommTest, TestDeleteOperator) {
 
 
 TEST_F(CommTest, TestNewOperator) {
-  auto obj = new bool[0];
+  // Use a non-constant zero size so GCC 14 -Werror=alloc-size does not reject
+  // this intentional zero-length allocation check.
+  volatile size_t zero_size = 0;
+  auto obj = new bool[zero_size];
   ASSERT_NE(obj, nullptr);
   delete[] obj;
 
