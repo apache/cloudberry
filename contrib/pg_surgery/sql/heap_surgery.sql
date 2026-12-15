@@ -83,6 +83,17 @@ create view vw as select 1;
 select heap_force_kill('vw'::regclass, ARRAY['(0, 1)']::tid[]);
 select heap_force_freeze('vw'::regclass, ARRAY['(0, 1)']::tid[]);
 
+-- Killing tuples on a frozen page clears both VM marks exactly once.
+create temp table vm_surgery (a int);
+insert into vm_surgery values (1), (2);
+vacuum freeze vm_surgery;
+select heap_force_kill('vm_surgery'::regclass, ARRAY['(0, 1)']::tid[]);
+select heap_force_kill('vm_surgery'::regclass, ARRAY['(0, 2)']::tid[]);
+select pg_stat_force_next_flush();
+select visible_page_marks_cleared, frozen_page_marks_cleared
+  from pg_stat_all_tables where relid = 'vm_surgery'::regclass;
+drop table vm_surgery;
+
 -- cleanup.
 drop view vw;
 drop extension pg_surgery;

@@ -53,7 +53,8 @@ CPhysicalCTEConsumer::CPhysicalCTEConsumer(CMemoryPool *mp, ULONG id,
 	// producer pruned (that would run past the shared tuple) nor decide what to
 	// keep from its own per-column usage. Drive the consumer's kept set from the
 	// producer's used mask, which is the single source of truth. When the
-	// producer was not pruned (mask is NULL) fall back to the previous behavior.
+	// producer was not pruned (mask is NULL) its shared scan emits every column,
+	// so the consumer must keep every column as well.
 	CCTEInfo *pcteinfo = COptCtxt::PoctxtFromTLS()->Pcteinfo();
 	CLogicalCTEProducer *popProducer =
 		CLogicalCTEProducer::PopConvert(pcteinfo->PexprCTEProducer(m_id)->Pop());
@@ -63,9 +64,7 @@ CPhysicalCTEConsumer::CPhysicalCTEConsumer(CMemoryPool *mp, ULONG id,
 
 	for (ULONG index = 0; index < colref_size; index++) {
 		CColRef *col_ref = (*colref_array)[index];
-		BOOL kept = (nullptr != producer_umask)
-						? producer_umask[index]
-						: (col_ref->GetUsage(true, true) == CColRef::EUsed);
+		BOOL kept = (nullptr == producer_umask) || producer_umask[index];
 		if (kept) {
 			m_pdrgpcr->Append(col_ref);
 			m_pidxmap->Append(GPOS_NEW(m_mp) ULONG(index));

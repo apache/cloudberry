@@ -49,6 +49,10 @@ typedef struct KeyArray
 	int32		maxvalues;		/* allocated size of arrays */
 } KeyArray;
 
+static void ginInsertCleanupInternal(GinState *ginstate, bool full_clean,
+									 bool fill_fsm, bool forceCleanup,
+									 bool is_analyze, IndexBulkDeleteResult *stats);
+
 
 /*
  * Build a pending-list page from the given array of tuples, and write it out.
@@ -780,6 +784,25 @@ ginInsertCleanup(GinState *ginstate, bool full_clean,
 				 bool fill_fsm, bool forceCleanup,
 				 IndexBulkDeleteResult *stats)
 {
+	ginInsertCleanupInternal(ginstate, full_clean, fill_fsm, forceCleanup,
+							 false, stats);
+}
+
+/*
+ * Attribute pending-list cleanup by auto-analyze to ANALYZE progress, without
+ * changing the upstream ginInsertCleanup() interface used by extensions.
+ */
+void
+ginInsertCleanupForAnalyze(GinState *ginstate, IndexBulkDeleteResult *stats)
+{
+	ginInsertCleanupInternal(ginstate, false, true, true, true, stats);
+}
+
+static void
+ginInsertCleanupInternal(GinState *ginstate, bool full_clean,
+						 bool fill_fsm, bool forceCleanup, bool is_analyze,
+						 IndexBulkDeleteResult *stats)
+{
 	Relation	index = ginstate->index;
 	Buffer		metabuffer,
 				buffer;
@@ -891,7 +914,7 @@ ginInsertCleanup(GinState *ginstate, bool full_clean,
 		 */
 		processPendingPage(&accum, &datums, page, FirstOffsetNumber);
 
-		vacuum_delay_point();
+		vacuum_delay_point(is_analyze);
 
 		/*
 		 * Is it time to flush memory to disk?	Flush if we are at the end of
@@ -928,7 +951,7 @@ ginInsertCleanup(GinState *ginstate, bool full_clean,
 			{
 				ginEntryInsert(ginstate, attnum, key, category,
 							   list, nlist, NULL);
-				vacuum_delay_point();
+				vacuum_delay_point(is_analyze);
 			}
 
 			/*
@@ -1001,7 +1024,7 @@ ginInsertCleanup(GinState *ginstate, bool full_clean,
 		/*
 		 * Read next page in pending list
 		 */
-		vacuum_delay_point();
+		vacuum_delay_point(is_analyze);
 		buffer = ReadBuffer(index, blkno);
 		LockBuffer(buffer, GIN_SHARE);
 		page = BufferGetPage(buffer);

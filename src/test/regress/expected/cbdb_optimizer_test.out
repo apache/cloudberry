@@ -231,31 +231,27 @@ SET enable_indexscan TO OFF;
 SET enable_bitmapscan TO OFF;
 EXPLAIN (COSTS OFF)
 SELECT * FROM ao_tbl ORDER BY b LIMIT 1;
-                   QUERY PLAN                   
-------------------------------------------------
+                        QUERY PLAN                         
+-----------------------------------------------------------
  Limit
    ->  Gather Motion 3:1  (slice1; segments: 3)
          Merge Key: b
          ->  Limit
-               ->  Sort
-                     Sort Key: b
-                     ->  Seq Scan on ao_tbl
+               ->  Index Scan using ao_tbl_b_idx on ao_tbl
  Optimizer: Postgres query optimizer
-(8 rows)
+(6 rows)
 
 EXPLAIN (COSTS OFF)
 SELECT * FROM aocs_tbl ORDER BY b LIMIT 1;
-                   QUERY PLAN                   
-------------------------------------------------
+                          QUERY PLAN                           
+---------------------------------------------------------------
  Limit
    ->  Gather Motion 3:1  (slice1; segments: 3)
          Merge Key: b
          ->  Limit
-               ->  Sort
-                     Sort Key: b
-                     ->  Seq Scan on aocs_tbl
+               ->  Index Scan using aocs_tbl_b_idx on aocs_tbl
  Optimizer: Postgres query optimizer
-(8 rows)
+(6 rows)
 
 -- Cleanup
 DROP TABLE ao_tbl, aocs_tbl;

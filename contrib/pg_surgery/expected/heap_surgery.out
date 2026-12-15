@@ -175,6 +175,36 @@ DETAIL:  This operation is not supported for views.
 select heap_force_freeze('vw'::regclass, ARRAY['(0, 1)']::tid[]);
 ERROR:  cannot operate on relation "vw"
 DETAIL:  This operation is not supported for views.
+-- Killing tuples on a frozen page clears both VM marks exactly once.
+create temp table vm_surgery (a int);
+insert into vm_surgery values (1), (2);
+vacuum freeze vm_surgery;
+select heap_force_kill('vm_surgery'::regclass, ARRAY['(0, 1)']::tid[]);
+ heap_force_kill 
+-----------------
+ 
+(1 row)
+
+select heap_force_kill('vm_surgery'::regclass, ARRAY['(0, 2)']::tid[]);
+ heap_force_kill 
+-----------------
+ 
+(1 row)
+
+select pg_stat_force_next_flush();
+ pg_stat_force_next_flush 
+--------------------------
+ 
+(1 row)
+
+select visible_page_marks_cleared, frozen_page_marks_cleared
+  from pg_stat_all_tables where relid = 'vm_surgery'::regclass;
+ visible_page_marks_cleared | frozen_page_marks_cleared 
+----------------------------+---------------------------
+                          1 |                         1
+(1 row)
+
+drop table vm_surgery;
 -- cleanup.
 drop view vw;
 drop extension pg_surgery;

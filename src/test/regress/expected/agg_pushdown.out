@@ -115,8 +115,8 @@ SET enable_seqscan TO off;
 EXPLAIN (VERBOSE on, COSTS off)
 SELECT p.i, avg(c1.v) FROM agg_pushdown_parent AS p JOIN agg_pushdown_child1
 AS c1 ON c1.parent = p.i GROUP BY p.i;
-                                                                                      QUERY PLAN                                                                                       
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                          QUERY PLAN                                                                          
+--------------------------------------------------------------------------------------------------------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
    Output: p.i, (avg(c1.v))
    ->  Finalize HashAggregate
@@ -125,63 +125,58 @@ AS c1 ON c1.parent = p.i GROUP BY p.i;
          ->  Redistribute Motion 3:3  (slice2; segments: 3)
                Output: p.i, (PARTIAL avg(c1.v))
                Hash Key: p.i
-               ->  Partial GroupAggregate
+               ->  Streaming Partial HashAggregate
                      Output: p.i, PARTIAL avg(c1.v)
                      Group Key: p.i
-                     ->  Merge Join
+                     ->  Hash Join
                            Output: p.i, c1.v
-                           Merge Cond: (p.i = c1.parent)
-                           ->  Sort
+                           Hash Cond: (c1.parent = p.i)
+                           ->  Seq Scan on public.agg_pushdown_child1 c1
+                                 Output: c1.j, c1.parent, c1.v
+                           ->  Hash
                                  Output: p.i
-                                 Sort Key: p.i
                                  ->  Broadcast Motion 3:3  (slice3; segments: 3)
                                        Output: p.i
                                        ->  Seq Scan on public.agg_pushdown_parent p
                                              Output: p.i
-                           ->  Sort
-                                 Output: c1.v, c1.parent
-                                 Sort Key: c1.parent
-                                 ->  Seq Scan on public.agg_pushdown_child1 c1
-                                       Output: c1.v, c1.parent
  Settings: enable_hashjoin = 'on', enable_mergejoin = 'on', enable_nestloop = 'on', enable_parallel = 'off', enable_seqscan = 'off', gp_enable_agg_pushdown = 'off', optimizer = 'off'
  Optimizer: Postgres query optimizer
-(28 rows)
+(24 rows)
 
 SET gp_enable_agg_pushdown TO on;
 EXPLAIN (VERBOSE on, COSTS off)
 SELECT p.i, avg(c1.v) FROM agg_pushdown_parent AS p JOIN agg_pushdown_child1
 AS c1 ON c1.parent = p.i GROUP BY p.i;
-                                                                                      QUERY PLAN                                                                                      
---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                         QUERY PLAN                                                                          
+-------------------------------------------------------------------------------------------------------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
    Output: p.i, (avg(c1.v))
-   ->  Finalize HashAggregate
+   ->  Finalize GroupAggregate
          Output: p.i, avg(c1.v)
          Group Key: p.i
-         ->  Redistribute Motion 3:3  (slice2; segments: 3)
+         ->  Sort
                Output: p.i, (PARTIAL avg(c1.v))
-               Hash Key: p.i
-               ->  Merge Join
+               Sort Key: p.i
+               ->  Redistribute Motion 3:3  (slice2; segments: 3)
                      Output: p.i, (PARTIAL avg(c1.v))
-                     Merge Cond: (p.i = c1.parent)
-                     ->  Sort
-                           Output: p.i
-                           Sort Key: p.i
+                     Hash Key: p.i
+                     ->  Hash Join
+                           Output: p.i, (PARTIAL avg(c1.v))
+                           Hash Cond: (p.i = c1.parent)
                            ->  Broadcast Motion 3:3  (slice3; segments: 3)
                                  Output: p.i
                                  ->  Seq Scan on public.agg_pushdown_parent p
                                        Output: p.i
-                     ->  Sort
-                           Output: c1.parent, (PARTIAL avg(c1.v))
-                           Sort Key: c1.parent
-                           ->  Partial HashAggregate
-                                 Output: c1.parent, PARTIAL avg(c1.v)
-                                 Group Key: c1.parent
-                                 ->  Seq Scan on public.agg_pushdown_child1 c1
-                                       Output: c1.j, c1.parent, c1.v
+                           ->  Hash
+                                 Output: c1.parent, (PARTIAL avg(c1.v))
+                                 ->  Partial HashAggregate
+                                       Output: c1.parent, PARTIAL avg(c1.v)
+                                       Group Key: c1.parent
+                                       ->  Seq Scan on public.agg_pushdown_child1 c1
+                                             Output: c1.j, c1.parent, c1.v
  Settings: enable_hashjoin = 'on', enable_mergejoin = 'on', enable_nestloop = 'on', enable_parallel = 'off', enable_seqscan = 'off', gp_enable_agg_pushdown = 'on', optimizer = 'off'
  Optimizer: Postgres query optimizer
-(28 rows)
+(27 rows)
 
 SET enable_seqscan TO on;
 -- Join "c1" to "p.x" column, i.e. one that is not in the GROUP BY clause. The
@@ -399,32 +394,35 @@ EXPLAIN (VERBOSE on, COSTS off)
 SELECT p.i, avg(c1.v + c2.v) FROM agg_pushdown_parent AS p JOIN
 agg_pushdown_child1 AS c1 ON c1.parent = p.i JOIN agg_pushdown_child2 AS c2 ON
 c2.parent = p.i WHERE c1.j = c2.k GROUP BY p.i;
-                                                                                       QUERY PLAN                                                                                       
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                          QUERY PLAN                                                                           
+---------------------------------------------------------------------------------------------------------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
    Output: p.i, (avg((c1.v + c2.v)))
-   ->  HashAggregate
+   ->  Finalize HashAggregate
          Output: p.i, avg((c1.v + c2.v))
          Group Key: p.i
          ->  Redistribute Motion 3:3  (slice2; segments: 3)
-               Output: p.i, c1.v, c2.v
+               Output: p.i, (PARTIAL avg((c1.v + c2.v)))
                Hash Key: p.i
                ->  Merge Join
-                     Output: p.i, c1.v, c2.v
+                     Output: p.i, (PARTIAL avg((c1.v + c2.v)))
                      Merge Cond: (c1.parent = p.i)
-                     ->  Merge Join
-                           Output: c1.v, c1.parent, c2.v, c2.parent
-                           Merge Cond: ((c1.parent = c2.parent) AND (c1.j = c2.k))
-                           ->  Sort
-                                 Output: c1.v, c1.parent, c1.j
-                                 Sort Key: c1.parent, c1.j
-                                 ->  Seq Scan on public.agg_pushdown_child1 c1
+                     ->  Partial GroupAggregate
+                           Output: c1.parent, c2.parent, PARTIAL avg((c1.v + c2.v))
+                           Group Key: c1.parent
+                           ->  Merge Join
+                                 Output: c1.v, c1.parent, c2.v, c2.parent
+                                 Merge Cond: ((c1.parent = c2.parent) AND (c1.j = c2.k))
+                                 ->  Sort
                                        Output: c1.v, c1.parent, c1.j
-                           ->  Sort
-                                 Output: c2.v, c2.parent, c2.k
-                                 Sort Key: c2.parent, c2.k
-                                 ->  Seq Scan on public.agg_pushdown_child2 c2
+                                       Sort Key: c1.parent, c1.j
+                                       ->  Seq Scan on public.agg_pushdown_child1 c1
+                                             Output: c1.v, c1.parent, c1.j
+                                 ->  Sort
                                        Output: c2.v, c2.parent, c2.k
+                                       Sort Key: c2.parent, c2.k
+                                       ->  Seq Scan on public.agg_pushdown_child2 c2
+                                             Output: c2.v, c2.parent, c2.k
                      ->  Sort
                            Output: p.i
                            Sort Key: p.i
@@ -434,7 +432,7 @@ c2.parent = p.i WHERE c1.j = c2.k GROUP BY p.i;
                                        Output: p.i
  Settings: enable_hashjoin = 'off', enable_mergejoin = 'on', enable_nestloop = 'off', enable_parallel = 'off', enable_seqscan = 'off', gp_enable_agg_pushdown = 'on', optimizer = 'off'
  Optimizer: Postgres query optimizer
-(33 rows)
+(36 rows)
 
 SET enable_seqscan TO on;
 -- Clear tables
@@ -1039,50 +1037,47 @@ SELECT t1.c, sum(t1.a)
 	FROM pagg_pd t1 JOIN pagg_pd t2 ON t1.c < t2.c
 	GROUP BY t1.c
 	ORDER BY 1, 2;
-                                                                                          QUERY PLAN                                                                                           
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                              QUERY PLAN                                                                                                              
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
    Output: t1.c, (sum(t1.a))
    Merge Key: t1.c, (sum(t1.a))
    ->  Sort
          Output: t1.c, (sum(t1.a))
          Sort Key: t1.c, (sum(t1.a))
-         ->  Finalize GroupAggregate
+         ->  Finalize HashAggregate
                Output: t1.c, sum(t1.a)
                Group Key: t1.c
-               ->  Sort
+               ->  Redistribute Motion 3:3  (slice2; segments: 3)
                      Output: t1.c, (PARTIAL sum(t1.a))
-                     Sort Key: t1.c
-                     ->  Redistribute Motion 3:3  (slice2; segments: 3)
+                     Hash Key: t1.c
+                     ->  Nested Loop
                            Output: t1.c, (PARTIAL sum(t1.a))
-                           Hash Key: t1.c
-                           ->  Nested Loop
+                           Join Filter: (t1.c < t2.c)
+                           ->  Broadcast Motion 3:3  (slice3; segments: 3)
                                  Output: t1.c, (PARTIAL sum(t1.a))
-                                 Join Filter: (t1.c < t2.c)
-                                 ->  Broadcast Motion 3:3  (slice3; segments: 3)
-                                       Output: t1.c, (PARTIAL sum(t1.a))
-                                       ->  Partial HashAggregate
-                                             Output: t1.c, PARTIAL sum(t1.a)
-                                             Group Key: t1.c
-                                             ->  Append
-                                                   ->  Seq Scan on public.pagg_pd_p1 t1_1
-                                                         Output: t1_1.c, t1_1.a
-                                                   ->  Seq Scan on public.pagg_pd_p2 t1_2
-                                                         Output: t1_2.c, t1_2.a
-                                                   ->  Seq Scan on public.pagg_pd_p3 t1_3
-                                                         Output: t1_3.c, t1_3.a
-                                 ->  Materialize
-                                       Output: t2.c
+                                 ->  Partial HashAggregate
+                                       Output: t1.c, PARTIAL sum(t1.a)
+                                       Group Key: t1.c
                                        ->  Append
-                                             ->  Seq Scan on public.pagg_pd_p1 t2_1
-                                                   Output: t2_1.c
-                                             ->  Seq Scan on public.pagg_pd_p2 t2_2
-                                                   Output: t2_2.c
-                                             ->  Seq Scan on public.pagg_pd_p3 t2_3
-                                                   Output: t2_3.c
+                                             ->  Seq Scan on public.pagg_pd_p1 t1_1
+                                                   Output: t1_1.c, t1_1.a
+                                             ->  Seq Scan on public.pagg_pd_p2 t1_2
+                                                   Output: t1_2.c, t1_2.a
+                                             ->  Seq Scan on public.pagg_pd_p3 t1_3
+                                                   Output: t1_3.c, t1_3.a
+                           ->  Materialize
+                                 Output: t2.c
+                                 ->  Append
+                                       ->  Seq Scan on public.pagg_pd_p1 t2_1
+                                             Output: t2_1.c
+                                       ->  Seq Scan on public.pagg_pd_p2 t2_2
+                                             Output: t2_2.c
+                                       ->  Seq Scan on public.pagg_pd_p3 t2_3
+                                             Output: t2_3.c
  Settings: enable_hashjoin = 'on', enable_incremental_sort = 'off', enable_mergejoin = 'off', enable_nestloop = 'off', enable_seqscan = 'on', gp_enable_agg_pushdown = 'on', optimizer = 'off'
  Optimizer: Postgres query optimizer
-(41 rows)
+(38 rows)
 
 SELECT t1.c, sum(t1.a)
 	FROM pagg_pd t1 JOIN pagg_pd t2 ON t1.c < t2.c
@@ -1126,40 +1121,37 @@ SELECT t1.c, sum(t1.a)
 	FROM pagg_pd t1 JOIN pagg_pd t2 ON t1.c < t2.c
 	GROUP BY t1.c
 	ORDER BY 1, 2;
-                                                                                          QUERY PLAN                                                                                           
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                              QUERY PLAN                                                                                                              
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
    Output: t1.c, (sum(t1.a))
    Merge Key: t1.c, (sum(t1.a))
    ->  Sort
          Output: t1.c, (sum(t1.a))
          Sort Key: t1.c, (sum(t1.a))
-         ->  Finalize GroupAggregate
+         ->  Finalize HashAggregate
                Output: t1.c, sum(t1.a)
                Group Key: t1.c
-               ->  Sort
+               ->  Redistribute Motion 3:3  (slice2; segments: 3)
                      Output: t1.c, (PARTIAL sum(t1.a))
-                     Sort Key: t1.c
-                     ->  Redistribute Motion 3:3  (slice2; segments: 3)
+                     Hash Key: t1.c
+                     ->  Nested Loop
                            Output: t1.c, (PARTIAL sum(t1.a))
-                           Hash Key: t1.c
-                           ->  Nested Loop
+                           Join Filter: (t1.c < t2.c)
+                           ->  Broadcast Motion 3:3  (slice3; segments: 3)
                                  Output: t1.c, (PARTIAL sum(t1.a))
-                                 Join Filter: (t1.c < t2.c)
-                                 ->  Broadcast Motion 3:3  (slice3; segments: 3)
-                                       Output: t1.c, (PARTIAL sum(t1.a))
-                                       ->  Partial HashAggregate
-                                             Output: t1.c, PARTIAL sum(t1.a)
-                                             Group Key: t1.c
-                                             ->  Seq Scan on public.pagg_pd t1
-                                                   Output: t1.a, t1.b, t1.c, t1.d
-                                 ->  Materialize
+                                 ->  Partial HashAggregate
+                                       Output: t1.c, PARTIAL sum(t1.a)
+                                       Group Key: t1.c
+                                       ->  Seq Scan on public.pagg_pd t1
+                                             Output: t1.a, t1.b, t1.c, t1.d
+                           ->  Materialize
+                                 Output: t2.c
+                                 ->  Seq Scan on public.pagg_pd t2
                                        Output: t2.c
-                                       ->  Seq Scan on public.pagg_pd t2
-                                             Output: t2.c
  Settings: enable_hashjoin = 'on', enable_incremental_sort = 'off', enable_mergejoin = 'off', enable_nestloop = 'off', enable_seqscan = 'on', gp_enable_agg_pushdown = 'on', optimizer = 'off'
  Optimizer: Postgres query optimizer
-(31 rows)
+(28 rows)
 
 SELECT t1.c, sum(t1.a)
 	FROM pagg_pd t1 JOIN pagg_pd t2 ON t1.c < t2.c

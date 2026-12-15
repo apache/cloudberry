@@ -519,6 +519,7 @@
 		"optimizer_use_streaming_hashagg",
 		"optimizer_verify_child_opt_memo",
 		"optimizer_xform_bind_threshold",
+		"output_plugin_libraries",
 		"parallel_leader_participation",
 		"parallel_query_use_streaming_hashagg",
 		"parallel_setup_cost",
@@ -623,6 +624,7 @@
 		"track_activities",
 		"track_activity_query_size",
 		"track_commit_timestamp",
+		"track_cost_delay_timing", /* instance-local, like track_io_timing */
 		"track_counts",
 		"track_functions",
 		"track_io_timing",

@@ -91,7 +91,7 @@ GetDirectoryTableTablespace(CreateDirectoryTableStmt *stmt)
 		tablespaceId = GetDefaultTablespace(stmt->base.relation->relpersistence, false);
 
 	if (!OidIsValid(tablespaceId))
-		tablespaceId = tablespaceId ? tablespaceId : MyDatabaseTableSpace;
+		tablespaceId = MyDatabaseTableSpace;
 
 	/* Check permissions except when using database's default */
 	if (OidIsValid(tablespaceId) && tablespaceId != MyDatabaseTableSpace)

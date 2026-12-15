@@ -73,7 +73,6 @@ Feature: gpstart behave tests
           And the role of the mirror on content 0 should be "p"
           And the cluster is returned to a good state
 
-    @concourse_cluster
     @demo_cluster
     Scenario: non-super user 'foouser' can connect to psql database
         Given the database is running
@@ -84,7 +83,6 @@ Feature: gpstart behave tests
          Then psql should return a return code of 0
 
 
-    @concourse_cluster
     @demo_cluster
     Scenario Outline: "gpstart" accepts <test_scenarios> when utility mode is set to <utility_mode>
         Given the database is not running
@@ -105,7 +103,6 @@ Feature: gpstart behave tests
          | non-super user connections | False                   | -U foouser -c '\l'   |
 
 
-    @concourse_cluster
     @demo_cluster
     Scenario Outline: "gpstart -m" accepts <test_scenarios> when utility mode is set to <utility_mode>
         Given the database is not running
@@ -123,7 +120,6 @@ Feature: gpstart behave tests
          | super user connections     | True                    | -c '\l'              |
          | non-super user connections | True                    | -U foouser -c '\l'   |
 
-    @concourse_cluster
     @demo_cluster
     Scenario Outline: "gpstart -m" accepts <test_scenarios> when utility mode is set to <utility_mode>
         Given the database is not running
@@ -139,10 +135,9 @@ Feature: gpstart behave tests
 
      Examples:
          | test_scenarios             | utility_mode            | psql_cmd             | return_code | error_msg                                                                                                                     |
-         | super user connections     | False                   | -c '\l'              | 2           | psql: error: FATAL:  System was started in single node mode - only utility mode connections are allowed          |
-         | non-super user connections | False                   | -U foouser -c '\l'   | 2           | psql: error: FATAL:  System was started in single node mode - only utility mode connections are allowed          |
+         | super user connections     | False                   | -c '\l'              | 2           | FATAL:  System was started in single node mode - only utility mode connections are allowed                                    |
+         | non-super user connections | False                   | -U foouser -c '\l'   | 2           | FATAL:  System was started in single node mode - only utility mode connections are allowed                                    |
 
-    @concourse_cluster
     @demo_cluster
     Scenario Outline: "gpstart -m -R" <database> <test_scenarios> when utility mode is set to <utility_mode>
         Given the database is not running
@@ -158,12 +153,11 @@ Feature: gpstart behave tests
 
       Examples:
          | test_scenarios             | utility_mode            | psql_cmd             | return_code | database      | error_out_state | error_msg                                                                                                                     |
-         | super user connections     | True                    | -c '\l'              | 0           | accepts       | should not      | psql: error: FATAL:  remaining connection slots are reserved for non-replication superuser connections                        |
-         | non-super user connections | True                    | -U foouser -c '\l'   | 2           | rejects       | should          | psql: error: FATAL:  remaining connection slots are reserved for non-replication superuser connections                        |
-         | super user connections     | False                   | -c '\l'              | 2           | accepts       | should          | psql: error: FATAL:  System was started in single node mode - only utility mode connections are allowed          |
-         | non-super user connections | False                   | -U foouser -c '\l'   | 2           | rejects       | should          | psql: error: FATAL:  System was started in single node mode - only utility mode connections are allowed          |
+         | super user connections     | True                    | -c '\l'              | 0           | accepts       | should not      | FATAL:  remaining connection slots are reserved for roles with the SUPERUSER attribute                                        |
+         | non-super user connections | True                    | -U foouser -c '\l'   | 2           | rejects       | should          | FATAL:  remaining connection slots are reserved for roles with the SUPERUSER attribute                                        |
+         | super user connections     | False                   | -c '\l'              | 2           | accepts       | should          | FATAL:  System was started in single node mode - only utility mode connections are allowed                                    |
+         | non-super user connections | False                   | -U foouser -c '\l'   | 2           | rejects       | should          | FATAL:  System was started in single node mode - only utility mode connections are allowed                                    |
 
-    @concourse_cluster
     @demo_cluster
     Scenario Outline: "gpstart -R" <database> <test_scenarios> when utility mode is set to <utility_mode>
         Given the database is not running
@@ -179,12 +173,11 @@ Feature: gpstart behave tests
 
        Examples:
          | test_scenarios             | utility_mode            | psql_cmd             | return_code | database      | error_out_state | error_msg                                                                                                       |
-         | super user connections     | True                    | -c '\l'              | 0           | accepts       | should not      | psql: error: FATAL:  remaining connection slots are reserved for non-replication superuser connections          |
-         | non-super user connections | True                    | -U foouser -c '\l'   | 2           | rejects       | should          | psql: error: FATAL:  remaining connection slots are reserved for non-replication superuser connections          |
-         | super user connections     | False                   | -c '\l'              | 0           | accepts       | should not      | psql: error: FATAL:  remaining connection slots are reserved for non-replication superuser connections          |
-         | non-super user connections | False                   | -U foouser -c '\l'   | 2           | rejects       | should          | psql: error: FATAL:  remaining connection slots are reserved for non-replication superuser connections          |
+         | super user connections     | True                    | -c '\l'              | 0           | accepts       | should not      | FATAL:  remaining connection slots are reserved for roles with the SUPERUSER attribute                          |
+         | non-super user connections | True                    | -U foouser -c '\l'   | 2           | rejects       | should          | FATAL:  remaining connection slots are reserved for roles with the SUPERUSER attribute                          |
+         | super user connections     | False                   | -c '\l'              | 0           | accepts       | should not      | FATAL:  remaining connection slots are reserved for roles with the SUPERUSER attribute                          |
+         | non-super user connections | False                   | -U foouser -c '\l'   | 2           | rejects       | should          | FATAL:  remaining connection slots are reserved for roles with the SUPERUSER attribute                          |
 
-    @concourse_cluster
     @demo_cluster
     Scenario: Removal of non-super user role succeeds
         Given the database is not running

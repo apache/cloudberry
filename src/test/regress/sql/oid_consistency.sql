@@ -447,3 +447,19 @@ exception when others then
 end$$;
 create materialized view mv_14465 as select 1 as c;
 create index on mv_14465 (c) where func_fail_14465(1) > 0;
+
+--
+-- pg_parameter_acl
+--
+create role oid_consistency_param_role;
+grant set on parameter log_statement to oid_consistency_param_role;
+grant alter system on parameter log_connections to oid_consistency_param_role;
+select parname, count(distinct oid) as oids, count(*) > 1 as on_segments
+from (select oid, parname from pg_parameter_acl
+      union all
+      select oid, parname from gp_dist_random('pg_parameter_acl')) foo
+where parname in ('log_statement', 'log_connections')
+group by parname order by parname;
+revoke set on parameter log_statement from oid_consistency_param_role;
+revoke alter system on parameter log_connections from oid_consistency_param_role;
+drop role oid_consistency_param_role;

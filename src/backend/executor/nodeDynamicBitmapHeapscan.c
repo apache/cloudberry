@@ -172,6 +172,12 @@ initNextTableToScan(DynamicBitmapHeapScanState *node)
 		change_varattnos_of_a_varno((Node*)scanState->ps.plan->targetlist, attMap->attnums, node->scanrelid);
 
 		/*
+		 * The recheck qual is evaluated against heap tuples of the
+		 * partition, too. It is always used for lossy bitmaps (e.g. BRIN).
+		 */
+		change_varattnos_of_a_varno((Node*)plan->bitmapheapscan.bitmapqualorig, attMap->attnums, node->scanrelid);
+
+		/*
 		 * Now that the varattno mapping has been changed, change the relation that
 		 * the new varnos correspond to
 		 */

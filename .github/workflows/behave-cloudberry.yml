@@ -49,7 +49,8 @@
 # - **Primary Test Scope**: `gpMgmt/test/behave/mgmt_utils`
 #
 # Notes:
-# - Trigger mode: push, pull_request, and manual `workflow_dispatch`.
+# - Trigger mode: pull_request and manual `workflow_dispatch`. It does not
+#   run on push: a PR runs the same suites before it merges.
 # - Behave tests are split by command to reduce cross-feature environment
 #   pollution.
 # - This workflow currently focuses on single-host CI-compatible Behave tests.
@@ -59,8 +60,6 @@
 name: Apache Cloudberry Behave
 
 on:
-  push:
-    branches: [main, REL_2_STABLE]
   pull_request:
     branches: [main, REL_2_STABLE]
     types: [opened, synchronize, reopened]
@@ -71,6 +70,13 @@ on:
       # gp_stat_replication lives here, and gpstate and gprecoverseg steps
       # query it directly.
       - 'src/backend/catalog/system_views.sql'
+      # The utilities call the functions in segadmin.c to change the segment
+      # configuration and request FTS probes, and wait for the states that
+      # FTS sets.
+      - 'src/backend/utils/gp/**'
+      - 'src/backend/fts/**'
+      # gpcheckcat and the utilities read the catalog tables directly.
+      - 'src/include/catalog/**'
       - '.github/workflows/behave-cloudberry.yml'
   workflow_dispatch:
     inputs:
@@ -127,6 +133,9 @@ jobs:
           #       @concourse_cluster and could be added once they have been
           #       run against a demo cluster.
           #
+          # The @extended scenarios run here too.  They are slow, but they
+          # need only one host, and no other workflow runs them.
+          #
           # An entry with unittest_modules instead of behave_features runs
           # those gpMgmt Python unit test modules.  They need the same Python
           # packages as Behave, so they run here.
@@ -141,24 +150,21 @@ jobs:
               },
               {"test":"ic-behave-gpcheckcat",
                "behave_features":["test/behave/mgmt_utils/gpcheckcat.feature"],
-               "behave_args":"--tags ~@extended --tags ~@not_implemented"
+               "behave_args":"--tags ~@not_implemented"
               },
               {"test":"ic-behave-gpconfig","behave_features":["test/behave/mgmt_utils/gpconfig.feature"]},
               {"test":"ic-behave-gpinitstandby",
                "behave_features":["test/behave/mgmt_utils/gpinitstandby.feature"],
                "behave_args":"--tags ~@concourse_cluster"
               },
-              {"test":"ic-behave-gpinitsystem",
-               "behave_features":["test/behave/mgmt_utils/gpinitsystem.feature"],
-               "behave_args":"--tags ~@extended"
-              },
+              {"test":"ic-behave-gpinitsystem","behave_features":["test/behave/mgmt_utils/gpinitsystem.feature"]},
               {"test":"ic-behave-gpmovemirrors",
                "behave_features":["test/behave/mgmt_utils/gpmovemirrors.feature"],
-               "behave_args":"--tags ~@concourse_cluster --tags ~@extended"
+               "behave_args":"--tags ~@concourse_cluster"
               },
               {"test":"ic-behave-gprecoverseg",
                "behave_features":["test/behave/mgmt_utils/gprecoverseg.feature"],
-               "behave_args":"--tags ~@concourse_cluster --tags ~@extended --tags ~@differential --tags ~@not_implemented"
+               "behave_args":"--tags ~@concourse_cluster --tags ~@differential --tags ~@not_implemented"
               },
               {"test":"ic-behave-gpreload","behave_features":["test/behave/mgmt_utils/gpreload.feature"]},
               {"test":"ic-behave-gpstart",
@@ -176,14 +182,8 @@ jobs:
                "behave_features":["test/behave/mgmt_utils/gpssh.feature"],
                "behave_args":"--tags ~@requires_netem"
               },
-              {"test":"ic-behave-minirepro",
-               "behave_features":["test/behave/mgmt_utils/minirepro.feature"],
-               "behave_args":"--tags ~@extended"
-              },
-              {"test":"ic-behave-replication-slots",
-               "behave_features":["test/behave/mgmt_utils/replication_slots.feature"],
-               "behave_args":"--tags ~@extended"
-              },
+              {"test":"ic-behave-minirepro","behave_features":["test/behave/mgmt_utils/minirepro.feature"]},
+              {"test":"ic-behave-replication-slots","behave_features":["test/behave/mgmt_utils/replication_slots.feature"]},
               {"test":"ic-unit-gpmgmt",
                "unittest_modules":[
                 "gppylib.commands.test.unit.test_unit_base",
