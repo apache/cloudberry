@@ -60,6 +60,10 @@ typedef enum DlErrCode {
 	DL_ERR_OUT_OF_MEMORY,		/* the memory limit, not the machine: Arrow's
 								 * allocations are reserved with the vmem
 								 * tracker, and this is what it refused */
+	DL_ERR_CONFLICT,			/* a concurrent change won: the catalog
+								 * refused a commit made against a version
+								 * that is no longer current, and nothing
+								 * was applied */
 } DlErrCode;
 
 #define DL_ERR_FIELD_LEN	128

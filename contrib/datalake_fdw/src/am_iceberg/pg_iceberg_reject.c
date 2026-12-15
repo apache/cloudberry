@@ -37,8 +37,3 @@ pg_iceberg_not_supported(const char *operation)
 			(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 			 errmsg("iceberg: %s is not supported yet", operation)));
 }
-
-/* ------------------------------------------------------------------------
- * Utility-statement reject matrix (placeholder for the hooks task).
- * ------------------------------------------------------------------------
- */

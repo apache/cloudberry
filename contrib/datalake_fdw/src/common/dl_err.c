@@ -75,6 +75,12 @@ dl_error_sqlstate(DlErrCode code)
 			return ERRCODE_IO_ERROR;
 		case DL_ERR_OUT_OF_MEMORY:
 			return ERRCODE_OUT_OF_MEMORY;
+		case DL_ERR_CONFLICT:
+			/*
+			 * The class a client already knows to retry: the statement lost a
+			 * race, and running it again is the remedy.
+			 */
+			return ERRCODE_T_R_SERIALIZATION_FAILURE;
 	}
 
 	return ERRCODE_INTERNAL_ERROR;
@@ -340,6 +346,8 @@ dl_err_message(DlErrCode code)
 			return "internal error";
 		case DL_ERR_OUT_OF_MEMORY:
 			return "out of memory";
+		case DL_ERR_CONFLICT:
+			return "conflicting concurrent change";
 	}
 
 	return "unknown error";
