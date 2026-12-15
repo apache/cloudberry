@@ -309,7 +309,9 @@ jobs:
                                "gpcontrib/gp_toolkit:installcheck",
                                "gpcontrib/gp_exttable_fdw:installcheck",
                                "gpcontrib/gp_internal_tools:installcheck",
-                               "gpcontrib/pg_hint_plan:installcheck"]
+                               "gpcontrib/pg_hint_plan:installcheck",
+                               "gpcontrib/gp_legacy_string_agg:installcheck",
+                               "gpcontrib/gp_replica_check:installcheck"]
               },
               {"test":"ic-gpfdist",
                "make_configs":["src/bin/gpfdist:installcheck"]
@@ -367,7 +369,12 @@ jobs:
                                "src/test/modules/ssl_passphrase_callback:install installcheck",
                                "src/test/modules/test_custom_rmgrs:install installcheck",
                                "src/test/modules/test_escape:all installcheck",
-                               "src/test/modules/test_misc:installcheck PROVE_TESTS=t/029_vacuum_resource_verbose.pl"]
+                               "src/test/modules/test_misc:installcheck PROVE_TESTS=t/029_vacuum_resource_verbose.pl",
+                               "src/test/modules/test_misc:installcheck PROVE_TESTS=t/001_constraint_validation.pl",
+                               "src/test/modules/test_misc:installcheck PROVE_TESTS=t/002_tablespace.pl",
+                               "src/test/modules/test_misc:install installcheck PROVE_TESTS=t/020_custom_stats_restart.pl",
+                               "src/test/modules/commit_ts:installcheck NO_INSTALLCHECK= REGRESS=",
+                               "src/test/modules/libpq_isbusy_notify:all installcheck"]
               },
               {"test":"ic-pl-modules",
                "make_configs":["src/pl/plperl:installcheck",
