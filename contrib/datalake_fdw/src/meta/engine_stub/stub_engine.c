@@ -95,6 +95,12 @@ static const IcebergMetaEngine stub_engine =
 	.table_exists = stub_table_exists
 };
 
+const IcebergMetaEngine *
+StubMetaEngine(void)
+{
+	return &stub_engine;
+}
+
 DlErrCode
 RegisterStubMetaEngine(void)
 {

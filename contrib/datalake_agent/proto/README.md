@@ -48,8 +48,8 @@ The files use proto3 `optional` fields, so protoc has to be 3.15 or later, or
 3.12 to 3.14 given `--experimental_allow_proto3_optional`; Rocky 9 ships 3.14,
 and later versions accept the flag and ignore it.
 
-The `datalake proto` workflow runs the C++ and the Java gRPC generators on
-every change to these files, with warnings fatal.
+The `proto` job of the `datalake agent` workflow runs the C++ and the Java
+gRPC generators on every change to these files, with warnings fatal.
 
 ## Compatibility
 
@@ -98,7 +98,8 @@ The contract described by these files is version **1.0.0**.  Versions are
 A failed call ends with a `google.rpc.Status` whose details hold one
 `ErrorDetail`. A client branches on `business_code` (`BusinessErrorCode`);
 `code` repeats the gRPC status name, for logs. Nothing in it is a stack trace:
-that stays in the server's log, where `correlation_id` finds it.
+that stays on the server, which logs it, if at all, under the same
+`correlation_id`.
 
 Errors come in two kinds, and `ErrorDetail.retryable` says which. A retryable
 one -- the server unavailable or overloaded, the call timed out -- may go away
@@ -166,6 +167,39 @@ From the wire back to the vtable:
 | `IcebergCatalogService.CommitFileGroups` | `commit_file_groups` |
 | `CatalogManagementService.*` | none: administration, not something a table operation calls; the agent serves it only when configured to |
 | `grpc.health.v1.Health.*` | none: the connection check before any of the above |
+
+## Tables by metadata location
+
+Until a catalog provider serves a request, the agent reaches a table only by
+the exact version a caller names: the Builtin catalog keeps the pointer to a
+table's current metadata file on the coordinator, and sends that file with
+each request.  The version travels the way datalake_fdw sends every option,
+as a request header under the fdw's name, beside the volume's endpoint; the
+volume's keys go in the request's `StorageConfig.credentials`:
+
+| Header | Meaning |
+|---|---|
+| `metadata_location` | the metadata file the request is about; `GetFragmentRequest.metadata_location` says the same where it is set |
+
+`CreateTable` says where a table not yet created goes in
+`CreateTableRequest.location` (a `table_location` header is still read, and
+must agree with it).
+
+- A request with neither names its table by name alone, which only a catalog
+  can resolve; it is answered `UNIMPLEMENTED`, naming the RPC.
+- `CreateTable` writes the table's first metadata file, exclusively: one that
+  is already there is `ALREADY_EXISTS`, unless it was written by an earlier
+  attempt with the same `operation_id`.
+- `TableExists` says whether the file is there.  `DropTable` checks the UUID;
+  with `purge` it deletes what that version reaches, and without it nothing:
+  forgetting the table is the pointer holder's.
+- `Append` and `Update` stage.  `staging_id` is the new metadata file, written
+  next to the base and not made current; the caller makes it current by
+  swapping its pointer from the base to it.  The file's name is derived from
+  the table UUID, the base and `operation_id`, so a retry returns the same
+  file, and a retry against a base that already holds the change returns the
+  base.  `CommitAppend`, `CommitUpdate` and `CommitFileGroups` need a catalog
+  and are answered `UNIMPLEMENTED`.
 
 ## Known limits
 
