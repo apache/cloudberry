@@ -2734,7 +2734,7 @@ AlterDatabaseRefreshColl(AlterDatabaseRefreshCollStmt *stmt)
 		Datum		values[Natts_pg_database] = {0};
 		HeapTuple	newtuple;
 
-		ereport(NOTICE,
+		ereport(Gp_role == GP_ROLE_EXECUTE ? DEBUG1 : NOTICE,
 				(errmsg("changing version from %s to %s",
 						oldversion, newversion)));
 
@@ -2747,7 +2747,7 @@ AlterDatabaseRefreshColl(AlterDatabaseRefreshCollStmt *stmt)
 		heap_freetuple(newtuple);
 	}
 	else
-		ereport(NOTICE,
+		ereport(Gp_role == GP_ROLE_EXECUTE ? DEBUG1 : NOTICE,
 				(errmsg("version has not changed")));
 	UnlockTuple(rel, &tuple->t_self, InplaceUpdateTupleLock);
 
@@ -2758,6 +2758,16 @@ AlterDatabaseRefreshColl(AlterDatabaseRefreshCollStmt *stmt)
 	systable_endscan(scan);
 
 	table_close(rel, NoLock);
+
+	if (Gp_role == GP_ROLE_DISPATCH)
+	{
+		CdbDispatchUtilityStatement((Node *) stmt,
+									DF_CANCEL_ON_ERROR |
+									DF_WITH_SNAPSHOT |
+									DF_NEED_TWO_PHASE,
+									NIL,
+									NULL);
+	}
 
 	return address;
 }
