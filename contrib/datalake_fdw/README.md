@@ -78,6 +78,9 @@ happens to exist on each host separately will produce a table whose files
 exist in several places and nowhere in full.  Nothing checks this; it is
 yours to arrange.
 
+Tables of a Builtin catalog need an S3 volume: `CREATE TABLE` of one on a
+`file://` volume is refused, before anything is written to it.
+
 ## Building with S3 support
 
 S3 needs the AWS SDK for C++.  No distribution packages it, so unless you are
@@ -111,6 +114,137 @@ a prefix that has no SDK in it is an error rather than a silent fallback.
 
 Arrow itself needs no S3 support: this extension does not use Arrow's S3
 filesystem, which is just as well, because no RPM of Arrow is built with it.
+
+## The metadata agent
+
+A lake table's metadata -- which snapshot is current, which files make it up
+-- lives in an Iceberg catalog, and the extension reaches the catalog through
+`datalake_agent`, a service on the same host, over gRPC.  The contract
+between the two is `contrib/datalake_agent/proto`.
+
+| Setting | |
+|---|---|
+| `datalake_fdw.agent_address` | `unix:///path` for the agent's socket on this host -- by default `unix:///tmp/.s.cloudberry-datalake-agent`, where the agent listens unless told otherwise -- or `host:port` for TCP. |
+| `datalake_fdw.agent_token_file` | Required for TCP: a file whose first line is the bearer token.  A file readable by group or others is refused. |
+| `datalake_fdw.agent_tls_ca_file` | For TCP: the certificate authorities the agent's certificate is checked against.  Empty uses the system's. |
+| `datalake_fdw.agent_timeout` | How long each call may take, 30 s by default.  A cancel ends a call at once, whatever this says. |
+
+The first call on a connection asks the agent's health service whether it is
+serving and which contract version it speaks, so an agent this client cannot
+work with is refused, with both versions named, before anything is sent to
+it.  An agent's error is reported with what the agent said about it: its
+message, its error class, and its correlation id.  The id finds the call in
+the agent's log: at the agent's default level, a line with the call's code
+and message, and its stack trace only when the agent logs at DEBUG or the
+failure was unexpected.  A few refusals, such as a wrong bearer token, are
+not logged at the default level; "Logging" in
+`contrib/datalake_agent/README.md` lists them.  While a call is in flight
+the backend shows the wait event `Extension`.
+
+Building the client needs gRPC for C++ and protobuf, with `protoc` and
+`grpc_cpp_plugin`: `grpc-devel`, `grpc-plugins`, `protobuf-devel` and
+`protobuf-compiler` on Rocky and RHEL, from EPEL and CRB.  The stubs are
+generated at build time.  Without gRPC the extension still builds -- the build
+says so -- and every call to the agent then fails with a message saying why.
+`DATALAKE_GRPC=yes` makes a missing gRPC a build error instead.
+
+The regression suite runs the same metadata engine scenarios against the stub
+engine and against the agent, and the agent's plumbing -- handshake, versions,
+errors, deadline, cancel, an agent that is down, TCP -- against a test agent
+under `test/fake_agent` that `make installcheck` starts for the run.  Set
+`DATALAKE_TEST_AGENT_ENDPOINT` to run the scenarios against a real agent
+instead.  The cluster has to be started with
+`datalake_fdw.meta_engine_for_testing = 'stub'`, because the DDL tests run
+where there is no agent.
+
+## Writing and reading lake tables
+
+Tables of a Builtin catalog (`CREATE SERVER ... FOREIGN DATA WRAPPER
+iceberg_catalog_fdw OPTIONS (type 'builtin')`) can be written with `INSERT`,
+`UPDATE` and `DELETE`, and read with any query.
+
+* **Writing.**  Each segment writes the rows it is given as Parquet files
+  under `<base_path>/<schema>/<table>_<oid>/data/`, and starts a new file once
+  one reaches `iceberg.target_file_size` (128 MB by default).  When the
+  statement ends, the coordinator keeps the list of files for the
+  transaction.
+* **Changing rows.**  `UPDATE` and `DELETE` are merge-on-read: the segment
+  a changed row is routed to records its position in its data file, and at
+  the end of the statement writes the positions as an Iceberg position delete
+  file; an `UPDATE` also writes the new row like an `INSERT`.  Every other
+  Iceberg reader applies the deletes the same way.  A row a join matches
+  twice is changed once, as in a heap table.
+* **Transactions.**  Everything a transaction writes to a table is one
+  Iceberg snapshot: when it commits, the coordinator has the agent stage all
+  of its files on the table's current version, and moves the table's pointer
+  to what was staged.  Until then, a statement that reads a table the
+  transaction wrote reads a version staged the same way and kept to the
+  transaction, so every statement reads what the ones before it wrote.  A
+  transaction or savepoint that rolls back takes its files with it.
+  `PREPARE TRANSACTION` of a transaction that wrote a lake table is refused.
+* **Concurrent writers.**  An `UPDATE` or `DELETE` locks the table's pointer
+  before it reads the table, until its transaction ends, so the rows it
+  changes are the current ones and another writer waits for it rather than
+  commit in between.  Under `READ COMMITTED` it waits out a writer that holds
+  the lock and changes what that writer committed.  Under `REPEATABLE READ`
+  and `SERIALIZABLE` the current version has to be the one the transaction's
+  snapshot sees: if another transaction committed one since, the statement
+  fails with a serialization error, as an `UPDATE` of a heap row changed since
+  the snapshot does.  An `INSERT` takes the lock when it commits, and its
+  files go on whatever version is current then, at any isolation level, so
+  concurrent `INSERT`s, which read nothing they could conflict with, queue
+  rather than fail.  The deletes are checked against whatever was committed
+  since the snapshot they were made against; should a writer the lock does
+  not reach have committed something they might have had to see, the commit
+  fails with a serialization error rather than apply them to rows that writer
+  changed.
+* **Reading.**  At each execution the coordinator asks the agent for the
+  files of the table's current version and puts the list in the plan; the
+  segments running the scan divide it between them.  A plan that is kept
+  reads the version current when it runs.  Only the columns a query uses are
+  read, matched to the files' columns by Iceberg field id.
+* **Whose credentials.**  A lake table's files are read and written with its
+  owner's user mapping for the volume, not the querying user's: whoever is
+  granted the table can use it without being given the volume, and the
+  volume's keys are never lent to anyone else.
+* **Numbers.**  `numeric(p,s)` is stored as an Iceberg `decimal(p,s)`, so it
+  needs a declared precision of at most 38 and a scale from 0 to the
+  precision; a `numeric` without one is refused when the table is created --
+  declare the precision, or use `float8`.  `NaN` has no decimal and is refused
+  when written.  A file whose decimal is wider than the column is read value
+  by value, and a value that does not fit the column is an error.
+* **Strings.**  A lake table stores strings and column names as UTF-8, so it
+  can only be created in a UTF-8 database.
+
+| Setting | |
+|---|---|
+| `iceberg.target_file_size` | The size at which a segment starts a new data file, 128 MB by default.  A file closes at a row group boundary, so it may run over by up to one row group. |
+| `iceberg.batch_rows` | Rows per batch between the executor and a data file, 16384 by default. |
+
+Not done yet, and refused before anything is written: `MERGE`,
+`DELETE ... RETURNING`, `SELECT ... FOR UPDATE` or `FOR SHARE`, `UPDATE` or
+`DELETE` of a table with row triggers, `COPY` in either direction
+(`COPY (SELECT ...) TO` works), reading a table with equality delete files
+(which other engines may write), and reading or writing a table of any other
+catalog type.
+
+## Backing up lake tables
+
+`pg_dump` dumps a table's rows with `COPY ... TO`, which a lake table
+refuses, so a `pg_dump` that takes in a lake table holding rows fails.  Dump
+with `--inserts` or `--column-inserts` instead: the rows are written as
+`INSERT` statements, and restoring the dump -- with `psql`, or `pg_restore`
+for an archive format -- writes them through the lake table's own `INSERT`.
+The restored table is a new Iceberg table in its volume, with files of its
+own.
+
+Each `INSERT` of the dump is a transaction of its own, which makes a version
+of the table and data files of its own: 300 rows dumped with `--inserts`
+alone restore as 300 versions and 300 files.  `--rows-per-insert` (1000,
+say) restores them in a few statements instead.  A restore in one
+transaction (`psql --single-transaction`) fails: a segment that joins it
+part way refuses the table access method the dump sets, which the dump's
+`CREATE EXTENSION` made in the same transaction, not yet committed.
 
 ## Writing a storage backend
 
@@ -220,6 +354,23 @@ package as the extension.
   arise there.
 * An upload abandoned by a crashed backend leaves its parts behind.  A bucket
   lifecycle rule that expires incomplete multipart uploads is the usual answer.
+* The files of an `INSERT` that fails, or of a transaction that rolls back,
+  stay in the volume, as do the metadata files of versions that never became
+  current -- among them the versions a transaction staged to read its own
+  writes.  Nothing references them; removing them is the job of an orphan
+  file cleanup that does not exist yet.
+* The deletes of an `UPDATE` or `DELETE` conflict with any rows committed
+  since the snapshot they were made against, wherever those rows are: the
+  check is not narrowed to the rows the statement read.
+  Behind the pointer's lock nothing is committed in between, so this matters
+  only for a writer the lock does not reach.
+* A scan reads every file of the version: the files' statistics are not used
+  to skip any yet, and every row is checked against the query's conditions.
+* A position delete file records no range of the data files it names, so a
+  reader applies each one to every data file older than it, and a segment
+  reads each one that applies to its files.  The rows skipped are right
+  either way; only the reading costs more as deletes accumulate, until a
+  compaction that does not exist yet rewrites them away.
 * Reading and writing through `s3://` costs a backend process about 15 MiB of
   resident memory that `gp_vmem_protect_limit` does not see: the SDK client,
   its connection and one part buffer are allocated by the SDK itself rather
@@ -227,3 +378,33 @@ package as the extension.
   locally, that overhead stays flat as the object grows -- 7.9 MiB for a 2 MB
   file, 14.8 MiB for a 149 MB one -- so it is a per-process constant, not a
   cost per byte.
+* A database that holds lake tables cannot serve as a template.  `CREATE
+  DATABASE ... TEMPLATE` fails with the default strategy, because a lake
+  table has no local files to copy.  With `STRATEGY file_copy` it succeeds,
+  but the copy gets each Builtin table's pointer and not its files, which stay
+  the database's that created the table: the copy refuses to use the table,
+  and dropping it there removes the pointer and leaves the files alone.
+* `DROP TABLE` of a table with `purge_on_drop` deletes the table's files once
+  the drop has committed, and what is still to be deleted is kept only in the
+  memory of the backend that ran it.  A backend that exits between the commit
+  and the purge, or a storage error part-way through it (reported as a
+  warning), leaves the files that were not deleted in the volume, and nothing
+  records them to try again.  Nothing references them any more; removing them
+  is the job of an orphan file cleanup that does not exist yet.
+* Everything a transaction wrote to one table goes to the agent in one
+  request, when the transaction commits or when one of its statements reads
+  the table back, and the client sends at most 64 MiB in a request.  A file
+  takes its path and about 20 bytes more, so with paths of about 100
+  characters that is some 550,000 files to one table in one transaction,
+  fewer with longer paths.  Past it the request fails, and with it the
+  transaction.
+* Before a scan starts, the coordinator reads the whole list of the
+  version's files from the agent and puts it in the plan, which goes to the
+  segments: a version of very many files costs coordinator memory and plan
+  size in proportion, some hundreds of bytes a file.
+* A `DROP TABLE` with `purge_on_drop` removes what the table's current
+  version reaches and the files the dropping transaction wrote, but not the
+  manifests of a version that transaction staged only to read its own
+  writes: an `INSERT`, a `SELECT` of the same table and the `DROP` in one
+  transaction leave that version's manifest list and manifest in the
+  table's `metadata/` directory.

@@ -67,7 +67,9 @@ extern DlErrCode dl_arrow_builder_open(void *tupdesc, DlArrowBuilder *out);
 /*
  * Appends one row.  Varlena values must already be detoasted -- this runs on
  * the C++ side, where a PostgreSQL error would unwind through frames that
- * cannot handle one, so it does not call anything that allocates.
+ * cannot handle one, so it does not call anything that allocates.  For the
+ * same reason a numeric is passed as a pointer to the DlDecimal128 that
+ * dl_decimal_from_numeric() made of it, not as the numeric.
  */
 extern DlErrCode dl_arrow_builder_append(DlArrowBuilder builder,
 										 const Datum *values,

@@ -32,6 +32,7 @@
 #include "access/tableam.h"
 #include "am_iceberg/pg_iceberg_options.h"
 #include "am_iceberg/pg_iceberg_reject.h"
+#include "am_iceberg/pg_iceberg_modify.h"
 #include "fmgr.h"
 
 PG_FUNCTION_INFO_V1(iceberg_am_handler);
@@ -127,13 +128,23 @@ pg_iceberg_index_fetch_tuple(struct IndexFetchTableData *scan pg_attribute_unuse
 	pg_iceberg_not_supported("index access");
 }
 
+/*
+ * The executor asks for the old row of an UPDATE by ctid, to take any column
+ * the plan does not carry from it.  The plan of an UPDATE of a lake table
+ * carries every column (including stored generated columns; see
+ * pg_iceberg_scan.c), and operations that would read the fetched row --
+ * DELETE ... RETURNING, UPDATE/DELETE row triggers, AFTER INSERT row triggers
+ * -- are refused before execution.  A row of nulls satisfies any remaining
+ * fetch call.
+ */
 static bool
 pg_iceberg_tuple_fetch_row_version(Relation rel pg_attribute_unused(),
 								   ItemPointer tid pg_attribute_unused(),
 								   Snapshot snapshot pg_attribute_unused(),
-								   TupleTableSlot *slot pg_attribute_unused())
+								   TupleTableSlot *slot)
 {
-	pg_iceberg_not_supported("tuple fetch by TID");
+	ExecStoreAllNullTuple(slot);
+	return true;
 }
 
 static bool
@@ -166,13 +177,13 @@ pg_iceberg_index_delete_tuples(Relation rel pg_attribute_unused(),
 }
 
 static void
-pg_iceberg_tuple_insert(Relation rel pg_attribute_unused(),
-						TupleTableSlot *slot pg_attribute_unused(),
+pg_iceberg_tuple_insert(Relation rel,
+						TupleTableSlot *slot,
 						CommandId cid pg_attribute_unused(),
 						int options pg_attribute_unused(),
 						struct BulkInsertStateData *bistate pg_attribute_unused())
 {
-	pg_iceberg_not_supported("INSERT");
+	pg_iceberg_exec_insert(rel, slot);
 }
 
 static void
@@ -203,35 +214,38 @@ pg_iceberg_multi_insert(Relation rel pg_attribute_unused(),
 						int options pg_attribute_unused(),
 						struct BulkInsertStateData *bistate pg_attribute_unused())
 {
-	pg_iceberg_not_supported("INSERT");
+	/* Only COPY and CREATE TABLE AS insert in bulk, and both are refused. */
+	pg_iceberg_not_supported("COPY FROM");
 }
 
 static TM_Result
-pg_iceberg_tuple_delete(Relation rel pg_attribute_unused(),
-						ItemPointer tid pg_attribute_unused(),
-						CommandId cid pg_attribute_unused(),
+pg_iceberg_tuple_delete(Relation rel,
+						ItemPointer tid,
+						CommandId cid,
 						Snapshot snapshot pg_attribute_unused(),
 						Snapshot crosscheck pg_attribute_unused(),
 						bool wait pg_attribute_unused(),
-						TM_FailureData *tmfd pg_attribute_unused(),
+						TM_FailureData *tmfd,
 						bool changingPart pg_attribute_unused())
 {
-	pg_iceberg_not_supported("DELETE");
+	return pg_iceberg_exec_delete(rel, tid, cid, tmfd);
 }
 
 static TM_Result
-pg_iceberg_tuple_update(Relation rel pg_attribute_unused(),
-						ItemPointer otid pg_attribute_unused(),
-						TupleTableSlot *slot pg_attribute_unused(),
-						CommandId cid pg_attribute_unused(),
+pg_iceberg_tuple_update(Relation rel,
+						ItemPointer otid,
+						TupleTableSlot *slot,
+						CommandId cid,
 						Snapshot snapshot pg_attribute_unused(),
 						Snapshot crosscheck pg_attribute_unused(),
 						bool wait pg_attribute_unused(),
-						TM_FailureData *tmfd pg_attribute_unused(),
-						LockTupleMode *lockmode pg_attribute_unused(),
-						TU_UpdateIndexes *update_indexes pg_attribute_unused())
+						TM_FailureData *tmfd,
+						LockTupleMode *lockmode,
+						TU_UpdateIndexes *update_indexes)
 {
-	pg_iceberg_not_supported("UPDATE");
+	*lockmode = LockTupleExclusive;
+	*update_indexes = TU_None;
+	return pg_iceberg_exec_update(rel, otid, slot, cid, tmfd);
 }
 
 static TM_Result
@@ -335,7 +349,7 @@ pg_iceberg_relation_acquire_sample_rows(Relation onerel pg_attribute_unused(),
 	/*
 	 * analyze.c uses this callback directly when present and therefore never
 	 * starts a table_beginscan_analyze() scan. This lets ANALYZE succeed as a
-	 * zero-sample no-op while ordinary scans remain unsupported.
+	 * zero-sample no-op (table scans run through the custom scan instead).
 	 */
 	*totalrows = 0;
 	*totaldeadrows = 0;
@@ -425,10 +439,18 @@ pg_iceberg_scan_sample_next_tuple(TableScanDesc scan pg_attribute_unused(),
 }
 
 /*
- * Optional callbacks below remain NULL. Iceberg currently has no local tuple
- * scanning, index, bulk-insert, TOAST, bitmap-scan, DML-state, file-swap, or
- * column-encoding implementation.
+ * The rows a statement writes go to the modify routines (pg_iceberg_modify.c),
+ * validated on the coordinator by dml_init and finished in ExecutorFinish
+ * (so segment file reports arrive before EXPLAIN ANALYZE statistics).
+ * Optional callbacks left NULL below (local scans, indexes, bulk-insert,
+ * TOAST, bitmap-scan, file-swap, column-encoding) are not implemented.
  */
+static void
+pg_iceberg_dml_init(Relation rel, CmdType operation)
+{
+	pg_iceberg_begin_modify(rel, operation);
+}
+
 static const TableAmRoutine pg_iceberg_methods = {
 	.type = T_TableAmRoutine,
 
@@ -494,7 +516,7 @@ static const TableAmRoutine pg_iceberg_methods = {
 	.scan_sample_next_block = pg_iceberg_scan_sample_next_block,
 	.scan_sample_next_tuple = pg_iceberg_scan_sample_next_tuple,
 
-	.dml_init = NULL,
+	.dml_init = pg_iceberg_dml_init,
 	.dml_fini = NULL,
 	.amoptions = pg_iceberg_amoptions,
 	.swap_relation_files = NULL,

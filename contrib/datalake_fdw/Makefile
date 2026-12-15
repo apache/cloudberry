@@ -31,6 +31,13 @@ OBJS = \
 	src/am_iceberg/pg_iceberg_options.o \
 	src/am_iceberg/pg_iceberg_guc.o \
 	src/am_iceberg/pg_iceberg_reject.o \
+	src/am_iceberg/pg_iceberg_schema.o \
+	src/am_iceberg/pg_iceberg_modify.o \
+	src/am_iceberg/pg_iceberg_data_writer.o \
+	src/am_iceberg/pg_iceberg_delete_writer.o \
+	src/am_iceberg/pg_iceberg_tracker.o \
+	src/am_iceberg/pg_iceberg_dispatch.o \
+	src/am_iceberg/pg_iceberg_scan.o \
 	src/iceberg_catalog_fdw/iceberg_catalog_fdw.o \
 	src/iceberg_catalog_fdw/iceberg_catalog_option.o \
 	src/iceberg_volume_fdw/iceberg_volume_fdw.o \
@@ -38,11 +45,14 @@ OBJS = \
 	src/meta/meta_engine_registry.o \
 	src/meta/meta_engine_init.o \
 	src/meta/engine_stub/stub_engine.o \
+	src/meta/engine_builtin/builtin_catalog.o \
+	src/meta/engine_agent/agent_engine.o \
 	src/format/format_registry.o \
 	src/format/arrow_support.o \
 	src/format/arrow_memory_pool.o \
 	src/format/arrow_builder.o \
 	src/format/arrow_decode.o \
+	src/format/decimal.o \
 	src/format/parquet/parquet_format.o \
 	src/format/parquet/parquet_read.o \
 	src/format/parquet/parquet_write.o \
@@ -55,7 +65,8 @@ OBJS = \
 	src/common/s3_file_system.o \
 	src/common/backend_registry.o \
 	src/test/storage_bad_registration.o \
-	src/test/datalake_fdw_test.o
+	src/test/datalake_fdw_test.o \
+	src/test/meta_engine_test.o
 
 HEADERS = \
 	src/common/storage_backend.h \
@@ -146,13 +157,71 @@ AWS_SDK_PREFIX at an installed SDK to build with it.)
 endif
 endif
 
+# gRPC, which the agent engine reaches the datalake agent through.  Found by
+# pkg-config, with the protoc and plugin that go with it, and the contract it
+# is generated from: contrib/datalake_agent/proto, beside this directory, plus
+# fragment.proto from this module's own meta/.  Nothing generated is committed;
+# the stubs are made here, at build time, the way the agent makes its own.
+#
+# Without gRPC the module still builds, and the agent engine is still the one
+# registered: every call to it then reports that it was left out, the way an
+# s3:// location does without the AWS SDK.  DATALAKE_GRPC=yes makes a missing
+# gRPC an error instead, and DATALAKE_GRPC=no builds without it on purpose.
+DATALAKE_GRPC ?= auto
+# srcdir is not defined until pgxs.mk is included, and this is decided before.
+DL_MAKEFILE_DIR := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
+DATALAKE_PROTO_DIR ?= $(DL_MAKEFILE_DIR)/../datalake_agent/proto
+PROTOC ?= protoc
+ifndef GRPC_CPP_PLUGIN
+GRPC_CPP_PLUGIN := $(shell command -v grpc_cpp_plugin 2>/dev/null)
+endif
+GRPC_GEN_DIR = src/meta/engine_agent/generated
+FAKE_AGENT_DIR = test/fake_agent
+FAKE_AGENT = $(FAKE_AGENT_DIR)/fake_agent
+
+ifneq ($(DATALAKE_GRPC),no)
+HAVE_GRPC := $(shell $(PKG_CONFIG) --exists grpc++ protobuf 2>/dev/null && \
+	command -v $(PROTOC) >/dev/null 2>&1 && test -n "$(GRPC_CPP_PLUGIN)" && \
+	test -f $(DATALAKE_PROTO_DIR)/iceberg_catalog.proto && echo yes)
+endif
+
+ifeq ($(filter clean distclean maintainer-clean,$(MAKECMDGOALS)),)
+ifeq ($(DATALAKE_GRPC)$(HAVE_GRPC),yes)
+$(error DATALAKE_GRPC=yes, but gRPC is not usable here: this needs pkg-config \
+to find grpc++ and protobuf, protoc and grpc_cpp_plugin on the PATH, and the \
+contract in $(DATALAKE_PROTO_DIR).  They are grpc-devel, grpc-plugins, \
+protobuf-devel and protobuf-compiler on Rocky and RHEL (EPEL and CRB))
+endif
+ifneq ($(DATALAKE_GRPC),no)
+ifneq ($(HAVE_GRPC),yes)
+$(info NOTICE: gRPC was not found, so datalake_fdw is being built without the \
+client for the datalake agent.  Install grpc++, protobuf, protoc and \
+grpc_cpp_plugin to build with it.)
+endif
+endif
+endif
+
+ifeq ($(HAVE_GRPC),yes)
+GRPC_PROTOS = common fragment iceberg_catalog
+GRPC_GEN_SRCS = $(patsubst %,$(GRPC_GEN_DIR)/%.pb.cc,$(GRPC_PROTOS)) \
+	$(GRPC_GEN_DIR)/iceberg_catalog.grpc.pb.cc
+GRPC_GEN_OBJS = $(GRPC_GEN_SRCS:.cc=.o)
+OBJS += src/meta/engine_agent/agent_rpc.o $(GRPC_GEN_OBJS)
+GRPC_CPPFLAGS := -DDL_HAVE_GRPC -I$(GRPC_GEN_DIR) $(filter-out -std=%,\
+	$(shell $(PKG_CONFIG) --cflags grpc++ protobuf 2>/dev/null))
+GRPC_LIBS := $(shell $(PKG_CONFIG) --libs grpc++ protobuf 2>/dev/null)
+else
+GRPC_CPPFLAGS :=
+GRPC_LIBS :=
+endif
+
 # Use the documented PGXS knobs: pgxs.mk appends these AFTER the flags configure
 # chose, so optimization/warning settings survive.  A pre-include
 # "override CFLAGS +=" would give CFLAGS override origin and silently discard
 # Makefile.global's own "CFLAGS = @CFLAGS@" assignment.
 PG_CFLAGS = -fvisibility=hidden
 PG_CXXFLAGS = -fvisibility=hidden -fvisibility-inlines-hidden $(DL_CXX_STD)
-PG_CPPFLAGS = -I$(srcdir)/src $(ARROW_CPPFLAGS) $(AWS_SDK_CPPFLAGS)
+PG_CPPFLAGS = -I$(srcdir)/src $(ARROW_CPPFLAGS) $(AWS_SDK_CPPFLAGS) $(GRPC_CPPFLAGS)
 
 # The regression cases live with the rest of the test material rather than in a
 # second place of their own; pg_regress is pointed at them.  REGRESS_OPTS is
@@ -164,7 +233,7 @@ PG_CPPFLAGS = -I$(srcdir)/src $(ARROW_CPPFLAGS) $(AWS_SDK_CPPFLAGS)
 # what CI runs, against a cluster created with the library already preloaded --
 # pg_regress ignores it.  Note that "make check" exists in-tree only; under PGXS
 # pgxs.mk refuses the target outright.
-REGRESS = iceberg_am_ddl iceberg_am_reject iceberg_am_acl
+REGRESS = iceberg_am_ddl iceberg_am_reject iceberg_am_acl iceberg_am_builtin
 REGRESS_OPTS = --temp-config=$(srcdir)/datalake_fdw.conf \
 	--inputdir=$(srcdir)/test/automation/sqlrepo/smoke/iceberg_am
 
@@ -185,8 +254,33 @@ STORAGE_S3_INPUTDIR = $(srcdir)/test/automation/sqlrepo/smoke/storage_s3
 STORAGE_CONFORMANCE_REGRESS = conformance_file conformance_dltest volume_resolve
 STORAGE_CONFORMANCE_S3_REGRESS = conformance_s3
 STORAGE_CONFORMANCE_INPUTDIR = $(srcdir)/test/automation/sqlrepo/smoke/storage_conformance
+# One body of metadata engine behaviour, run against each engine.  The stub is
+# always there.  The agent half needs the gRPC client, and something to talk
+# to: the test agent under test/fake_agent, started around the run, or a real
+# agent named by DATALAKE_TEST_AGENT_ENDPOINT for the conformance body and,
+# with DATALAKE_TEST_AGENT_PID, for the plumbing.
+META_CONFORMANCE_REGRESS = meta_conformance_stub
+ifeq ($(HAVE_GRPC),yes)
+META_AGENT_REGRESS = meta_conformance_agent agent_plumbing
+# The plumbing again, against a real agent, which the run stops and resumes to
+# make slow; so it needs to be told which process that is.
+ifneq ($(DATALAKE_TEST_AGENT_ENDPOINT),)
+ifneq ($(DATALAKE_TEST_AGENT_PID),)
+META_AGENT_REGRESS += agent_real_plumbing
+endif
+# The lifecycle by metadata location, which a real agent serves and the
+# test agent does not; it needs an S3 service for the tables it creates.
+ifneq ($(DATALAKE_TEST_S3_ENDPOINT),)
+META_AGENT_REGRESS += agent_location
+endif
+endif
+else
+META_AGENT_REGRESS = agent_without_grpc
+endif
+META_CONFORMANCE_INPUTDIR = $(srcdir)/test/automation/sqlrepo/smoke/meta_conformance
 
-EXTRA_CLEAN = exports_darwin.list exports.map
+EXTRA_CLEAN = exports_darwin.list exports.map $(GRPC_GEN_DIR) $(FAKE_AGENT) \
+	$(FAKE_AGENT_DIR)/generated
 
 # Keep the aggregate target as make's default goal.
 all:
@@ -202,13 +296,25 @@ include $(top_builddir)/src/Makefile.global
 include $(top_srcdir)/contrib/contrib-global.mk
 endif
 
+# The one file that reads the extras of a segment's 'y' message, which libpq
+# keeps in its internal header -- installed under includedir_internal, and
+# found in the source tree otherwise.  It includes libpq-fe.h by name.  Its
+# bitcode, which a server built with LLVM has made too, needs the same.
+ifdef USE_PGXS
+src/am_iceberg/pg_iceberg_dispatch.o src/am_iceberg/pg_iceberg_dispatch.bc: \
+	override CPPFLAGS += -I$(includedir_internal) -I$(includedir)
+else
+src/am_iceberg/pg_iceberg_dispatch.o src/am_iceberg/pg_iceberg_dispatch.bc: \
+	override CPPFLAGS += -I$(libpq_srcdir)
+endif
+
 # Everything below needs variables that Makefile.global defines (PORTNAME), and
 # SHLIB_LINK additions still apply because the link recipe expands it when it
 # runs.
 
 # Shared libraries are linked with $(CC) (see src/Makefile.shlib COMPILER), so a
 # module containing C++ translation units must pull in the C++ runtime itself.
-SHLIB_LINK += -lstdc++ $(ARROW_LIBS) $(AWS_SDK_LIBS)
+SHLIB_LINK += -lstdc++ $(ARROW_LIBS) $(AWS_SDK_LIBS) $(GRPC_LIBS)
 
 # The export list is the single place that decides what stays visible -- which
 # now also means none of Arrow's symbols become symbols this module offers.
@@ -273,7 +379,32 @@ dltest-clean:
 # two runs creating the same extension in the same database race.  The
 # categories are chained through their prerequisites rather than listed side
 # by side, which is what keeps the order under a parallel make.
-installcheck: installcheck-storage-conformance
+installcheck: installcheck-builtin-concurrent
+
+# Two writers racing for one Builtin table's pointer: two sessions, one held
+# open across the other's statement, which only a script can drive here.
+installcheck-builtin-concurrent: installcheck-meta
+	bash $(srcdir)/test/automation/sqlrepo/smoke/iceberg_am/builtin_concurrent.sh
+
+.PHONY: installcheck-builtin-concurrent
+
+# Builtin tables end to end, against the agent and an S3 service.  Not part
+# of installcheck: it needs a cluster that registered the agent itself, where
+# everything else above needs one that registered the stub in its place.
+BUILTIN_AGENT_REGRESS = builtin_agent builtin_agent_rw builtin_agent_dml
+BUILTIN_AGENT_INPUTDIR = $(srcdir)/test/automation/sqlrepo/smoke/builtin_agent
+
+installcheck-builtin-agent: submake $(REGRESS_PREP)
+ifeq ($(HAVE_GRPC),yes)
+	$(pg_regress_installcheck) $(REGRESS_OPTS) \
+		--inputdir=$(BUILTIN_AGENT_INPUTDIR) $(BUILTIN_AGENT_REGRESS)
+	bash $(BUILTIN_AGENT_INPUTDIR)/insert_concurrent.sh
+	bash $(BUILTIN_AGENT_INPUTDIR)/dml_concurrent.sh
+else
+	@echo "NOTICE: built without gRPC, skipping the Builtin tests against the agent"
+endif
+
+.PHONY: installcheck-builtin-agent
 
 installcheck-format-parquet: submake $(REGRESS_PREP)
 	$(pg_regress_installcheck) $(REGRESS_OPTS) \
@@ -307,12 +438,79 @@ endif
 
 .PHONY: installcheck-storage-conformance
 
+# The test agents are started for the run and stopped after it whatever the
+# outcome, so a failed run does not leave them holding their sockets.
+FAKE_AGENTS = $(srcdir)/$(FAKE_AGENT_DIR)/fake_agents.sh
+
+installcheck-meta: submake $(REGRESS_PREP) installcheck-storage-conformance \
+	$(if $(filter yes,$(HAVE_GRPC)),$(FAKE_AGENT))
+	$(pg_regress_installcheck) $(REGRESS_OPTS) \
+		--inputdir=$(META_CONFORMANCE_INPUTDIR) $(META_CONFORMANCE_REGRESS)
+ifeq ($(HAVE_GRPC),yes)
+	$(FAKE_AGENTS) start $(FAKE_AGENT)
+	$(pg_regress_installcheck) $(REGRESS_OPTS) \
+		--inputdir=$(META_CONFORMANCE_INPUTDIR) $(META_AGENT_REGRESS); \
+	status=$$?; $(FAKE_AGENTS) stop; exit $$status
+else
+	$(pg_regress_installcheck) $(REGRESS_OPTS) \
+		--inputdir=$(META_CONFORMANCE_INPUTDIR) $(META_AGENT_REGRESS)
+endif
+
+.PHONY: installcheck-meta
+
+ifeq ($(HAVE_GRPC),yes)
+# The client stubs, generated from the contract.  One stamp stands for every
+# file protoc writes, so that a parallel make runs it once.  The contract uses
+# proto3 optional fields, which protoc 3.12 to 3.14 -- Rocky 9 ships 3.14 --
+# compile only when asked to; later versions accept the flag and ignore it.
+$(GRPC_GEN_DIR)/.stamp: $(DATALAKE_PROTO_DIR)/common.proto \
+		$(DATALAKE_PROTO_DIR)/iceberg_catalog.proto $(srcdir)/src/meta/fragment.proto
+	@mkdir -p $(GRPC_GEN_DIR)
+	$(PROTOC) --experimental_allow_proto3_optional \
+		-I$(DATALAKE_PROTO_DIR) -I$(srcdir)/src/meta \
+		--cpp_out=$(GRPC_GEN_DIR) --grpc_out=$(GRPC_GEN_DIR) \
+		--plugin=protoc-gen-grpc=$(GRPC_CPP_PLUGIN) \
+		common.proto fragment.proto iceberg_catalog.proto
+	@touch $@
+
+$(GRPC_GEN_SRCS): $(GRPC_GEN_DIR)/.stamp ;
+src/meta/engine_agent/agent_rpc.o: $(GRPC_GEN_DIR)/.stamp
+
+# Generated code is not ours to fix, so its warnings are not shown.
+$(GRPC_GEN_DIR)/%.o: $(GRPC_GEN_DIR)/%.cc
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -w -c -o $@ $<
+
+# A server built with LLVM has PGXS make each object's bitcode as well, and
+# its rules make that only from a .c or a .cpp.  The bitcode is compiled the
+# way PGXS compiles C++ bitcode, in the standard the objects are.
+$(GRPC_GEN_DIR)/%.bc: $(GRPC_GEN_DIR)/%.cc
+	$(COMPILE.cxx.bc) $(DL_CXX_STD) -w -o $@ $<
+src/meta/engine_agent/agent_rpc.bc: $(GRPC_GEN_DIR)/.stamp
+
+# The test agent: never installed, built only for installcheck.  It links the
+# same generated contract, and a health service of its own.
+$(FAKE_AGENT_DIR)/generated/.stamp: $(srcdir)/$(FAKE_AGENT_DIR)/health.proto
+	@mkdir -p $(FAKE_AGENT_DIR)/generated
+	$(PROTOC) -I$(srcdir)/$(FAKE_AGENT_DIR) \
+		--cpp_out=$(FAKE_AGENT_DIR)/generated --grpc_out=$(FAKE_AGENT_DIR)/generated \
+		--plugin=protoc-gen-grpc=$(GRPC_CPP_PLUGIN) health.proto
+	@touch $@
+
+$(FAKE_AGENT): $(srcdir)/$(FAKE_AGENT_DIR)/fake_agent.cpp $(GRPC_GEN_OBJS) \
+		$(FAKE_AGENT_DIR)/generated/.stamp
+	$(CXX) $(DL_CXX_STD) -g -O1 -w -I$(GRPC_GEN_DIR) -I$(FAKE_AGENT_DIR)/generated \
+		$(filter-out -std=%,$(shell $(PKG_CONFIG) --cflags grpc++ protobuf)) \
+		-o $@ $< $(FAKE_AGENT_DIR)/generated/health.pb.cc \
+		$(FAKE_AGENT_DIR)/generated/health.grpc.pb.cc $(GRPC_GEN_OBJS) \
+		$(GRPC_LIBS) -lpthread
+endif
+
 # "make check" is in-tree only -- under PGXS pgxs.mk refuses the target -- and
 # it is the only run that supplies the temp-config that preloads this module.
 ifndef USE_PGXS
 # Chained for the same reason as installcheck above, and here it matters more:
 # every category would otherwise start its own temp instance in ./tmp_check.
-check: check-storage-conformance
+check: check-meta
 
 check-format-parquet: submake $(REGRESS_PREP)
 	$(pg_regress_check) $(REGRESS_OPTS) \
@@ -345,4 +543,20 @@ ifneq ($(DATALAKE_TEST_S3_ENDPOINT),)
 endif
 
 .PHONY: check-storage-conformance
+
+check-meta: submake $(REGRESS_PREP) check-storage-conformance \
+	$(if $(filter yes,$(HAVE_GRPC)),$(FAKE_AGENT))
+	$(pg_regress_check) $(REGRESS_OPTS) \
+		--inputdir=$(META_CONFORMANCE_INPUTDIR) $(META_CONFORMANCE_REGRESS)
+ifeq ($(HAVE_GRPC),yes)
+	$(FAKE_AGENTS) start $(FAKE_AGENT)
+	$(pg_regress_check) $(REGRESS_OPTS) \
+		--inputdir=$(META_CONFORMANCE_INPUTDIR) $(META_AGENT_REGRESS); \
+	status=$$?; $(FAKE_AGENTS) stop; exit $$status
+else
+	$(pg_regress_check) $(REGRESS_OPTS) \
+		--inputdir=$(META_CONFORMANCE_INPUTDIR) $(META_AGENT_REGRESS)
+endif
+
+.PHONY: check-meta
 endif

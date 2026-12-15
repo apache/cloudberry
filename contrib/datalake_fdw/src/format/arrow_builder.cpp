@@ -42,6 +42,7 @@
 extern "C"
 {
 #include "catalog/pg_type.h"
+#include "format/decimal.h"
 #include "utils/date.h"
 #include "utils/timestamp.h"
 #include "utils/uuid.h"
@@ -173,6 +174,21 @@ dl_append_datum(arrow::ArrayBuilder *builder, Oid atttypid, Datum value)
 		case UUIDOID:
 			return static_cast<arrow::FixedSizeBinaryBuilder *>(builder)
 				->Append(DatumGetUUIDP(value)->data);
+
+			/*
+			 * Not the numeric itself: turning one into its unscaled integer
+			 * can fail, and failing is an error report, which this side of
+			 * the boundary cannot make.  The caller has converted it with
+			 * dl_decimal_from_numeric().
+			 */
+		case NUMERICOID:
+			{
+				const DlDecimal128 *d =
+					(const DlDecimal128 *) DatumGetPointer(value);
+
+				return static_cast<arrow::Decimal128Builder *>(builder)
+					->Append(arrow::Decimal128(d->high, d->low));
+			}
 
 		default:
 

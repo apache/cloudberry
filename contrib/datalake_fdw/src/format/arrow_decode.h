@@ -63,11 +63,14 @@ extern DlErrCode dl_arrow_decode_check(const struct ArrowSchema *field,
  * Values that point at memory -- text, bytea, uuid -- are copied into the
  * current memory context, because the batch is released long before the
  * tuples built from it are done with.  A string is verified to be what the
- * file claims, UTF-8, before it becomes a text: the file is not ours.
+ * file claims, UTF-8, before it becomes a text: the file is not ours.  The
+ * modifier is what a decimal is read against: a value wider than the column's
+ * precision is refused, not returned.
  */
 extern DlErrCode dl_arrow_decode_value(const struct ArrowSchema *field,
 									   const struct ArrowArray *column,
 									   int64_t row, Oid atttypid,
+									   int32 atttypmod,
 									   Datum *value, bool *isnull);
 
 #endif							/* DL_ARROW_DECODE_H */

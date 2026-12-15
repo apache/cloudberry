@@ -33,9 +33,8 @@
 
 #include "meta/iceberg_meta_engine.h"
 
-/* Registered engine pointers are borrowed; each engine must have static lifetime. */
-static const IcebergMetaEngine *engines[8];
-static int n_engines;
+/* Borrowed pointer to the single registered engine (static lifetime). */
+static const IcebergMetaEngine *registered = NULL;
 
 /*
  * v1 minimal prefix = through file_group_iter_close; the registry must never
@@ -121,14 +120,6 @@ RegisterMetaEngine(const IcebergMetaEngine *engine)
 	if (engine->name == NULL)
 		return DL_ERR_INVALID_OPTION;
 
-	for (i = 0; i < n_engines; i++)
-	{
-		if (strcmp(engines[i]->name, engine->name) == 0)
-			return DL_ERR_ALREADY_EXISTS;
-	}
-	if (n_engines >= lengthof(engines))
-		return DL_ERR_INTERNAL;
-
 	for (i = 0; i < lengthof(capability_families); i++)
 	{
 		const DlCapabilityFamily *family = &capability_families[i];
@@ -152,30 +143,22 @@ RegisterMetaEngine(const IcebergMetaEngine *engine)
 
 	/*
 	 * One engine per build, by design: nothing selects between implementations
-	 * at run time, so a second registration would silently decide which one
-	 * every table goes through, depending on registration order.
+	 * at run time, so a second registration is refused.
 	 */
-	if (n_engines > 0)
+	if (registered != NULL)
 		return DL_ERR_ALREADY_EXISTS;
 
-	engines[n_engines++] = engine;
+	registered = engine;
 	return DL_OK;
 }
 
 const IcebergMetaEngine *
 get_meta_engine(void)
 {
-	/*
-	 * Exactly one engine is registered, by DatalakeRegisterMetaEngines(); the
-	 * array exists so that adding a second implementation later is a matter of
-	 * changing what gets registered, not of reworking the call sites.
-	 */
-	if (n_engines != 1)
-		elog(ERROR,
-			 "datalake_fdw: expected exactly one metadata engine, found %d",
-			 n_engines);
+	if (registered == NULL)
+		elog(ERROR, "datalake_fdw: no metadata engine is registered");
 
-	return engines[0];
+	return registered;
 }
 
 /*
@@ -242,4 +225,62 @@ meta_engine_load_table(const IcebergMetaEngine *engine, const MetaCtx *ctx,
 	if (rc != DL_OK)
 		return rc;
 	return engine->load_table(ctx, out);
+}
+
+DlErrCode
+meta_engine_append(const IcebergMetaEngine *engine, const MetaCtx *ctx,
+				   const MetaAppendRequest *request, MetaStageResult *out)
+{
+	DlErrCode	rc = meta_engine_enter(engine, DL_CAP_APPEND);
+
+	out->staging_id = NULL;
+	if (rc != DL_OK)
+		return rc;
+	return engine->append(ctx, request, out);
+}
+
+DlErrCode
+meta_engine_update(const IcebergMetaEngine *engine, const MetaCtx *ctx,
+				   const MetaUpdateRequest *request, MetaStageResult *out)
+{
+	DlErrCode	rc = meta_engine_enter(engine, DL_CAP_UPDATE);
+
+	out->staging_id = NULL;
+	if (rc != DL_OK)
+		return rc;
+	return engine->update(ctx, request, out);
+}
+
+DlErrCode
+meta_engine_get_fragment(const IcebergMetaEngine *engine, const MetaCtx *ctx,
+						 const char *metadata_location, MetaFragmentIter **out)
+{
+	DlErrCode	rc = meta_engine_enter(engine, DL_CAP_GET_FRAGMENT);
+
+	*out = NULL;
+	if (rc != DL_OK)
+		return rc;
+	return engine->get_fragment(ctx, metadata_location, NULL, 0, out);
+}
+
+DlErrCode
+meta_engine_fragment_iter_next_batch(const IcebergMetaEngine *engine,
+									 MetaFragmentIter *iter,
+									 MetaFragmentBatch **out)
+{
+	DlErrCode	rc = meta_engine_enter(engine, DL_CAP_GET_FRAGMENT);
+
+	*out = NULL;
+	if (rc != DL_OK)
+		return rc;
+	return engine->fragment_iter_next_batch(iter, out);
+}
+
+void
+meta_engine_fragment_iter_close(const IcebergMetaEngine *engine,
+								MetaFragmentIter *iter)
+{
+	if (engine != NULL && iter != NULL &&
+		(engine->capabilities & DL_CAP_GET_FRAGMENT) != 0)
+		engine->fragment_iter_close(iter);
 }
