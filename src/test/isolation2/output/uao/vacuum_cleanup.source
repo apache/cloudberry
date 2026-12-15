@@ -1,13 +1,6 @@
 -- @Description Test that when AO vacuum skips drop phase, the age of
 -- the AO/AOCS table gets reduced correctly.
 
--- VACUUM can only advance relfrozenxid up to the cluster-wide oldest
--- (distributed) xmin, so any concurrent transaction, even in another
--- database, makes the ages checked below non-deterministic. Wait until no
--- other backend holds an xid or a snapshot before running VACUUM.
-create or replace function wait_for_no_concurrent_xacts() returns void as $$ declare n int; /* in func */ begin for i in 1..600 loop perform pg_stat_clear_snapshot(); /* in func */ select count(*) into n from pg_stat_activity where pid <> pg_backend_pid() and (backend_xid is not null or backend_xmin is not null); /* in func */ exit when n = 0; /* in func */ perform pg_sleep(0.1); /* in func */ end loop; /* in func */ end; /* in func */ $$ language plpgsql;
-CREATE
-
 -- The age of the table is 1 after the following statement
 2: create table ao_@amname@_vacuum_cleanup2(a int, b int) using @amname@;
 CREATE
