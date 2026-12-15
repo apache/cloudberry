@@ -76,6 +76,14 @@ ANALYZE
  10        
 (1 row)
 
+-- The AWAITING_DROP segment file, and its index entries, can only be dropped
+-- if no concurrent transaction can still see it.
+select wait_for_no_concurrent_xacts();
+ wait_for_no_concurrent_xacts 
+------------------------------
+                              
+(1 row)
+
 -- delete two tuples
 delete from vacuum_index_stats_@amname@ where c < 4;
 DELETE 2
