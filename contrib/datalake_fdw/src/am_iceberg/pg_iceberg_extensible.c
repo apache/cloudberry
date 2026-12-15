@@ -48,7 +48,7 @@
 #include "fmgr.h"
 #include "foreign/foreign.h"
 #include "format/format_types.h"
-#include "meta/iceberg_meta_engine.h"
+#include "meta/engine_builtin/builtin_catalog.h"
 #include "meta/meta_engine_init.h"
 #include "miscadmin.h"
 #include "nodes/makefuncs.h"
@@ -148,7 +148,7 @@ relid_is_iceberg(Oid relid)
 	 * and it must be missing-ok because the predicate is consulted for
 	 * arbitrary relations before the extension exists.
 	 */
-	iceberg_am_oid = get_table_am_oid("iceberg", true);
+	iceberg_am_oid = pg_iceberg_am_oid();
 
 	return OidIsValid(iceberg_am_oid) && OidIsValid(relid) &&
 		get_rel_relam(relid) == iceberg_am_oid;
@@ -678,8 +678,6 @@ prepare_iceberg_create(CreateStmt *stmt)
 		if (stmt->distributedBy->keyCols != NIL)
 			pg_iceberg_not_supported("DISTRIBUTED BY");
 	}
-	else if (Gp_role == GP_ROLE_EXECUTE)
-		pg_iceberg_not_supported("DISTRIBUTED BY");
 	if (stmt->partspec != NULL || stmt->partbound != NULL)
 		pg_iceberg_not_supported("partitioned tables");
 	if (stmt->inhRelations != NIL)
@@ -936,12 +934,8 @@ pg_iceberg_ProcessUtility(PlannedStmt *pstmt,
 		case T_VacuumStmt:
 			/*
 			 * Plain VACUUM and ANALYZE are no-ops for iceberg tables and stay
-			 * allowed, but VACUUM FULL must be refused here rather than in the
-			 * table AM: rewriting a relation first creates a transient one,
-			 * which reaches OAT_POST_CREATE and makes the metadata engine
-			 * create a table in the remote catalog.  The subsequent
-			 * relation_copy_for_cluster error rolls back the local catalog,
-			 * yet the remote side would keep an orphan behind.
+			 * allowed, while VACUUM FULL is refused up front before creating
+			 * any transient rewrite relation.
 			 */
 			{
 				VacuumStmt *stmt = (VacuumStmt *) parsetree;
@@ -1022,6 +1016,7 @@ _PG_init(void)
 	pg_iceberg_define_gucs();
 	pg_iceberg_register_reloptions();
 	DatalakeRegisterMetaEngines();
+	builtin_catalog_init();
 	datalake_register_storage_backends();
 
 	prev_ProcessUtility_hook = ProcessUtility_hook;

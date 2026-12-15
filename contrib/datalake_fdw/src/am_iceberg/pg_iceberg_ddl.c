@@ -31,11 +31,12 @@
 #include "access/htup_details.h"
 #include "access/relation.h"
 #include "am_iceberg/pg_iceberg_ddl.h"
+#include "am_iceberg/pg_iceberg_schema.h"
 #include "am_iceberg/pg_iceberg_options.h"
 #include "am_iceberg/pg_iceberg_reject.h"
 #include "catalog/pg_class.h"
 #include "cdb/cdbvars.h"
-#include "commands/defrem.h"
+#include "meta/engine_builtin/builtin_catalog.h"
 #include "meta/iceberg_meta_engine.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
@@ -106,15 +107,26 @@ iceberg_post_create(Oid objectId)
 	info = pg_iceberg_get_table_info_rel(rel);
 	InsertLakeTableEntry(objectId, info);
 
+	if (Gp_role == GP_ROLE_DISPATCH && builtin_catalog_serves(info))
+	{
+		/* The coordinator keeps the pointer; the engine is told where. */
+		builtin_catalog_create(objectId, info,
+							   pg_iceberg_schema_json(RelationGetDescr(rel)));
+		relation_close(rel, AccessShareLock);
+		pg_iceberg_free_table_info(info);
+		return;
+	}
+
 	if (Gp_role == GP_ROLE_DISPATCH)
 	{
 		const IcebergMetaEngine *engine = get_meta_engine();
 		MetaCtx		ctx = table_info_meta_ctx(info);
-		MetaTableDef def = {.schema_json = ""};
+		MetaTableDef def;
 		MetaTable  *table_metadata = NULL;
 		DlErrCode	rc;
 
-		/* Always cross the metadata-engine boundary through its wrapper. */
+		def.schema_json = pg_iceberg_schema_json(RelationGetDescr(rel));
+
 		rc = meta_engine_create_table(engine, &ctx, &def, &table_metadata);
 		relation_close(rel, AccessShareLock);
 
@@ -139,10 +151,22 @@ iceberg_drop(Oid objectId)
 	const IcebergMetaEngine *engine;
 	MetaCtx		ctx;
 	DlErrCode	rc;
+	BuiltinHead head;
+	bool		is_builtin;
 
 	amoid = pg_iceberg_am_oid();
 	if (!OidIsValid(amoid) || get_rel_relam(objectId) != amoid)
 		return;
+
+	/*
+	 * A Builtin table's pointer goes with the relation, on whichever node
+	 * drops it -- only the coordinator holds one -- and before anything below
+	 * can fail: a pointer left behind would hand this table's version to the
+	 * next relation that gets the same OID.  Forgetting it is the whole of
+	 * the drop as far as the table is concerned; the files are another
+	 * matter, decided below.
+	 */
+	is_builtin = builtin_catalog_forget(objectId, &head);
 
 	/*
 	 * The dispatcher makes the single remote call; everyone else only drops
@@ -215,6 +239,20 @@ iceberg_drop(Oid objectId)
 	}
 	PG_END_TRY();
 
+	if (is_builtin)
+	{
+		/*
+		 * Without purge there is nothing to tell the engine: it holds nothing
+		 * for a table reached by location.  With it, the data goes once the
+		 * DROP has committed, using the table owner's volume credentials.
+		 */
+		if (info->opts->purge_on_drop)
+			builtin_catalog_purge_at_commit(info, &head, rel->rd_rel->relowner);
+		relation_close(rel, AccessShareLock);
+		pg_iceberg_free_table_info(info);
+		return;
+	}
+
 	engine = get_meta_engine();
 	ctx = table_info_meta_ctx(info);
 
@@ -236,9 +274,7 @@ iceberg_drop(Oid objectId)
 
 	/*
 	 * Do not strand the local table when the remote drop fails.  The catalog
-	 * DROP continues and the failure stays visible; reconciling what the
-	 * remote catalog still holds is the metadata agent's job, not something
-	 * this skeleton can record durably.
+	 * DROP continues and the failure stays visible as a warning.
 	 */
 	if (rc != DL_OK)
 		dl_error_report(WARNING, rc, "drop_table");
@@ -283,18 +319,20 @@ pg_iceberg_object_access(ObjectAccessType access,
 			iceberg_drop(objectId);
 			break;
 		case OAT_TRUNCATE:
+			{
+				Oid			amoid = pg_iceberg_am_oid();
 
-			/*
-			 * TRUNCATE of a table created in an earlier transaction never
-			 * reaches the access method's nontransactional path: it goes
-			 * through relation_set_new_filelocator, which succeeds because a
-			 * lake table has no local storage to reset.  Without this event
-			 * the statement would report success while every Iceberg data file
-			 * stayed exactly where it was.
-			 */
-			if (OidIsValid(pg_iceberg_am_oid()) &&
-				get_rel_relam(objectId) == pg_iceberg_am_oid())
-				pg_iceberg_not_supported("TRUNCATE");
+				/*
+				 * TRUNCATE of a table created in an earlier transaction never
+				 * reaches the access method's nontransactional path: it goes
+				 * through relation_set_new_filelocator, which succeeds because a
+				 * lake table has no local storage to reset.  Without this event
+				 * the statement would report success while every Iceberg data file
+				 * stayed exactly where it was.
+				 */
+				if (OidIsValid(amoid) && get_rel_relam(objectId) == amoid)
+					pg_iceberg_not_supported("TRUNCATE");
+			}
 			break;
 		default:
 			break;

@@ -188,6 +188,9 @@ typedef struct FormatRoutine {
 							 const WriterOptions *, FormatWriter **out);
 } FormatRoutine;
 
+/* The formats GetFormatRoutine knows, by the name a table or fragment gives. */
+#define DL_FORMAT_PARQUET "parquet"
+
 extern const FormatRoutine *GetFormatRoutine(const char *format);
 
 /* MoR positional-delete decorator: consumes the inner instance, returns a new instance.

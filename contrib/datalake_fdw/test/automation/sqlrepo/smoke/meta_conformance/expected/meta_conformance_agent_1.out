@@ -1,0 +1,125 @@
+-- The metadata engine contract against the agent engine, over gRPC.
+--
+-- It runs against whatever DATALAKE_TEST_AGENT_ENDPOINT names -- the real
+-- datalake agent in CI -- and otherwise against the test agent under
+-- test/fake_agent, which keeps tables in memory.  Two outcomes are expected:
+-- this file's, where the agent carries the lifecycle, and the _1 alternative,
+-- where every operation is refused as not implemented yet, which is what the
+-- agent answers until its Iceberg operations land.  Either way the handshake,
+-- the version check and the error detail have been through the real wire.
+SET client_min_messages = warning;
+CREATE EXTENSION IF NOT EXISTS datalake_fdw;
+CREATE EXTENSION IF NOT EXISTS datalake_fdw_test;
+RESET client_min_messages;
+\set ECHO none
+\set engine agent
+\set catalog conformance_cat
+\set ns conformance_ns
+\i test/automation/sqlrepo/smoke/meta_conformance/sql/meta_conformance_body.sql
+-- The metadata engine contract, as one sequence of table lifecycle calls.
+-- Included by one file per engine, which sets :engine, :catalog, :ns, :tbl
+-- and :tbl2 first.  Every answer is reduced to the code that came back and
+-- whether the engine said why, so what differs between engines is what they
+-- do, not how they word it.
+-- A table that is not there.
+SELECT datalake_meta_call(:'engine', 'exists', :'catalog', :'ns', :'tbl') AS exists_before;
+       exists_before       
+---------------------------
+ NOT_SUPPORTED with detail
+(1 row)
+
+SELECT datalake_meta_call(:'engine', 'load', :'catalog', :'ns', :'tbl') AS load_absent;
+        load_absent        
+---------------------------
+ NOT_SUPPORTED with detail
+(1 row)
+
+SELECT datalake_meta_call(:'engine', 'drop', :'catalog', :'ns', :'tbl') AS drop_absent;
+        drop_absent        
+---------------------------
+ NOT_SUPPORTED with detail
+(1 row)
+
+-- Created, it is there, it loads, and it cannot be created twice.
+SELECT datalake_meta_call(:'engine', 'create', :'catalog', :'ns', :'tbl') AS create_new;
+        create_new         
+---------------------------
+ NOT_SUPPORTED with detail
+(1 row)
+
+SELECT datalake_meta_call(:'engine', 'exists', :'catalog', :'ns', :'tbl') AS exists_after_create;
+    exists_after_create    
+---------------------------
+ NOT_SUPPORTED with detail
+(1 row)
+
+SELECT datalake_meta_call(:'engine', 'load', :'catalog', :'ns', :'tbl') AS load_created;
+       load_created        
+---------------------------
+ NOT_SUPPORTED with detail
+(1 row)
+
+SELECT datalake_meta_call(:'engine', 'create', :'catalog', :'ns', :'tbl') AS create_again;
+       create_again        
+---------------------------
+ NOT_SUPPORTED with detail
+(1 row)
+
+-- Dropped, it is gone, and a second drop finds nothing.
+SELECT datalake_meta_call(:'engine', 'drop', :'catalog', :'ns', :'tbl') AS drop_created;
+       drop_created        
+---------------------------
+ NOT_SUPPORTED with detail
+(1 row)
+
+SELECT datalake_meta_call(:'engine', 'exists', :'catalog', :'ns', :'tbl') AS exists_after_drop;
+     exists_after_drop     
+---------------------------
+ NOT_SUPPORTED with detail
+(1 row)
+
+SELECT datalake_meta_call(:'engine', 'load', :'catalog', :'ns', :'tbl') AS load_dropped;
+       load_dropped        
+---------------------------
+ NOT_SUPPORTED with detail
+(1 row)
+
+SELECT datalake_meta_call(:'engine', 'drop', :'catalog', :'ns', :'tbl') AS drop_again;
+        drop_again         
+---------------------------
+ NOT_SUPPORTED with detail
+(1 row)
+
+-- A drop that takes the data with it.
+SELECT datalake_meta_call(:'engine', 'create', :'catalog', :'ns', :'tbl2') AS create_second;
+       create_second       
+---------------------------
+ NOT_SUPPORTED with detail
+(1 row)
+
+SELECT datalake_meta_call(:'engine', 'drop', :'catalog', :'ns', :'tbl2', purge => true) AS drop_purge;
+        drop_purge         
+---------------------------
+ NOT_SUPPORTED with detail
+(1 row)
+
+SELECT datalake_meta_call(:'engine', 'exists', :'catalog', :'ns', :'tbl2') AS exists_after_purge;
+    exists_after_purge     
+---------------------------
+ NOT_SUPPORTED with detail
+(1 row)
+
+-- A table that is not fully named.
+SELECT datalake_meta_call(:'engine', 'exists', :'catalog', :'ns', '') AS unnamed;
+          unnamed           
+----------------------------
+ INVALID_OPTION with detail
+(1 row)
+
+-- One channel, however many calls.
+SELECT datalake_agent_channels() AS channels;
+ channels 
+----------
+        1
+(1 row)
+
