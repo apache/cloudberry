@@ -152,6 +152,34 @@ jobs:
           fi
           echo "- llvmjit.so links $(awk '/libLLVM/ {print $1}' build-logs/details/llvmjit-ldd.log)" | tee -a "$GITHUB_STEP_SUMMARY"
 
+          # Record the package that provides that libLLVM, so that test-jit
+          # installs the same one rather than the newest LLVM: the
+          # distribution can move to a new LLVM release between the two
+          # jobs, and llvmjit.so cannot load another one.  Rocky pins the
+          # exact build; Ubuntu names the package after the LLVM release.
+          libllvm=$(awk '/libLLVM/ {print $3}' build-logs/details/llvmjit-ldd.log)
+          if [ -z "${libllvm}" ]; then
+            echo "::error::llvmjit.so does not link libLLVM"
+            exit 1
+          fi
+          libllvm=$(readlink -f "${libllvm}")
+          . /etc/os-release
+          case "${ID}" in
+            rocky)
+              pkg=$(rpm -qf --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n' "${libllvm}")
+              ;;
+            ubuntu)
+              pkg=$(dpkg -S "${libllvm}" | cut -d: -f1)
+              ;;
+            *)
+              echo "::error::No LLVM packages known for ${PRETTY_NAME}"
+              exit 1
+              ;;
+          esac
+          mkdir -p jit-build
+          echo "${pkg}" > jit-build/llvm-package
+          echo "- provided by ${pkg}" | tee -a "$GITHUB_STEP_SUMMARY"
+
       # test-jit runs in a fresh container at the same paths, so the
       # tarballs keep absolute paths in Makefile.global valid, and tar
       # keeps the mtimes so make does not rebuild anything.
@@ -220,19 +248,22 @@ jobs:
           name: jit-build-${{ matrix.image }}
           path: jit-build
 
-      # llvmjit.so needs the LLVM shared library at run time.
+      # llvmjit.so needs the LLVM shared library at run time.  Install the
+      # package that provided the libLLVM it was linked against in
+      # build-jit (see "Check that the JIT was built").
       - name: Install LLVM
         shell: bash
         run: |
           set -eo pipefail
+          pkg=$(cat jit-build/llvm-package)
           . /etc/os-release
           case "${ID}" in
             rocky)
-              dnf install -y --setopt=retries=10 llvm-devel clang
+              dnf install -y --setopt=retries=10 "${pkg}"
               ;;
             ubuntu)
               apt-get update
-              DEBIAN_FRONTEND=noninteractive apt-get install -y llvm-dev clang
+              DEBIAN_FRONTEND=noninteractive apt-get install -y "${pkg}"
               ;;
             *)
               echo "::error::No LLVM packages known for ${PRETTY_NAME}"
@@ -255,6 +286,12 @@ jobs:
           tar -xzf jit-build/install.tgz -C "${BUILD_DESTINATION}"
           tar -xzf jit-build/source.tgz -C "${GITHUB_WORKSPACE}/.."
           rm -rf jit-build
+
+          pkglibdir=$("${BUILD_DESTINATION}"/bin/pg_config --pkglibdir)
+          if ldd "${pkglibdir}/llvmjit.so" | grep 'not found'; then
+            echo "::error::llvmjit.so does not find all of its libraries"
+            exit 1
+          fi
 
           mkdir -p "${LOGS_DIR}/details"
           chown -R gpadmin:gpadmin . "${BUILD_DESTINATION}"
