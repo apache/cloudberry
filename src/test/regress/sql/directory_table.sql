@@ -316,7 +316,9 @@ COPY dir_table1 FROM :'nation_file' 'nation'; -- fail
 COPY BINARY dir_table1 FROM :'nation_file';    -- fail
 COPY BINARY dir_table1 FROM :'nation_file' 'nation1';
 COPY BINARY dir_table1 FROM :'nation_file' 'nation1'; -- fail
-COPY BINARY dir_table1 FROM :'nation_file' 'nation2' 'nation2'; -- fail
+-- A syntax error is raised before the file is read.  Use a fixed path: the
+-- error cursor would show part of abs_srcdir, which differs per checkout.
+COPY BINARY dir_table1 FROM '/nonexistent/nation.csv' 'nation2' 'nation2'; -- fail
 COPY BINARY dir_table1 FROM :'nation_file' 'nation2';
 COPY BINARY dir_table1 FROM :'nation_file' 'nation3' WITH TAG 'nation';
 COPY BINARY dir_table1 FROM :'nation_file' 'nation3' WITH TAG 'nation';    -- fail
