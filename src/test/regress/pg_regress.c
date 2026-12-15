@@ -1295,7 +1295,6 @@ initialize_environment(void)
 	 */
 	if (bindir)
 		setenv("PG_BINDDIR", bindir, 1);
-	setenv("PG_HOSTNAME", get_host_name(is_singlenode_mode ? -1 : 0, 'p'), 1);
 
 	if (nolocale)
 	{
@@ -3267,10 +3266,6 @@ regression_main(int argc, char *argv[],
 		}
 	}
 
-	is_singlenode_mode = check_feature_status("gp_internal_is_singlenode", "on",
-											  "Single node (no segments) mode enabled. Replace '@hostname@' by hostname of contentid = -1",
-											  "Normal cluster detected. Replace '@hostname@' by hostname of contentid = 0");
-
 	initialize_environment();
 
 #if defined(HAVE_GETRLIMIT)
@@ -3339,10 +3334,23 @@ regression_main(int argc, char *argv[],
 		fputs("\n# Configuration added by pg_regress\n\n", pg_conf);
 		fputs("log_autovacuum_min_duration = 0\n", pg_conf);
 		fputs("log_checkpoints = on\n", pg_conf);
-		fputs("log_line_prefix = '%m %b[%p] %q%a '\n", pg_conf);
+		/*
+		 * Cloudberry: no log_line_prefix.  It is defunct here, and every
+		 * session that reloads the configuration would warn about it.
+		 */
 		fputs("log_lock_waits = on\n", pg_conf);
 		fputs("log_temp_files = 128kB\n", pg_conf);
 		fputs("max_prepared_transactions = 2\n", pg_conf);
+
+		/*
+		 * Cloudberry: a postmaster refuses to start without a dbid, and one
+		 * started in utility mode rejects connections that don't ask for
+		 * utility mode.  Make the temp instance a single-node deployment, a
+		 * coordinator with no segments, which accepts ordinary connections.
+		 * Its content id goes on the command line below.
+		 */
+		fputs("gp_dbid = 1\n", pg_conf);
+		fputs("gp_internal_is_singlenode = on\n", pg_conf);
 
 		for (sl = temp_configs; sl != NULL; sl = sl->next)
 		{
@@ -3412,7 +3420,7 @@ regression_main(int argc, char *argv[],
 		 * Start the temp postmaster
 		 */
 		snprintf(buf, sizeof(buf),
-				 "\"%s%spostgres\" -D \"%s/data\" -F%s "
+				 "\"%s%spostgres\" -D \"%s/data\" -c gp_contentid=-1 -F%s "
 				 "-c \"listen_addresses=%s\" -k \"%s\" "
 				 "> \"%s/log/postmaster.log\" 2>&1",
 				 bindir ? bindir : "",
@@ -3510,6 +3518,15 @@ regression_main(int argc, char *argv[],
 				drop_role_if_exists(sl->str);
 		}
 	}
+
+	/*
+	 * Cloudberry: only now is there a server to ask, when we started a temp
+	 * instance above.
+	 */
+	is_singlenode_mode = check_feature_status("gp_internal_is_singlenode", "on",
+											  "Single node (no segments) mode enabled. Replace '@hostname@' by hostname of contentid = -1",
+											  "Normal cluster detected. Replace '@hostname@' by hostname of contentid = 0");
+	setenv("PG_HOSTNAME", get_host_name(is_singlenode_mode ? -1 : 0, 'p'), 1);
 
 	/*
 	 * Create the test database(s) and role(s)
@@ -3747,6 +3764,13 @@ get_host_name(int16 contentid, char role)
 {
 	char line[1024];
 	char *hostname = NULL;
+
+	/*
+	 * Cloudberry: a temp instance has no rows in gp_segment_configuration.
+	 * It runs on this host.
+	 */
+	if (temp_instance)
+		return pg_strdup("localhost");
 
 	psql_command_output("postgres", line, 1024,
 						"SELECT hostname FROM gp_segment_configuration WHERE role=\'%c\' AND content = %d;",
