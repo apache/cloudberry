@@ -38,6 +38,13 @@ typedef struct CdbCopy
 								 * for copy out, once a segment gave away all it's
 								 * data rows, it is taken out of the list */
 	struct CdbDispatcherState *dispatcherState;
+
+	/*
+	 * Cloudberry: for COPY TO, make cdbCopyGetData() return after each row,
+	 * so that copy_out_buf holds exactly one row.  A COPY TO callback is
+	 * called once per row.
+	 */
+	bool		copy_out_one_row;
 } CdbCopy;
 
 

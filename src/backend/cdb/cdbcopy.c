@@ -346,6 +346,18 @@ cdbCopyGetData(CdbCopy *c, bool copy_cancel, uint64 *rows_processed)
 				(*rows_processed)++;
 
 				PQfreemem(buffer);
+
+				if (c->copy_out_one_row)
+				{
+					/*
+					 * Move this segment, the first in the list, to the end,
+					 * so that the next call reads from another one.
+					 */
+					if (list_length(c->seglist) > 1)
+						c->seglist = lappend_int(list_delete_first(c->seglist),
+												 source_seg);
+					return false;
+				}
 			}
 
 			/*
