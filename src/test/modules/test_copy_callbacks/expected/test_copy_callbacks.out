@@ -1,13 +1,106 @@
 CREATE EXTENSION test_copy_callbacks;
 CREATE TABLE public.test (a INT, b INT, c INT);
+NOTICE:  Table doesn't have 'DISTRIBUTED BY' clause -- Using column named 'a' as the Apache Cloudberry data distribution key for this table.
+HINT:  The 'DISTRIBUTED BY' clause determines the distribution of data. Make sure column(s) chosen are the optimal data distribution key to minimize skew.
 INSERT INTO public.test VALUES (1, 2, 3), (12, 34, 56), (123, 456, 789);
 SELECT test_copy_to_callback('public.test'::pg_catalog.regclass);
 NOTICE:  COPY TO callback called with data "1	2	3" and length 5
-NOTICE:  COPY TO callback called with data "12	34	56" and length 8
 NOTICE:  COPY TO callback called with data "123	456	789" and length 11
+NOTICE:  COPY TO callback called with data "12	34	56" and length 8
 NOTICE:  COPY TO callback has processed 3 rows
  test_copy_to_callback 
 -----------------------
  
 (1 row)
 
+-- Cloudberry: the segments send the rows to the coordinator, which calls
+-- the callback once per row.
+CREATE TABLE public.test_one_seg (a INT, b TEXT) DISTRIBUTED BY (a);
+INSERT INTO public.test_one_seg VALUES (1, 'x'), (1, NULL), (1, 'a\b');
+SELECT test_copy_to_callback('public.test_one_seg'::pg_catalog.regclass);
+NOTICE:  COPY TO callback called with data "1	x" and length 3
+NOTICE:  COPY TO callback called with data "1	\N" and length 4
+NOTICE:  COPY TO callback called with data "1	a\\b" and length 6
+NOTICE:  COPY TO callback has processed 3 rows
+ test_copy_to_callback 
+-----------------------
+ 
+(1 row)
+
+-- An empty table: no callback, 0 rows.
+CREATE TABLE public.test_empty (a INT) DISTRIBUTED BY (a);
+SELECT test_copy_to_callback('public.test_empty'::pg_catalog.regclass);
+NOTICE:  COPY TO callback has processed 0 rows
+ test_copy_to_callback 
+-----------------------
+ 
+(1 row)
+
+-- A replicated table: the rows of one replica only.
+CREATE TABLE public.test_repl (a INT, b INT) DISTRIBUTED REPLICATED;
+INSERT INTO public.test_repl VALUES (1, 2), (3, 4);
+SELECT test_copy_to_callback('public.test_repl'::pg_catalog.regclass);
+NOTICE:  COPY TO callback called with data "1	2" and length 3
+NOTICE:  COPY TO callback called with data "3	4" and length 3
+NOTICE:  COPY TO callback has processed 2 rows
+ test_copy_to_callback 
+-----------------------
+ 
+(1 row)
+
+-- A COPY run earlier in the session must not be the statement that the
+-- callback's COPY sends to the segments.
+COPY public.test_one_seg TO STDOUT;
+1	x
+1	\N
+1	a\\b
+SELECT test_copy_to_callback('public.test_repl'::pg_catalog.regclass);
+NOTICE:  COPY TO callback called with data "1	2" and length 3
+NOTICE:  COPY TO callback called with data "3	4" and length 3
+NOTICE:  COPY TO callback has processed 2 rows
+ test_copy_to_callback 
+-----------------------
+ 
+(1 row)
+
+BEGIN;
+COPY public.test_one_seg (b) TO STDOUT;
+x
+\N
+a\\b
+SELECT test_copy_to_callback('public.test_repl'::pg_catalog.regclass);
+NOTICE:  COPY TO callback called with data "1	2" and length 3
+NOTICE:  COPY TO callback called with data "3	4" and length 3
+NOTICE:  COPY TO callback has processed 2 rows
+ test_copy_to_callback 
+-----------------------
+ 
+(1 row)
+
+COMMIT;
+-- The segments can't apply row-level security to the COPY they get, so the
+-- coordinator rejects it.  The table's owner is not subject to the policy.
+CREATE TABLE public.test_rls (a INT, b TEXT) DISTRIBUTED BY (a);
+INSERT INTO public.test_rls VALUES (1, 'x'), (1, 'y');
+ALTER TABLE public.test_rls ENABLE ROW LEVEL SECURITY;
+CREATE POLICY p ON public.test_rls USING (b = 'x');
+SELECT test_copy_to_callback('public.test_rls'::pg_catalog.regclass);
+NOTICE:  COPY TO callback called with data "1	x" and length 3
+NOTICE:  COPY TO callback called with data "1	y" and length 3
+NOTICE:  COPY TO callback has processed 2 rows
+ test_copy_to_callback 
+-----------------------
+ 
+(1 row)
+
+SET client_min_messages = warning;
+CREATE ROLE regress_copy_callback_user;
+RESET client_min_messages;
+GRANT SELECT ON public.test_rls TO regress_copy_callback_user;
+SET ROLE regress_copy_callback_user;
+SELECT test_copy_to_callback('public.test_rls'::pg_catalog.regclass);
+ERROR:  cannot copy from table "test_rls" with row-level security
+HINT:  Try the COPY (SELECT ...) TO variant.
+RESET ROLE;
+DROP TABLE public.test_rls;
+DROP ROLE regress_copy_callback_user;

@@ -38,6 +38,7 @@
 #include "libpq/pqformat.h"
 #include "mb/pg_wchar.h"
 #include "miscadmin.h"
+#include "nodes/makefuncs.h"
 #include "optimizer/optimizer.h"
 #include "pgstat.h"
 #include "rewrite/rewriteHandler.h"
@@ -50,6 +51,7 @@
 #include "utils/metrics_utils.h"
 #include "utils/partcache.h"
 #include "utils/rel.h"
+#include "utils/rls.h"
 #include "utils/snapmgr.h"
 
 #include "cdb/cdbdisp_query.h"
@@ -69,6 +71,8 @@ static void CopyAttributeOutText(CopyToState cstate, char *string);
 static void CopyAttributeOutCSV(CopyToState cstate, char *string,
 								bool use_quote, bool single_attr);
 static uint64 CopyToDispatch(CopyToState cstate);
+static CopyStmt *MakeDispatchCopyToStmt(Relation rel, List *attnamelist,
+										List *options);
 static void CopyToDispatchFlush(CopyToState cstate);
 static uint64 CopyTo(CopyToState cstate);
 static void CopySendChar(CopyToState cstate, char c);
@@ -339,6 +343,38 @@ BeginCopyTo(ParseState *pstate,
 	}
 	else
 		cstate->dispatch_mode = COPY_DIRECT;
+
+	/*
+	 * Cloudberry: CopyToDispatch() sends a COPY statement to the segments.
+	 * For SQL COPY, DoCopy() passes it in glob_copystmt.  A data_dest_cb
+	 * comes from an extension that calls BeginCopyTo() itself, and then
+	 * glob_copystmt is NULL, or left over from an earlier COPY.  In that
+	 * case, or whenever glob_copystmt is NULL, build the statement from our
+	 * arguments.
+	 */
+	if (cstate->dispatch_mode == COPY_DISPATCH)
+	{
+		if (data_dest_cb != NULL || glob_copystmt == NULL)
+		{
+			/*
+			 * DoCopy() turns a COPY of a table with row-level security into a
+			 * query before it gets here.  The segments can't do that: they
+			 * would each have to plan and run the query on their own.
+			 */
+			if (check_enable_rls(RelationGetRelid(rel), InvalidOid,
+								 false) == RLS_ENABLED)
+				ereport(ERROR,
+						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						 errmsg("cannot copy from table \"%s\" with row-level security",
+								RelationGetRelationName(rel)),
+						 errhint("Try the COPY (SELECT ...) TO variant.")));
+
+			cstate->dispatch_stmt = MakeDispatchCopyToStmt(rel, attnamelist,
+														   options);
+		}
+		else
+			cstate->dispatch_stmt = glob_copystmt;
+	}
 
 	if (cstate->opts.on_segment && Gp_role == GP_ROLE_DISPATCH)
 	{
@@ -1072,6 +1108,26 @@ CopyToDispatchFlush(CopyToState cstate)
 	resetStringInfo(fe_msgbuf);
 }
 
+/*
+ * Cloudberry: build the COPY TO statement that CopyToDispatch() sends to the
+ * segments, for a BeginCopyTo() caller that has no CopyStmt.  The segments
+ * send the rows of "rel" back to us, as for COPY ... TO STDOUT.
+ */
+static CopyStmt *
+MakeDispatchCopyToStmt(Relation rel, List *attnamelist, List *options)
+{
+	CopyStmt   *stmt = makeNode(CopyStmt);
+
+	stmt->relation =
+		makeRangeVar(get_namespace_name(RelationGetNamespace(rel)),
+					 pstrdup(RelationGetRelationName(rel)), -1);
+	stmt->attlist = copyObject(attnamelist);
+	stmt->is_from = false;
+	stmt->options = copyObject(options);
+
+	return stmt;
+}
+
 CopyIntoClause*
 MakeCopyIntoClause(CopyStmt *stmt)
 {
@@ -1623,7 +1679,7 @@ void EndCopyToOnSegment(CopyToState cstate)
 static uint64
 CopyToDispatch(CopyToState cstate)
 {
-	CopyStmt   *stmt = glob_copystmt;
+	CopyStmt   *stmt = cstate->dispatch_stmt;
 	TupleDesc	tupDesc;
 	int			num_phys_attrs;
 	int			attr_count;
@@ -1642,6 +1698,18 @@ CopyToDispatch(CopyToState cstate)
 
 	cdbCopy = makeCdbCopyTo(cstate);
 
+	/*
+	 * A callback gets one row per call, so fetch the rows one by one.  As in
+	 * CopyOneRowTo(), it runs in a context that we reset once per row.
+	 */
+	if (cstate->copy_dest == COPY_CALLBACK)
+	{
+		cdbCopy->copy_out_one_row = true;
+		cstate->rowcontext = AllocSetContextCreate(cstate->copycontext,
+												   "COPY TO",
+												   ALLOCSET_DEFAULT_SIZES);
+	}
+
 	/* XXX: lock all partitions */
 
 	/*
@@ -1658,6 +1726,7 @@ CopyToDispatch(CopyToState cstate)
 	PG_TRY();
 	{
 		bool		done;
+		bool		cancel_sent = false;
 
 		cdbCopyStart(cdbCopy, stmt, cstate->file_encoding);
 
@@ -1728,11 +1797,45 @@ CopyToDispatch(CopyToState cstate)
 		{
 			bool		copy_cancel = (QueryCancelPending ? true : false);
 
+			/*
+			 * Cloudberry: in one-row mode we come here once per row, so ask
+			 * the segments to cancel only once, not once per row.
+			 */
+			if (cdbCopy->copy_out_one_row)
+			{
+				if (cancel_sent)
+					copy_cancel = false;
+				else if (copy_cancel)
+					cancel_sent = true;
+			}
+
 			/* get a chunk of data rows from the QE's */
 			done = cdbCopyGetData(cdbCopy, copy_cancel, &processed);
 
 			/* send the chunk of data rows to destination (file or stdout) */
-			if (cdbCopy->copy_out_buf.len > 0) /* conditional is important! */
+			if (cdbCopy->copy_out_buf.len > 0 &&
+				cstate->copy_dest == COPY_CALLBACK)
+			{
+				/*
+				 * Cloudberry: the buffer holds one row.  A segment ends each
+				 * text or CSV row with a newline, which a callback doesn't
+				 * get: strip it, then let CopySendEndOfRow() call the
+				 * callback.
+				 */
+				int			len = cdbCopy->copy_out_buf.len;
+				MemoryContext oldcontext;
+
+				if (!cstate->opts.binary &&
+					cdbCopy->copy_out_buf.data[len - 1] == '\n')
+					len--;
+
+				MemoryContextReset(cstate->rowcontext);
+				oldcontext = MemoryContextSwitchTo(cstate->rowcontext);
+				CopySendData(cstate, cdbCopy->copy_out_buf.data, len);
+				CopySendEndOfRow(cstate);
+				MemoryContextSwitchTo(oldcontext);
+			}
+			else if (cdbCopy->copy_out_buf.len > 0) /* conditional is important! */
 			{
 				/*
 				 * in the dispatcher we receive chunks of whole rows with row endings.

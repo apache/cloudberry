@@ -78,6 +78,9 @@ typedef struct CopyToStateData
 	ProgramPipes    *program_pipes; /* COPY PROGRAM pipes for data and stderr */
 
 	CdbCopy		*cdbCopy;
+
+	/* COPY statement that CopyToDispatch() sends to the segments */
+	CopyStmt   *dispatch_stmt;
 	/* end Apache Cloudberry specific variables */
 } CopyToStateData;
 
