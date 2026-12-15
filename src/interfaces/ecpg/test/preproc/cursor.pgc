@@ -43,8 +43,8 @@ exec sql end declare section;
 	exec sql at test1 set datestyle to iso;
 
 	strcpy(msg, "create");
-	exec sql at test1 create table t1(id serial primary key, t text);
-	exec sql at test2 create table t1(id serial primary key, t text);
+	exec sql at test1 create table t1(id serial primary key, t text) distributed replicated;
+	exec sql at test2 create table t1(id serial primary key, t text) distributed replicated;
 
 	strcpy(msg, "insert");
 	exec sql at test1 insert into t1(id, t) values (default, 'a');
@@ -82,9 +82,9 @@ exec sql end declare section;
 	count = 1;
 	exec sql at test1 fetch :count from :curname1 into :id, :t;
 	printf("%d %s\n", id, t);
-
-	strcpy(msg, "move in");
-	exec sql at test1 move absolute 0 in :curname1;
+	/* Cloudberry: no backward scan, so reopen instead of MOVE ABSOLUTE 0 */
+	strcpy(msg, "reopen");
+	exec sql at test1 close :curname1; exec sql at test1 open :curname1;
 
 	strcpy(msg, "fetch 1");
 	exec sql at test1 fetch 1 :curname1 into :id, :t;
@@ -123,9 +123,9 @@ exec sql end declare section;
 	count = 1;
 	exec sql at test1 fetch :count from :curname2;
 	printf("%d %s\n", id, t);
-
-	strcpy(msg, "move");
-	exec sql at test1 move absolute 0 :curname2;
+	/* Cloudberry: no backward scan, so reopen instead of MOVE ABSOLUTE 0 */
+	strcpy(msg, "reopen");
+	exec sql at test1 close :curname2; exec sql at test1 open :curname2;
 
 	strcpy(msg, "fetch 1");
 	exec sql at test1 fetch 1 :curname2;
@@ -169,9 +169,9 @@ exec sql end declare section;
 	count = 1;
 	exec sql at test1 fetch :count from :curname3 into :id, :t;
 	printf("%d %s\n", id, t);
-
-	strcpy(msg, "move");
-	exec sql at test1 move absolute 0 :curname3;
+	/* Cloudberry: no backward scan, so reopen instead of MOVE ABSOLUTE 0 */
+	strcpy(msg, "reopen");
+	exec sql at test1 close :curname3; exec sql at test1 open :curname3;
 
 	strcpy(msg, "fetch 1");
 	exec sql at test1 fetch 1 :curname3 into :id, :t;
@@ -221,9 +221,9 @@ exec sql end declare section;
 	count = 1;
 	exec sql at test1 fetch :count from :curname4 into :id, :t;
 	printf("%d %s\n", id, t);
-
-	strcpy(msg, "move");
-	exec sql at test1 move absolute 0 :curname4;
+	/* Cloudberry: no backward scan, so reopen instead of MOVE ABSOLUTE 0 */
+	strcpy(msg, "reopen");
+	exec sql at test1 close :curname4; exec sql at test1 open :curname4;
 
 	strcpy(msg, "fetch 1");
 	exec sql at test1 fetch 1 :curname4 into :id, :t;

@@ -46,7 +46,7 @@ int main(void)
 	if (sqlca.sqlcode != 0) $rollback;
 
 	sqlca.sqlcode = 100;
-	$declare c cursor for select * from test where i <= :i;
+	$declare c cursor for select * from test where i <= :i order by i;
 	printf ("%ld\n", sqlca.sqlcode);
 	openit();
 

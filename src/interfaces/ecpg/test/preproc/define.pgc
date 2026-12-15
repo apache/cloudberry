@@ -49,7 +49,7 @@ exec sql end declare section;
 
 	exec sql connect to REGRESSDB1;
 
-	exec sql create table test (name char(NAMELEN), amount int, letter char(1));
+	exec sql create table test (name char(NAMELEN), amount int, letter char(1)) distributed replicated;
 	exec sql commit;
 
 	exec sql insert into Test (name, amount, letter) values ('false', 1, 'f');

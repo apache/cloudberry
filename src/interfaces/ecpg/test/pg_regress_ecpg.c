@@ -22,6 +22,7 @@
 #include "common/string.h"
 #include "lib/stringinfo.h"
 
+
 /*
  * Create a filtered copy of sourcefile, removing any path
  * appearing in #line directives; for example, replace
@@ -227,7 +228,6 @@ ecpg_start_test(const char *testname,
 		exit(2);
 	}
 
-	free(testname_dash.data);
 	unsetenv("PGAPPNAME");
 
 	free(testname_dash.data);

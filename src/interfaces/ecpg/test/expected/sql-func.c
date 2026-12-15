@@ -54,116 +54,102 @@ if (sqlca.sqlwarn[0] == 'W') sqlprint();
 if (sqlca.sqlcode < 0) sqlprint();}
 #line 17 "func.pgc"
 
-  { ECPGdo(__LINE__, 0, 1, NULL, 0, ECPGst_normal, "create table Log ( name text , w text )", ECPGt_EOIT, ECPGt_EORT);
-#line 18 "func.pgc"
 
-if (sqlca.sqlwarn[0] == 'W') sqlprint();
-#line 18 "func.pgc"
-
-if (sqlca.sqlcode < 0) sqlprint();}
-#line 18 "func.pgc"
-
-
+  /*
+   * Cloudberry: the row trigger fires on the segments, where it cannot
+   * insert into another table, so it records its name in the new row.
+   */
   { ECPGdo(__LINE__, 0, 1, NULL, 0, ECPGst_normal, "create function My_Table_Check ( ) returns trigger as $test$\
     BEGIN\
-	INSERT INTO Log VALUES(TG_NAME, TG_WHEN);\
+	NEW.Item2 := TG_NAME;\
 	RETURN NEW;\
     END; $test$ language plpgsql", ECPGt_EOIT, ECPGt_EORT);
-#line 26 "func.pgc"
+#line 29 "func.pgc"
 
 if (sqlca.sqlwarn[0] == 'W') sqlprint();
-#line 26 "func.pgc"
+#line 29 "func.pgc"
 
 if (sqlca.sqlcode < 0) sqlprint();}
-#line 26 "func.pgc"
+#line 29 "func.pgc"
 
 
   { ECPGdo(__LINE__, 0, 1, NULL, 0, ECPGst_normal, "create trigger My_Table_Check_Trigger before insert on My_Table for each row execute procedure My_Table_Check ( )", ECPGt_EOIT, ECPGt_EORT);
-#line 32 "func.pgc"
+#line 35 "func.pgc"
 
 if (sqlca.sqlwarn[0] == 'W') sqlprint();
-#line 32 "func.pgc"
+#line 35 "func.pgc"
 
 if (sqlca.sqlcode < 0) sqlprint();}
-#line 32 "func.pgc"
+#line 35 "func.pgc"
 
 
   { ECPGdo(__LINE__, 0, 1, NULL, 0, ECPGst_normal, "insert into My_Table values ( 1234 , 'Some random text' )", ECPGt_EOIT, ECPGt_EORT);
-#line 34 "func.pgc"
+#line 37 "func.pgc"
 
 if (sqlca.sqlwarn[0] == 'W') sqlprint();
-#line 34 "func.pgc"
+#line 37 "func.pgc"
 
 if (sqlca.sqlcode < 0) sqlprint();}
-#line 34 "func.pgc"
+#line 37 "func.pgc"
 
   { ECPGdo(__LINE__, 0, 1, NULL, 0, ECPGst_normal, "insert into My_Table values ( 5678 , 'The Quick Brown' )", ECPGt_EOIT, ECPGt_EORT);
-#line 35 "func.pgc"
+#line 38 "func.pgc"
 
 if (sqlca.sqlwarn[0] == 'W') sqlprint();
-#line 35 "func.pgc"
+#line 38 "func.pgc"
 
 if (sqlca.sqlcode < 0) sqlprint();}
-#line 35 "func.pgc"
+#line 38 "func.pgc"
 
-  { ECPGdo(__LINE__, 0, 1, NULL, 0, ECPGst_normal, "select name from Log limit 1", ECPGt_EOIT, 
+  { ECPGdo(__LINE__, 0, 1, NULL, 0, ECPGst_normal, "select Item2 from My_Table limit 1", ECPGt_EOIT, 
 	ECPGt_char,(text),(long)25,(long)1,(25)*sizeof(char), 
 	ECPGt_NO_INDICATOR, NULL , 0L, 0L, 0L, ECPGt_EORT);
-#line 36 "func.pgc"
+#line 39 "func.pgc"
 
 if (sqlca.sqlwarn[0] == 'W') sqlprint();
-#line 36 "func.pgc"
+#line 39 "func.pgc"
 
 if (sqlca.sqlcode < 0) sqlprint();}
-#line 36 "func.pgc"
+#line 39 "func.pgc"
 
   printf("Trigger %s fired.\n", text);
 
   { ECPGdo(__LINE__, 0, 1, NULL, 0, ECPGst_normal, "drop trigger My_Table_Check_Trigger on My_Table", ECPGt_EOIT, ECPGt_EORT);
-#line 39 "func.pgc"
+#line 42 "func.pgc"
 
 if (sqlca.sqlwarn[0] == 'W') sqlprint();
-#line 39 "func.pgc"
+#line 42 "func.pgc"
 
 if (sqlca.sqlcode < 0) sqlprint();}
-#line 39 "func.pgc"
+#line 42 "func.pgc"
 
   { ECPGdo(__LINE__, 0, 1, NULL, 0, ECPGst_normal, "drop function My_Table_Check ( )", ECPGt_EOIT, ECPGt_EORT);
-#line 40 "func.pgc"
+#line 43 "func.pgc"
 
 if (sqlca.sqlwarn[0] == 'W') sqlprint();
-#line 40 "func.pgc"
+#line 43 "func.pgc"
 
 if (sqlca.sqlcode < 0) sqlprint();}
-#line 40 "func.pgc"
-
-  { ECPGdo(__LINE__, 0, 1, NULL, 0, ECPGst_normal, "drop table Log", ECPGt_EOIT, ECPGt_EORT);
-#line 41 "func.pgc"
-
-if (sqlca.sqlwarn[0] == 'W') sqlprint();
-#line 41 "func.pgc"
-
-if (sqlca.sqlcode < 0) sqlprint();}
-#line 41 "func.pgc"
+#line 43 "func.pgc"
 
   { ECPGdo(__LINE__, 0, 1, NULL, 0, ECPGst_normal, "drop table My_Table", ECPGt_EOIT, ECPGt_EORT);
-#line 42 "func.pgc"
+#line 44 "func.pgc"
 
 if (sqlca.sqlwarn[0] == 'W') sqlprint();
-#line 42 "func.pgc"
+#line 44 "func.pgc"
 
 if (sqlca.sqlcode < 0) sqlprint();}
-#line 42 "func.pgc"
+#line 44 "func.pgc"
 
 
   { ECPGdisconnect(__LINE__, "ALL");
-#line 44 "func.pgc"
+#line 46 "func.pgc"
 
 if (sqlca.sqlwarn[0] == 'W') sqlprint();
-#line 44 "func.pgc"
+#line 46 "func.pgc"
 
 if (sqlca.sqlcode < 0) sqlprint();}
-#line 44 "func.pgc"
+#line 46 "func.pgc"
 
 
   return 0;

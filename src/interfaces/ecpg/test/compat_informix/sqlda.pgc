@@ -76,7 +76,7 @@ exec sql end declare section;
 		t text,
 		d1 numeric,
 		d2 float8,
-		c char(10));
+		c char(10)) distributed replicated;
 
 	strcpy(msg, "insert");
 	exec sql insert into t1 values

@@ -69,7 +69,7 @@ main (void)
 	exec sql set datestyle to iso;
 
 	strcpy(msg, "create");
-	exec sql create table a1(id serial primary key, t text, d1 numeric, d2 float8, c character(10));
+	exec sql create table a1(id serial primary key, t text, d1 numeric, d2 float8, c character(10)) distributed replicated;
 
 	strcpy(msg, "insert");
 	exec sql insert into a1(id, t, d1, d2, c) values (default, 'a', 1.0, 2, 'a');

@@ -61,7 +61,7 @@ if (sqlca.sqlcode < 0) sqlprint ( );}
 #line 23 "nan_test.pgc"
 
 
-	{ ECPGdo(__LINE__, 0, 1, NULL, 0, ECPGst_normal, "create table nantest1 ( id int4 , d float8 )", ECPGt_EOIT, ECPGt_EORT);
+	{ ECPGdo(__LINE__, 0, 1, NULL, 0, ECPGst_normal, "create table nantest1 ( id int4 , d float8 ) distributed replicated", ECPGt_EOIT, ECPGt_EORT);
 #line 25 "nan_test.pgc"
 
 if (sqlca.sqlcode < 0) sqlprint ( );}
@@ -168,7 +168,7 @@ if (sqlca.sqlcode < 0) sqlprint ( );}
 
 	num = PGTYPESnumeric_new();
 
-	{ ECPGdo(__LINE__, 0, 1, NULL, 0, ECPGst_normal, "create table nantest2 ( id int4 , d numeric )", ECPGt_EOIT, ECPGt_EORT);
+	{ ECPGdo(__LINE__, 0, 1, NULL, 0, ECPGst_normal, "create table nantest2 ( id int4 , d numeric ) distributed replicated", ECPGt_EOIT, ECPGt_EORT);
 #line 60 "nan_test.pgc"
 
 if (sqlca.sqlcode < 0) sqlprint ( );}

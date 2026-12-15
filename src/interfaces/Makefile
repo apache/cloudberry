@@ -13,7 +13,7 @@ top_builddir = ../..
 include $(top_builddir)/src/Makefile.global
 
 #SUBDIRS = libpq ecpg gppc
-SUBDIRS = libpq
+SUBDIRS = libpq ecpg
 
 $(recurse)
 

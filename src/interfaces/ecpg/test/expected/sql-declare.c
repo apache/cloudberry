@@ -140,13 +140,13 @@ if (sqlca.sqlcode < 0) sqlprint();}
 #line 30 "declare.pgc"
 
 
-    { ECPGdo(__LINE__, 0, 1, "con1", 0, ECPGst_normal, "create table source ( f1 integer , f2 integer , f3 varchar ( 20 ) )", ECPGt_EOIT, ECPGt_EORT);
+    { ECPGdo(__LINE__, 0, 1, "con1", 0, ECPGst_normal, "create table source ( f1 integer , f2 integer , f3 varchar ( 20 ) ) distributed replicated", ECPGt_EOIT, ECPGt_EORT);
 #line 32 "declare.pgc"
 
 if (sqlca.sqlcode < 0) sqlprint();}
 #line 32 "declare.pgc"
 
-    { ECPGdo(__LINE__, 0, 1, "con2", 0, ECPGst_normal, "create table source ( f1 integer , f2 integer , f3 varchar ( 20 ) )", ECPGt_EOIT, ECPGt_EORT);
+    { ECPGdo(__LINE__, 0, 1, "con2", 0, ECPGst_normal, "create table source ( f1 integer , f2 integer , f3 varchar ( 20 ) ) distributed replicated", ECPGt_EOIT, ECPGt_EORT);
 #line 33 "declare.pgc"
 
 if (sqlca.sqlcode < 0) sqlprint();}

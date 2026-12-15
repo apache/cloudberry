@@ -40,10 +40,28 @@ clean distclean maintainer-clean:
 	$(MAKE) -C thread $@
 	rm -rf tmp_check results log
 	rm -f pg_regress regression.diffs regression.out pg_regress_ecpg.o $(WIN32RES)
+	rm -f gpdiff.pl gpstringsubs.pl atmsort.pm explain.pm GPTest.pm
 
 # Build regression test driver
 
-all: pg_regress$(X)
+all: pg_regress$(X) gpdiff.pl gpstringsubs.pl
+
+# Cloudberry: pg_regress compares results with gpdiff.pl, which it expects
+# to find next to its own binary.
+gpstringsubs.pl:
+	rm -f $@ && $(LN_S) $(top_builddir)/src/test/regress/gpstringsubs.pl
+
+gpdiff.pl: atmsort.pm explain.pm GPTest.pm
+	rm -f $@ && $(LN_S) $(top_builddir)/src/test/regress/gpdiff.pl
+
+GPTest.pm:
+	rm -f $@ && $(LN_S) $(top_builddir)/src/test/regress/GPTest.pm
+
+atmsort.pm:
+	rm -f $@ && $(LN_S) $(top_builddir)/src/test/regress/atmsort.pm
+
+explain.pm:
+	rm -f $@ && $(LN_S) $(top_builddir)/src/test/regress/explain.pm
 
 pg_regress$(X): pg_regress_ecpg.o $(WIN32RES) $(top_builddir)/src/test/regress/pg_regress.o
 	$(CC) $(CFLAGS) $^ $(LDFLAGS) $(LDFLAGS_EX) $(LIBS) -o $@
@@ -66,6 +84,7 @@ $(top_builddir)/src/port/pg_config_paths.h: $(top_builddir)/src/Makefile.global
 # Also pick up anything passed in EXTRA_REGRESS_OPTS.
 REGRESS_OPTS =  --expecteddir=$(srcdir) \
   --dbname=ecpg1_regression,ecpg2_regression --create-role=regress_ecpg_user1,regress_ecpg_user2 \
+  --init-file=$(srcdir)/init_file \
   $(EXTRA_REGRESS_OPTS)
 
 check: all
@@ -75,8 +94,32 @@ check: all
 checktcp: all | temp-install
 	$(with_temp_install) ./pg_regress $(REGRESS_OPTS) --temp-instance=./tmp_check $(TEMP_CONF) --bindir= $(pg_regress_locale_flags) $(THREAD) --schedule=$(srcdir)/ecpg_schedule --host=localhost sql/twophase connect/test1
 
+# Cloudberry: connect/test5 logs in, with a password, as the roles that
+# --create-role makes, but gpinitsystem's pg_hba.conf only admits the user
+# that created the cluster.  (A temporary instance from "make check" has
+# initdb's default trust for everyone.)  If the coordinator's pg_hba.conf
+# is writable from here, admit the two test roles with md5 while the tests
+# run and take the lines out again afterwards.  If it is not, e.g. for a
+# server on another host, leave it alone; test5 then fails on its own.
+ecpg_hba_roles = regress_ecpg_user1,regress_ecpg_user2
+ecpg_psql = '$(bindir)/psql' -X -A -t -q -d postgres
+ecpg_hba_reload = $(ecpg_psql) -c 'select pg_reload_conf()' >/dev/null
+ecpg_hba_del = sed -i '/ $(ecpg_hba_roles) /d' "$$hba" && $(ecpg_hba_reload)
+
 installcheck: all
-	./pg_regress $(REGRESS_OPTS) --bindir='$(bindir)' $(pg_regress_locale_flags) $(THREAD) --schedule=$(srcdir)/ecpg_schedule
+	hba=`$(ecpg_psql) -c 'show hba_file'` || exit 1; \
+	if [ -w "$$hba" ]; then \
+	  $(ecpg_hba_del) && \
+	  printf 'local all $(ecpg_hba_roles) md5\nhost all $(ecpg_hba_roles) 127.0.0.1/32 md5\nhost all $(ecpg_hba_roles) ::1/128 md5\n' >> "$$hba" && \
+	  $(ecpg_hba_reload) || exit 1; \
+	else \
+	  echo "$$hba is not writable here; connect/test5 will fail"; \
+	  hba=; \
+	fi; \
+	./pg_regress $(REGRESS_OPTS) --bindir='$(bindir)' $(pg_regress_locale_flags) $(THREAD) --schedule=$(srcdir)/ecpg_schedule; \
+	rc=$$?; \
+	if [ -n "$$hba" ]; then $(ecpg_hba_del); fi; \
+	exit $$rc
 
 # Versions of the check tests that include the twophase commit test.
 # It only makes sense to run these if set up to use prepared transactions,

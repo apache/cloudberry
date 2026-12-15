@@ -29,8 +29,8 @@ int main(void)
     EXEC SQL CONNECT TO REGRESSDB1 AS con1;
     EXEC SQL CONNECT TO REGRESSDB2 AS con2;
 
-    EXEC SQL AT con1 CREATE TABLE source(f1 integer, f2 integer, f3 varchar(20));
-    EXEC SQL AT con2 CREATE TABLE source(f1 integer, f2 integer, f3 varchar(20));
+    EXEC SQL AT con1 CREATE TABLE source(f1 integer, f2 integer, f3 varchar(20)) DISTRIBUTED REPLICATED;
+    EXEC SQL AT con2 CREATE TABLE source(f1 integer, f2 integer, f3 varchar(20)) DISTRIBUTED REPLICATED;
 
     EXEC SQL AT con1 INSERT INTO source VALUES(1, 10, 'db on con1');
     EXEC SQL AT con1 INSERT INTO source VALUES(2, 20, 'db on con1');

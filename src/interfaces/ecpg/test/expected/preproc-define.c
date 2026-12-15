@@ -93,7 +93,7 @@ if (sqlca.sqlcode < 0) sqlprint();}
 #line 50 "define.pgc"
 
 
-	{ ECPGdo(__LINE__, 0, 1, NULL, 0, ECPGst_normal, "create table test ( name char ( 8 ) , amount int , letter char ( 1 ) )", ECPGt_EOIT, ECPGt_EORT);
+	{ ECPGdo(__LINE__, 0, 1, NULL, 0, ECPGst_normal, "create table test ( name char ( 8 ) , amount int , letter char ( 1 ) ) distributed replicated", ECPGt_EOIT, ECPGt_EORT);
 #line 52 "define.pgc"
 
 if (sqlca.sqlcode < 0) sqlprint();}

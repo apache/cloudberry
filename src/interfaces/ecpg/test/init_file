@@ -1,0 +1,8 @@
+-- Cloudberry: rules gpdiff.pl applies to the expected and actual output
+-- before comparing them.
+-- start_matchsubs
+# Errors raised on a segment or on the coordinator carry that node's
+# address and backend PID.
+m/\s+\((seg\d+|entry db)( slice\d+)? \S+:\d+ pid=\d+\)/
+s/\s+\((seg\d+|entry db)( slice\d+)? \S+:\d+ pid=\d+\)//
+-- end_matchsubs

@@ -16,7 +16,7 @@ int main() {
   EXEC SQL WHENEVER SQLWARNING SQLPRINT;
   EXEC SQL WHENEVER SQLERROR STOP;
 
-  EXEC SQL CREATE TABLE My_Table ( Item1 int, Item2 text );
+  EXEC SQL CREATE TABLE My_Table ( Item1 int, Item2 text ) DISTRIBUTED REPLICATED;
 
   EXEC SQL INSERT INTO My_Table VALUES ( 1, 'text1');
   EXEC SQL INSERT INTO My_Table VALUES ( 2, 'text2');
@@ -34,7 +34,8 @@ int main() {
   }
 
   EXEC SQL WHENEVER NOT FOUND CONTINUE;
-  EXEC SQL MOVE BACKWARD 2 IN C;
+  /* Cloudberry: no backward scan, so reopen instead of MOVE BACKWARD 2 */
+  EXEC SQL CLOSE C; EXEC SQL OPEN C; EXEC SQL MOVE 3 IN C;
 
   EXEC SQL FETCH :count IN C INTO :i, :str;
   printf("%d: %s\n", i, str);
