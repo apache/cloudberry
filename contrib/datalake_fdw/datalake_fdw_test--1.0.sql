@@ -82,3 +82,43 @@ REVOKE EXECUTE ON FUNCTION datalake_storage_list(text, text[]) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION datalake_storage_delete(text, text[]) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION datalake_storage_probe(text) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION datalake_storage_register_bad(text) FROM PUBLIC;
+
+/*
+ * The metadata engines.  One cluster registers one engine, and the
+ * conformance suite runs the same scenarios against each, so these call an
+ * engine's vtable directly: "stub", "agent", or "registered" for whichever the
+ * cluster has.  The agent ones reach whatever datalake_fdw.agent_address
+ * names, as the server's operating system user, so they are granted to nobody.
+ */
+CREATE FUNCTION datalake_meta_call(engine text, op text, catalog text,
+								   namespace text, tbl text,
+								   purge boolean DEFAULT false,
+								   options text[] DEFAULT NULL,
+								   report boolean DEFAULT false)
+RETURNS text AS 'MODULE_PATHNAME' LANGUAGE C VOLATILE;
+CREATE FUNCTION datalake_agent_rpc_calls()
+RETURNS bigint AS 'MODULE_PATHNAME' LANGUAGE C VOLATILE;
+CREATE FUNCTION datalake_agent_rpc_explain(calls_before bigint)
+RETURNS text AS 'MODULE_PATHNAME' LANGUAGE C VOLATILE STRICT;
+CREATE FUNCTION datalake_agent_channels()
+RETURNS integer AS 'MODULE_PATHNAME' LANGUAGE C VOLATILE;
+
+REVOKE EXECUTE ON FUNCTION datalake_meta_call(text, text, text, text, text,
+											  boolean, text[], boolean) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION datalake_agent_rpc_calls() FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION datalake_agent_rpc_explain(bigint) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION datalake_agent_channels() FROM PUBLIC;
+
+-- The Builtin catalog's pointer swap, which a write commits with.  Its rows
+-- are on the coordinator, and it refuses to run anywhere else.
+CREATE FUNCTION datalake_builtin_swap(tbl regclass, base text, next text)
+RETURNS void AS 'MODULE_PATHNAME' LANGUAGE C VOLATILE STRICT;
+
+REVOKE EXECUTE ON FUNCTION datalake_builtin_swap(regclass, text, text) FROM PUBLIC;
+
+-- One value through one of Iceberg's partition transforms -- "identity",
+-- "day", "bucket[16]", "truncate[4]", ... -- as the single-value JSON a
+-- partition field holds for it.  The value is given as text and read as the
+-- type named, modifier included, so a numeric's scale is the one declared.
+CREATE FUNCTION datalake_iceberg_transform(transform text, value text, type text)
+RETURNS text AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT;

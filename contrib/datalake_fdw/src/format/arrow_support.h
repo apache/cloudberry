@@ -65,12 +65,14 @@ extern DlErrCode DlArrowStatus(const arrow::Status &status, const char *operatio
 
 /*
  * The Arrow type a column of this PostgreSQL type is stored as, or a null
- * pointer when the type has no mapping.  The type alone: whether a modifier
- * makes the column unstorable is dl_format_type_refusal()'s question, and
- * callers report a refusal themselves, because only they know which column it
- * was about.
+ * pointer when the type has no mapping.  The modifier matters only where it is
+ * part of the stored type -- a numeric's precision and scale; whether a
+ * modifier makes the column unstorable is dl_format_type_refusal()'s question,
+ * and callers report a refusal themselves, because only they know which
+ * column it was about.
  */
-extern std::shared_ptr<arrow::DataType> DlArrowTypeForPgType(Oid atttypid);
+extern std::shared_ptr<arrow::DataType> DlArrowTypeForPgType(Oid atttypid,
+															 int32 atttypmod);
 
 /*
  * The whole descriptor, minus its dropped attributes, each field carrying the
@@ -81,7 +83,8 @@ extern std::shared_ptr<arrow::DataType> DlArrowTypeForPgType(Oid atttypid);
  * which no data file can hold either.
  */
 extern std::shared_ptr<arrow::Schema> DlArrowSchemaFromTupleDesc(TupleDesc tupdesc,
-																 const int32_t *field_ids);
+																 const int32_t *field_ids,
+																 bool not_null_required = false);
 
 /* The field id a field read from a Parquet file carries, or -1 when none. */
 extern int32_t DlArrowFieldId(const arrow::Field &field);

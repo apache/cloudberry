@@ -70,6 +70,10 @@ message Fragment {
   reserved 2;                            // the format as a string
   int64  file_size = 3;
   int64  record_count = 4;
+  // The file's partition: a JSON object from each partition field's name to
+  // its value in Iceberg's single-value JSON serialization for the field's
+  // result type (a date as "2017-11-16", binary as hex, a bucket as a
+  // number); empty for an unpartitioned file.  FileMeta carries the same.
   string partition_json = 5;
   reserved 6;                            // deletes inline; delete_indexes replaced them
   int64  data_sequence_number = 7;
@@ -119,7 +123,7 @@ message FileMeta {
   int64  file_size = 3;
   int64  record_count = 4;
   reserved 5;                            // an int32 content, where 0 meant data
-  string partition_json = 6;             // empty while writes are to unpartitioned tables only
+  string partition_json = 6;             // as Fragment.partition_json; empty when unpartitioned
   reserved 7, 8, 9;                      // per-file audit fields; FileMetaBatch carries them once
   FileFormat format = 10;
   FileContent content = 11;              // data or position deletes; required

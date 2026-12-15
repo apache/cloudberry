@@ -15,7 +15,8 @@ DROP TABLE IF EXISTS
   dlskel_bad_wrong_catalog, dlskel_bad_no_catalog,
   dlskel_bad_reloption, dlskel_bad_engine, dlskel_r_new, dlskel_heap,
   dlskel_bad_repl, dlskel_bad_purge, dlskel_bad_numeric, dlskel_bad_varchar,
-  dlskel_bad_char, dlskel_bad_like, dlskel_types
+  dlskel_bad_char, dlskel_bad_like, dlskel_types, dlskel_bad_decimal,
+  dlskel_bad_interval
   CASCADE;
 DROP SERVER IF EXISTS dlskel_cat CASCADE;
 DROP SERVER IF EXISTS dlskel_cat2 CASCADE;
@@ -85,9 +86,9 @@ SELECT * FROM dlskel_r;
 INSERT INTO dlskel_r VALUES (1, 'x');
 UPDATE dlskel_r SET a = 1;
 DELETE FROM dlskel_r;
+-- Refused before any data is read, so no data follows: psql would never
+-- reach COPY mode to consume it.
 COPY dlskel_r FROM stdin;
-1	x
-\.
 COPY dlskel_r TO stdout;
 CREATE INDEX ON dlskel_r (a);
 SELECT * FROM dlskel_r TABLESAMPLE BERNOULLI (10);
@@ -154,7 +155,16 @@ CREATE MATERIALIZED VIEW dlskel_mv USING iceberg AS SELECT 1;
 -- not at its first write: nothing can ALTER a lake table's columns, so a table
 -- accepted with one would be a table nothing can ever be put in.  The rule is
 -- the format layer's, asked through the same function the writer asks.
+CREATE TABLE dlskel_bad_interval (a int, i interval)
+  USING iceberg
+  WITH (catalog = 'dlskel_cat', volume = 'dlskel_vol');
+-- A numeric is stored as an Iceberg decimal, which has a fixed precision of at
+-- most 38 and a scale from 0 to the precision; a numeric declaring none of
+-- that, or something else, has no decimal to be.
 CREATE TABLE dlskel_bad_numeric (a int, n numeric)
+  USING iceberg
+  WITH (catalog = 'dlskel_cat', volume = 'dlskel_vol');
+CREATE TABLE dlskel_bad_decimal (a int, n numeric(39,2))
   USING iceberg
   WITH (catalog = 'dlskel_cat', volume = 'dlskel_vol');
 -- A length limit has nowhere to live in a lake table, whose only string type is
@@ -175,7 +185,7 @@ CREATE TABLE dlskel_types (
   c_bool boolean, c_int2 smallint, c_int4 integer, c_int8 bigint,
   c_float4 real, c_float8 double precision, c_text text, c_varchar varchar,
   c_bytea bytea, c_date date, c_time time, c_ts timestamp,
-  c_tstz timestamptz, c_uuid uuid, c_serial serial)
+  c_tstz timestamptz, c_uuid uuid, c_serial serial, c_numeric numeric(38,10))
   USING iceberg
   WITH (catalog = 'dlskel_cat', volume = 'dlskel_vol');
 DROP TABLE dlskel_types;
@@ -369,6 +379,28 @@ CREATE TABLE dlskel_bad_engine (a int)
   WITH (catalog = 'dlskel_cat', volume = 'dlskel_vol',
         engine = 'agent');
 
+-- A data file stores strings and column names as UTF-8, so in a database of
+-- any other encoding no lake table could ever be written, and CREATE TABLE
+-- refuses one as it refuses a column type.  The refusal comes before the
+-- catalog and the volume are looked up, so the database needs the extension
+-- and nothing else; the servers named do not exist there.  The database is
+-- dropped first in case an earlier run left it behind.
+SET client_min_messages = warning;
+DROP DATABASE IF EXISTS dlskel_latin1;
+RESET client_min_messages;
+CREATE DATABASE dlskel_latin1
+  TEMPLATE template0 ENCODING 'LATIN1' LC_COLLATE 'C' LC_CTYPE 'C';
+\set prevdb :DBNAME
+\c dlskel_latin1
+SET client_min_messages = warning;
+CREATE EXTENSION datalake_fdw;
+RESET client_min_messages;
+CREATE TABLE dlskel_enc (a int, b text)
+  USING iceberg
+  WITH (catalog = 'dlskel_cat', volume = 'dlskel_vol');
+\c :prevdb
+DROP DATABASE dlskel_latin1;
+
 SET client_min_messages = warning;
 DROP MATERIALIZED VIEW IF EXISTS dlskel_mv CASCADE;
 DROP TABLE IF EXISTS
@@ -379,7 +411,8 @@ DROP TABLE IF EXISTS
   dlskel_bad_wrong_catalog, dlskel_bad_no_catalog,
   dlskel_bad_reloption, dlskel_bad_engine, dlskel_r_new, dlskel_heap,
   dlskel_bad_repl, dlskel_bad_purge, dlskel_bad_numeric, dlskel_bad_varchar,
-  dlskel_bad_char, dlskel_bad_like, dlskel_types
+  dlskel_bad_char, dlskel_bad_like, dlskel_types, dlskel_bad_decimal,
+  dlskel_bad_interval
   CASCADE;
 DROP SERVER IF EXISTS dlskel_cat CASCADE;
 DROP SERVER IF EXISTS dlskel_cat2 CASCADE;

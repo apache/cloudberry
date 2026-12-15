@@ -41,6 +41,7 @@
 #include "catalog/pg_user_mapping.h"
 #include "commands/defrem.h"
 #include "foreign/foreign.h"
+#include "format/format.h"
 #include "iceberg_catalog_fdw/iceberg_catalog_option.h"
 #include "iceberg_volume_fdw/iceberg_volume_option.h"
 #include "miscadmin.h"
@@ -57,6 +58,7 @@ typedef struct IcebergRelOptions
 	int			volume_off;
 	int			fileformat_off;
 	bool		purge_on_drop;
+	int			partition_by_off;
 } IcebergRelOptions;
 
 static relopt_kind iceberg_relopt_kind;
@@ -66,6 +68,16 @@ static MetaKv *defelems_to_kvs(List *options, int *n_props);
 static DlErrCode invalid_location(char **errdetail, char *detail);
 static bool s3_bucket_alnum(char ch);
 static bool s3_bucket_char(char ch);
+
+static void
+validate_fileformat(const char *value)
+{
+	if (value == NULL || pg_strcasecmp(value, DL_FORMAT_PARQUET) != 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				 errmsg("unsupported fileformat \"%s\"", value ? value : ""),
+				 errhint("Only \"%s\" is supported.", DL_FORMAT_PARQUET)));
+}
 
 /*
  * Register a private reloption kind for iceberg table access-method options.
@@ -85,8 +97,8 @@ pg_iceberg_register_reloptions(void)
 						 "iceberg volume foreign server name", "", NULL,
 						 AccessExclusiveLock);
 	add_string_reloption(iceberg_relopt_kind, "fileformat",
-						 "iceberg data file format", "parquet", NULL,
-						 AccessExclusiveLock);
+						 "iceberg data file format", DL_FORMAT_PARQUET,
+						 validate_fileformat, AccessExclusiveLock);
 
 	/*
 	 * Dropping the table means dropping this database's reference to it; the
@@ -98,6 +110,15 @@ pg_iceberg_register_reloptions(void)
 	add_bool_reloption(iceberg_relopt_kind, "purge_on_drop",
 					   "delete the lake data when the table is dropped",
 					   false, AccessExclusiveLock);
+
+	/*
+	 * Iceberg's partitioning of the table, as a list of columns and
+	 * transforms; see pg_iceberg_partition.c.  Checked against the columns
+	 * when the table is created, where they are known.
+	 */
+	add_string_reloption(iceberg_relopt_kind, "partition_by",
+						 "the Iceberg partitioning of the table", "", NULL,
+						 AccessExclusiveLock);
 }
 
 bytea *
@@ -111,7 +132,9 @@ pg_iceberg_amoptions(Datum reloptions, char relkind, bool validate)
 		{"fileformat", RELOPT_TYPE_STRING,
 		 offsetof(IcebergRelOptions, fileformat_off)},
 		{"purge_on_drop", RELOPT_TYPE_BOOL,
-		 offsetof(IcebergRelOptions, purge_on_drop)}
+		 offsetof(IcebergRelOptions, purge_on_drop)},
+		{"partition_by", RELOPT_TYPE_STRING,
+		 offsetof(IcebergRelOptions, partition_by_off)}
 	};
 
 	Assert(iceberg_relopt_kind != 0);
@@ -243,11 +266,6 @@ pg_iceberg_get_table_info_rel(Relation rel)
 	volume_server_name = iceberg_relopt_string(opts,
 											   opts == NULL ? 0 : opts->volume_off);
 
-	/*
-	 * fileformat is a valid option and is persisted, but nothing consumes it
-	 * until the format layer exists, so the result does not carry it.
-	 */
-
 	if (catalog_server_name == NULL || catalog_server_name[0] == '\0')
 		ereport(ERROR,
 				(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
@@ -286,7 +304,6 @@ pg_iceberg_get_table_info_rel(Relation rel)
 	info = palloc0(sizeof(IcebergTableInfo));
 	info->catalog_name = pstrdup(catalog_options->foreign_catalog.catalog_name);
 	info->catalog_server_name = catalog_server_name;
-	info->volume_name = pstrdup(volume_server->servername);
 	info->volume_server_name = volume_server_name;
 
 	info->opts = palloc0(sizeof(IcebergTableOptions));
@@ -298,8 +315,9 @@ pg_iceberg_get_table_info_rel(Relation rel)
 	info->opts->catalog = pstrdup(info->catalog_name);
 	info->opts->namespace = get_namespace_name(RelationGetNamespace(rel));
 	info->opts->table = pstrdup(RelationGetRelationName(rel));
-	info->opts->location = NULL;
 	info->opts->purge_on_drop = opts != NULL && opts->purge_on_drop;
+	info->opts->partition_by = opts != NULL
+		? iceberg_relopt_string(opts, opts->partition_by_off) : NULL;
 
 	info->catalog_srvid = catalog_server->serverid;
 	info->volume_srvid = volume_server->serverid;
@@ -326,32 +344,6 @@ pg_iceberg_get_table_info_rel(Relation rel)
 	return info;
 }
 
-/*
- * Same result from a relation OID.
- *
- * Not for use from an object access hook: while a relation is being dropped its
- * relcache entry may already be gone, and a hook has to decide what to do about
- * that rather than error out.  Those callers open the relation themselves and
- * use pg_iceberg_get_table_info_rel().
- */
-IcebergTableInfo *
-pg_iceberg_get_table_info(Oid relid)
-{
-	Relation	rel;
-	IcebergTableInfo *info;
-
-	rel = try_relation_open(relid, AccessShareLock, false);
-	if (rel == NULL)
-		ereport(ERROR,
-				(errcode(ERRCODE_UNDEFINED_OBJECT),
-				 errmsg("lake table entry not found for relation %u", relid)));
-
-	info = pg_iceberg_get_table_info_rel(rel);
-	relation_close(rel, AccessShareLock);
-
-	return info;
-}
-
 void
 pg_iceberg_free_table_info(IcebergTableInfo *info)
 {
@@ -364,8 +356,6 @@ pg_iceberg_free_table_info(IcebergTableInfo *info)
 		pfree(info->catalog_name);
 	if (info->catalog_server_name)
 		pfree(info->catalog_server_name);
-	if (info->volume_name)
-		pfree(info->volume_name);
 	if (info->volume_server_name)
 		pfree(info->volume_server_name);
 
@@ -377,8 +367,8 @@ pg_iceberg_free_table_info(IcebergTableInfo *info)
 			pfree(info->opts->namespace);
 		if (info->opts->table)
 			pfree(info->opts->table);
-		if (info->opts->location)
-			pfree(info->opts->location);
+		if (info->opts->partition_by)
+			pfree(info->opts->partition_by);
 		pfree(info->opts);
 	}
 

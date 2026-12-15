@@ -1,0 +1,221 @@
+-- Partitioned Builtin tables written and read, against the real agent and an
+-- S3 service.
+--
+-- Each row's partition picks the data file it goes in, under a directory of
+-- the partition's own; UPDATE and DELETE write their deletes in the partition
+-- of the files they name.  What is checked is what a user sees -- the rows,
+-- through every kind of change -- and where the files went.  That the
+-- partitions are the ones other engines compute is checked by hand (see the
+-- commit that added this), and the transforms by iceberg_am_partition.
+--
+-- Runs where DATALAKE_TEST_AGENT_ENDPOINT and DATALAKE_TEST_S3_* are set, like
+-- builtin_agent_rw, under a prefix of its own.
+SET client_min_messages = warning;
+CREATE EXTENSION IF NOT EXISTS datalake_fdw;
+CREATE EXTENSION IF NOT EXISTS datalake_fdw_test;
+DROP TABLE IF EXISTS dlpw_t, dlpw_wide, dlpw_trunc CASCADE;
+DROP SERVER IF EXISTS dlpw_cat CASCADE;
+DROP SERVER IF EXISTS dlpw_vol CASCADE;
+RESET client_min_messages;
+-- The options carry the service's keys, which no expected output may hold.
+\set ECHO none
+CREATE SERVER dlpw_cat FOREIGN DATA WRAPPER iceberg_catalog_fdw
+  OPTIONS (type 'builtin');
+-- The version a table is at: the number its metadata file starts with.
+CREATE FUNCTION pg_temp.version(rel regclass) RETURNS int
+  LANGUAGE sql AS $$
+	SELECT substring(metadata_location from '/metadata/(\d+)-')::int
+	FROM iceberg_builtin_heads() h WHERE h.relid = rel
+  $$;
+CREATE TABLE dlpw_t (id int, region text, ts timestamptz, amount numeric(10,2))
+  USING iceberg WITH (catalog = 'dlpw_cat', volume = 'dlpw_vol', purge_on_drop = true,
+                      partition_by = 'region, day(ts), bucket(4, id)');
+-- Rows of three regions over five days, in an order that visits every
+-- partition again and again.
+INSERT INTO dlpw_t
+  SELECT i, (ARRAY['east', 'west', 'north'])[1 + i % 3],
+         '2026-01-01 00:00:00+00'::timestamptz + (i % 5) * interval '1 day'
+           + (i % 7) * interval '1 hour',
+         i / 10.0
+  FROM generate_series(1, 6000) i;
+SELECT pg_temp.version('dlpw_t');
+ version 
+---------
+       1
+(1 row)
+
+SELECT count(*), sum(id), sum(amount) FROM dlpw_t;
+ count |   sum    |    sum     
+-------+----------+------------
+  6000 | 18003000 | 1800300.00
+(1 row)
+
+-- A day is a day in UTC, as Iceberg's day transform has it.
+SELECT region, (ts AT TIME ZONE 'UTC')::date AS utc_day, count(*)
+FROM dlpw_t GROUP BY 1, 2 ORDER BY 1, 2;
+ region |  utc_day   | count 
+--------+------------+-------
+ east   | 01-01-2026 |   400
+ east   | 01-02-2026 |   400
+ east   | 01-03-2026 |   400
+ east   | 01-04-2026 |   400
+ east   | 01-05-2026 |   400
+ north  | 01-01-2026 |   400
+ north  | 01-02-2026 |   400
+ north  | 01-03-2026 |   400
+ north  | 01-04-2026 |   400
+ north  | 01-05-2026 |   400
+ west   | 01-01-2026 |   400
+ west   | 01-02-2026 |   400
+ west   | 01-03-2026 |   400
+ west   | 01-04-2026 |   400
+ west   | 01-05-2026 |   400
+(15 rows)
+
+\set ECHO none
+ partition_dirs | named_by_their_values 
+----------------+-----------------------
+             60 |                    60
+(1 row)
+
+-- A NULL is a partition of its own.
+INSERT INTO dlpw_t VALUES (6001, NULL, NULL, NULL);
+SELECT * FROM dlpw_t WHERE region IS NULL;
+  id  | region | ts | amount 
+------+--------+----+--------
+ 6001 |        |    |       
+(1 row)
+
+-- An UPDATE that moves rows to another partition, and one that does not.
+UPDATE dlpw_t SET region = 'south' WHERE id % 10 = 0;
+UPDATE dlpw_t SET amount = amount + 1 WHERE region = 'east' AND id % 4 = 1;
+DELETE FROM dlpw_t WHERE id % 7 = 0;
+SELECT region, count(*), sum(id), sum(amount) FROM dlpw_t GROUP BY 1 ORDER BY 1;
+ region | count |   sum   |    sum    
+--------+-------+---------+-----------
+ east   |  1543 | 4629405 | 463368.50
+ north  |  1542 | 4623441 | 462344.10
+ south  |   515 | 1547150 | 154715.00
+ west   |  1543 | 4629433 | 462943.30
+        |     1 |    6001 |          
+(5 rows)
+
+SELECT count(*), sum(i) FROM generate_series(1, 6001) i WHERE i % 7 <> 0;
+ count |   sum    
+-------+----------
+  5144 | 15435430
+(1 row)
+
+-- Inside a transaction, rolled back.
+BEGIN;
+DELETE FROM dlpw_t WHERE region = 'west';
+UPDATE dlpw_t SET region = 'west' WHERE region = 'north';
+SELECT region, count(*) FROM dlpw_t GROUP BY 1 ORDER BY 1;
+ region | count 
+--------+-------
+ east   |  1543
+ south  |   515
+ west   |  1542
+        |     1
+(4 rows)
+
+ROLLBACK;
+SELECT region, count(*) FROM dlpw_t GROUP BY 1 ORDER BY 1;
+ region | count 
+--------+-------
+ east   |  1543
+ north  |  1542
+ south  |   515
+ west   |  1543
+        |     1
+(5 rows)
+
+-- More partitions than files a segment keeps open: the rows gather by
+-- partition, so each partition still gets its rows in few files.
+CREATE TABLE dlpw_wide (id int, payload text)
+  USING iceberg WITH (catalog = 'dlpw_cat', volume = 'dlpw_vol', purge_on_drop = true,
+                      partition_by = 'bucket(64, id)');
+SET iceberg.max_open_files = 4;
+INSERT INTO dlpw_wide SELECT i, md5(i::text) FROM generate_series(1, 20000) i;
+RESET iceberg.max_open_files;
+SELECT count(*), sum(id), count(DISTINCT payload) FROM dlpw_wide;
+ count |    sum    | count 
+-------+-----------+-------
+ 20000 | 200010000 | 20000
+(1 row)
+
+\set ECHO none
+ partition_dirs 
+----------------
+             64
+(1 row)
+
+DELETE FROM dlpw_wide WHERE id % 3 = 0;
+SELECT count(*), sum(id) FROM dlpw_wide;
+ count |    sum    
+-------+-----------
+ 13334 | 133346667
+(1 row)
+
+SELECT count(*), sum(i) FROM generate_series(1, 20000) i WHERE i % 3 <> 0;
+ count |    sum    
+-------+-----------
+ 13334 | 133346667
+(1 row)
+
+-- A value no partition can hold is refused when it is written.
+CREATE TABLE dlpw_float (f float8)
+  USING iceberg WITH (catalog = 'dlpw_cat', volume = 'dlpw_vol', purge_on_drop = true,
+                      partition_by = 'f');
+INSERT INTO dlpw_float VALUES (1.5), (0);
+DO $$
+BEGIN
+  INSERT INTO dlpw_float VALUES ('NaN');
+EXCEPTION WHEN data_exception THEN
+  RAISE NOTICE 'NaN refused: data exception';
+END
+$$;
+NOTICE:  NaN refused: data exception
+SELECT * FROM dlpw_float ORDER BY f;
+  f  
+-----
+   0
+ 1.5
+(2 rows)
+
+-- So is an integer whose truncate its type cannot hold; a negative value goes
+-- to the partition below it, which the directory names.  The error comes from
+-- a segment, whose name it carries, so that part is cut off.
+CREATE TABLE dlpw_trunc (i int)
+  USING iceberg WITH (catalog = 'dlpw_cat', volume = 'dlpw_vol', purge_on_drop = true,
+                      partition_by = 'truncate(10, i)');
+INSERT INTO dlpw_trunc VALUES (-25), (25), (-2147483640);
+DO $$
+BEGIN
+  INSERT INTO dlpw_trunc VALUES (-2147483648);
+EXCEPTION WHEN numeric_value_out_of_range THEN
+  RAISE NOTICE '%', regexp_replace(SQLERRM, ' +\(seg[0-9]+ .*$', '');
+END
+$$;
+NOTICE:  cannot partition -2147483648 by truncate[10]
+SELECT * FROM dlpw_trunc ORDER BY i;
+      i      
+-------------
+ -2147483640
+         -25
+          25
+(3 rows)
+
+\set ECHO none
+   trunc_partition   
+---------------------
+ i_trunc=-2147483640
+ i_trunc=-30
+ i_trunc=20
+(3 rows)
+
+SET client_min_messages = warning;
+DROP TABLE dlpw_t, dlpw_wide, dlpw_float, dlpw_trunc;
+DROP SERVER dlpw_cat CASCADE;
+DROP SERVER dlpw_vol CASCADE;
+RESET client_min_messages;

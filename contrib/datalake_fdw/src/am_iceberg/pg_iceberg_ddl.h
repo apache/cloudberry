@@ -33,6 +33,9 @@
 
 extern object_access_hook_type pg_iceberg_prev_object_access_hook;
 
+/* The relation's access method, or InvalidOid when there is no such relation. */
+extern Oid	pg_iceberg_rel_am(Oid relid);
+
 extern void pg_iceberg_object_access(ObjectAccessType access,
 									 Oid classId,
 									 Oid objectId,

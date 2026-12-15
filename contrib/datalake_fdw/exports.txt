@@ -31,6 +31,8 @@ iceberg_catalog_fdw_validator
 pg_finfo_iceberg_volume_fdw_validator
 iceberg_volume_fdw_validator
 datalake_register_storage_backend
+pg_finfo_iceberg_builtin_heads
+iceberg_builtin_heads
 
 # datalake_fdw_test: not part of what this module offers, but a SQL-callable
 # function has to be found by name in the library like any other.
@@ -50,3 +52,15 @@ pg_finfo_datalake_storage_probe
 datalake_storage_probe
 pg_finfo_datalake_storage_register_bad
 datalake_storage_register_bad
+pg_finfo_datalake_meta_call
+datalake_meta_call
+pg_finfo_datalake_agent_rpc_calls
+datalake_agent_rpc_calls
+pg_finfo_datalake_agent_rpc_explain
+datalake_agent_rpc_explain
+pg_finfo_datalake_agent_channels
+datalake_agent_channels
+pg_finfo_datalake_builtin_swap
+datalake_builtin_swap
+pg_finfo_datalake_iceberg_transform
+datalake_iceberg_transform

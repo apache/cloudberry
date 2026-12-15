@@ -1,0 +1,403 @@
+-- UPDATE and DELETE of Builtin tables, against the real agent and an S3
+-- service.
+--
+-- A changed row's position goes in a position delete file, and an UPDATE
+-- writes the new row like an INSERT; everything a transaction writes to a
+-- table is one new version of it.  What is checked is what a user sees: the rows
+-- after each change, the transaction rules around them, and what is refused.
+-- That other engines read the deletes the same way is checked by hand (see
+-- the commit that added this).
+--
+-- Runs where DATALAKE_TEST_AGENT_ENDPOINT and DATALAKE_TEST_S3_* are set, like
+-- builtin_agent_rw, under a prefix of its own.
+SET client_min_messages = warning;
+CREATE EXTENSION IF NOT EXISTS datalake_fdw;
+CREATE EXTENSION IF NOT EXISTS datalake_fdw_test;
+DROP TABLE IF EXISTS dldml_t, dldml_s, dldml_h, dldml_big, dldml_e CASCADE;
+DROP SERVER IF EXISTS dldml_cat CASCADE;
+DROP SERVER IF EXISTS dldml_vol CASCADE;
+DROP ROLE IF EXISTS dldml_role;
+RESET client_min_messages;
+-- The options carry the service's keys, which no expected output may hold.
+\set ECHO none
+CREATE SERVER dldml_cat FOREIGN DATA WRAPPER iceberg_catalog_fdw
+  OPTIONS (type 'builtin');
+-- The version a table is at: the number its metadata file starts with.
+CREATE FUNCTION pg_temp.version(rel regclass) RETURNS int
+  LANGUAGE sql AS $$
+	SELECT substring(metadata_location from '/metadata/(\d+)-')::int
+	FROM iceberg_builtin_heads() h WHERE h.relid = rel
+  $$;
+CREATE TABLE dldml_t (id int, v text, n numeric(10,2))
+  USING iceberg WITH (catalog = 'dldml_cat', volume = 'dldml_vol', purge_on_drop = true);
+CREATE TABLE dldml_s (id int, w text)
+  USING iceberg WITH (catalog = 'dldml_cat', volume = 'dldml_vol', purge_on_drop = true);
+CREATE TABLE dldml_h (id int, w text) DISTRIBUTED BY (id);
+INSERT INTO dldml_t SELECT i, 'v' || i, i * 1.5 FROM generate_series(1, 20) i;
+INSERT INTO dldml_s VALUES (1, 'a'), (2, 'b'), (2, 'b'), (3, 'c');
+INSERT INTO dldml_h VALUES (4, 'h4'), (5, 'h5'), (5, 'h5');
+-- The scan under the change is the lake table's own.
+EXPLAIN (COSTS OFF) DELETE FROM dldml_t WHERE id % 2 = 0;
+                 QUERY PLAN                  
+---------------------------------------------
+ Delete on dldml_t
+   ->  Custom Scan (Iceberg Scan) on dldml_t
+         Filter: ((id % 2) = 0)
+ Optimizer: Postgres query optimizer
+(4 rows)
+
+EXPLAIN (COSTS OFF) UPDATE dldml_t SET v = 'x' WHERE id < 6;
+                 QUERY PLAN                  
+---------------------------------------------
+ Update on dldml_t
+   ->  Custom Scan (Iceberg Scan) on dldml_t
+         Filter: (id < 6)
+ Optimizer: Postgres query optimizer
+(4 rows)
+
+-- A statement on its own is one new version; later ones read what earlier ones did.
+DELETE FROM dldml_t WHERE id % 2 = 0;
+SELECT pg_temp.version('dldml_t');
+ version 
+---------
+       2
+(1 row)
+
+SELECT count(*), sum(id) FROM dldml_t;
+ count | sum 
+-------+-----
+    10 | 100
+(1 row)
+
+UPDATE dldml_t SET v = 'u' || id WHERE id < 6;
+UPDATE dldml_t SET n = n + 100 WHERE id = 7;
+SELECT * FROM dldml_t ORDER BY id;
+ id |  v  |   n    
+----+-----+--------
+  1 | u1  |   1.50
+  3 | u3  |   4.50
+  5 | u5  |   7.50
+  7 | v7  | 110.50
+  9 | v9  |  13.50
+ 11 | v11 |  16.50
+ 13 | v13 |  19.50
+ 15 | v15 |  22.50
+ 17 | v17 |  25.50
+ 19 | v19 |  28.50
+(10 rows)
+
+-- RETURNING after an UPDATE is the new row.
+UPDATE dldml_t SET v = 'r' WHERE id = 9 RETURNING id, v, n;
+ id | v |   n   
+----+---+-------
+  9 | r | 13.50
+(1 row)
+
+-- From another lake table, and from a heap table.  A row the join matches
+-- twice is changed once, as in a heap table.
+UPDATE dldml_t SET v = dldml_s.w FROM dldml_s WHERE dldml_t.id = dldml_s.id;
+UPDATE dldml_t SET v = dldml_h.w FROM dldml_h WHERE dldml_t.id = dldml_h.id;
+DELETE FROM dldml_t USING dldml_h WHERE dldml_t.id = dldml_h.id AND dldml_h.w = 'h4';
+DELETE FROM dldml_t WHERE id IN (SELECT id FROM dldml_s WHERE w = 'c');
+SELECT * FROM dldml_t ORDER BY id;
+ id |  v  |   n    
+----+-----+--------
+  1 | a   |   1.50
+  5 | h5  |   7.50
+  7 | v7  | 110.50
+  9 | r   |  13.50
+ 11 | v11 |  16.50
+ 13 | v13 |  19.50
+ 15 | v15 |  22.50
+ 17 | v17 |  25.50
+ 19 | v19 |  28.50
+(9 rows)
+
+-- A change that matches nothing leaves the version alone.
+UPDATE dldml_t SET v = 'none' WHERE false;
+DELETE FROM dldml_t WHERE id > 1000;
+SELECT pg_temp.version('dldml_t');
+ version 
+---------
+       8
+(1 row)
+
+-- Transactions: a rollback takes the changes back, a savepoint its own.
+BEGIN;
+UPDATE dldml_t SET v = 'tx' WHERE id = 1;
+DELETE FROM dldml_t WHERE id = 11;
+UPDATE dldml_t SET v = v || '2' WHERE id = 1;
+SELECT * FROM dldml_t WHERE id IN (1, 11) ORDER BY id;
+ id |  v  |  n   
+----+-----+------
+  1 | tx2 | 1.50
+(1 row)
+
+ROLLBACK;
+SELECT * FROM dldml_t WHERE id IN (1, 11) ORDER BY id;
+ id |  v  |   n   
+----+-----+-------
+  1 | a   |  1.50
+ 11 | v11 | 16.50
+(2 rows)
+
+BEGIN;
+UPDATE dldml_t SET v = 'kept' WHERE id = 1;
+SAVEPOINT s;
+DELETE FROM dldml_t;
+SELECT count(*) AS inside_savepoint FROM dldml_t;
+ inside_savepoint 
+------------------
+                0
+(1 row)
+
+ROLLBACK TO SAVEPOINT s;
+UPDATE dldml_t SET v = 'kept too' WHERE id = 13;
+COMMIT;
+SELECT * FROM dldml_t ORDER BY id;
+ id |    v     |   n    
+----+----------+--------
+  1 | kept     |   1.50
+  5 | h5       |   7.50
+  7 | v7       | 110.50
+  9 | r        |  13.50
+ 11 | v11      |  16.50
+ 13 | kept too |  19.50
+ 15 | v15      |  22.50
+ 17 | v17      |  25.50
+ 19 | v19      |  28.50
+(9 rows)
+
+-- A transaction is one new version, whatever its statements did, and each
+-- statement reads what the ones before it did: a row it inserted can be
+-- changed and deleted again before it commits.
+SELECT pg_temp.version('dldml_t') AS before \gset
+BEGIN;
+INSERT INTO dldml_t VALUES (200, 'ins', 2), (201, 'ins', 2);
+UPDATE dldml_t SET v = 'upd' WHERE id = 200;
+UPDATE dldml_t SET v = v || '2' WHERE id = 200;
+DELETE FROM dldml_t WHERE id = 201;
+UPDATE dldml_t SET v = v || '3' WHERE id = 1;
+SELECT * FROM dldml_t WHERE id IN (1, 200, 201) ORDER BY id;
+ id  |   v   |  n   
+-----+-------+------
+   1 | kept3 | 1.50
+ 200 | upd2  | 2.00
+(2 rows)
+
+COMMIT;
+SELECT pg_temp.version('dldml_t') - :before AS new_versions;
+ new_versions 
+--------------
+            1
+(1 row)
+
+SELECT * FROM dldml_t WHERE id IN (1, 200, 201) ORDER BY id;
+ id  |   v   |  n   
+-----+-------+------
+   1 | kept3 | 1.50
+ 200 | upd2  | 2.00
+(2 rows)
+
+DELETE FROM dldml_t WHERE id = 200;
+-- A table with no rows yet: the deletes of a transaction that inserted the
+-- rows it deletes are made against a version with no snapshot.  A savepoint
+-- rolled back takes its change with it, and the version the change read.
+CREATE TABLE dldml_e (id int)
+  USING iceberg WITH (catalog = 'dldml_cat', volume = 'dldml_vol', purge_on_drop = true);
+BEGIN;
+INSERT INTO dldml_e SELECT generate_series(1, 10);
+DELETE FROM dldml_e WHERE id > 5;
+UPDATE dldml_e SET id = id * 10 WHERE id = 1;
+COMMIT;
+SELECT pg_temp.version('dldml_e'), count(*), sum(id) FROM dldml_e;
+ version | count | sum 
+---------+-------+-----
+       1 |     5 |  24
+(1 row)
+
+BEGIN;
+INSERT INTO dldml_e VALUES (7);
+SAVEPOINT s;
+UPDATE dldml_e SET id = 70 WHERE id = 7;
+ROLLBACK TO SAVEPOINT s;
+DELETE FROM dldml_e WHERE id = 2;
+COMMIT;
+SELECT pg_temp.version('dldml_e'), array_agg(id ORDER BY id) FROM dldml_e;
+ version |  array_agg   
+---------+--------------
+       2 | {3,4,5,7,10}
+(1 row)
+
+-- A plan that is kept reads the version current at each execution.
+PREPARE dldml_upd(int) AS UPDATE dldml_t SET v = v || '!' WHERE id = $1;
+EXECUTE dldml_upd(15);
+EXECUTE dldml_upd(15);
+DEALLOCATE dldml_upd;
+SELECT * FROM dldml_t WHERE id = 15;
+ id |   v   |   n   
+----+-------+-------
+ 15 | v15!! | 22.50
+(1 row)
+
+-- EXPLAIN ANALYZE runs the change; how many rows each segment filtered out
+-- depends on where the rows went, so that line is left out.
+CREATE FUNCTION pg_temp.analyzed(query text) RETURNS SETOF text
+  LANGUAGE plpgsql AS $$
+DECLARE
+  line text;
+BEGIN
+  FOR line IN EXECUTE 'EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) ' || query
+  LOOP
+    IF line NOT LIKE '%Rows Removed%' THEN
+      RETURN NEXT line;
+    END IF;
+  END LOOP;
+END
+$$;
+SELECT pg_temp.analyzed('DELETE FROM dldml_t WHERE id = 17');
+                              analyzed                               
+---------------------------------------------------------------------
+ Delete on dldml_t (actual rows=0 loops=1)
+   ->  Custom Scan (Iceberg Scan) on dldml_t (actual rows=1 loops=1)
+         Filter: (id = 17)
+ Optimizer: Postgres query optimizer
+(4 rows)
+
+SELECT count(*) FROM dldml_t WHERE id = 17;
+ count 
+-------
+     0
+(1 row)
+
+-- The privilege asked is the one for the columns named, though the plan
+-- assigns every column.
+SET client_min_messages = warning;
+CREATE ROLE dldml_role;
+RESET client_min_messages;
+GRANT SELECT, UPDATE (v) ON dldml_t TO dldml_role;
+SET ROLE dldml_role;
+UPDATE dldml_t SET v = 'by role' WHERE id = 19;
+UPDATE dldml_t SET id = 99 WHERE id = 19;
+ERROR:  permission denied for table dldml_t
+DELETE FROM dldml_t WHERE id = 19;
+ERROR:  permission denied for table dldml_t
+RESET ROLE;
+SELECT * FROM dldml_t WHERE id = 19;
+ id |    v    |   n   
+----+---------+-------
+ 19 | by role | 28.50
+(1 row)
+
+-- What is refused, before anything is written.  DELETE ... RETURNING would
+-- return the deleted row, which is never read; a row trigger would be handed
+-- it too.
+DELETE FROM dldml_t WHERE id = 1 RETURNING *;
+ERROR:  iceberg: DELETE ... RETURNING is not supported yet
+MERGE INTO dldml_t USING dldml_s ON dldml_t.id = dldml_s.id
+  WHEN MATCHED THEN UPDATE SET v = dldml_s.w;
+ERROR:  iceberg: MERGE is not supported yet
+SELECT * FROM dldml_t WHERE id = 1 FOR UPDATE;
+ERROR:  iceberg: SELECT ... FOR UPDATE or FOR SHARE is not supported yet
+CREATE FUNCTION pg_temp.dldml_trigger() RETURNS trigger LANGUAGE plpgsql
+  AS $$ BEGIN RETURN NEW; END $$;
+CREATE TRIGGER dldml_trigger BEFORE UPDATE ON dldml_s
+  FOR EACH ROW EXECUTE FUNCTION pg_temp.dldml_trigger();
+UPDATE dldml_s SET w = 'z';
+ERROR:  iceberg: UPDATE of table "dldml_s", which has row triggers, is not supported
+DROP TRIGGER dldml_trigger ON dldml_s;
+SELECT * FROM dldml_t ORDER BY id;
+ id |    v     |   n    
+----+----------+--------
+  1 | kept3    |   1.50
+  5 | h5       |   7.50
+  7 | v7       | 110.50
+  9 | r        |  13.50
+ 11 | v11      |  16.50
+ 13 | kept too |  19.50
+ 15 | v15!!    |  22.50
+ 19 | by role  |  28.50
+(8 rows)
+
+-- Many files on every segment: each segment's deletes are one file, and every
+-- scan after them skips exactly the rows they name, on every round.
+CREATE TABLE dldml_big (id int, payload text)
+  USING iceberg WITH (catalog = 'dldml_cat', volume = 'dldml_vol', purge_on_drop = true);
+SET iceberg.target_file_size = 1;
+SET iceberg.batch_rows = 2000;
+INSERT INTO dldml_big
+  SELECT i, md5(i::text) || md5((i + 1)::text) || md5((i + 2)::text)
+  FROM generate_series(1, 100000) i;
+RESET iceberg.target_file_size;
+RESET iceberg.batch_rows;
+DELETE FROM dldml_big WHERE id % 3 = 0;
+UPDATE dldml_big SET payload = 'u' WHERE id % 5 = 0;
+DELETE FROM dldml_big WHERE id % 7 = 0;
+UPDATE dldml_big SET payload = 'w' WHERE id % 11 = 0;
+SELECT count(*), sum(id), count(*) FILTER (WHERE payload = 'u') AS u,
+       count(*) FILTER (WHERE payload = 'w') AS w
+FROM dldml_big;
+ count |    sum     |   u   |  w   
+-------+------------+-------+------
+ 57143 | 2857157143 | 10390 | 5194
+(1 row)
+
+SELECT count(*), sum(i), count(*) FILTER (WHERE i % 5 = 0 AND i % 11 <> 0) AS u,
+       count(*) FILTER (WHERE i % 11 = 0) AS w
+FROM generate_series(1, 100000) i WHERE i % 3 <> 0 AND i % 7 <> 0;
+ count |    sum     |   u   |  w   
+-------+------------+-------+------
+ 57143 | 2857157143 | 10390 | 5194
+(1 row)
+
+-- A row a join matches twice is changed once and counted once, by an
+-- UPDATE and by a DELETE alike: the second match finds it already changed by
+-- the statement.
+SELECT id, n FROM dldml_t WHERE id = 5;
+ id |  n   
+----+------
+  5 | 7.50
+(1 row)
+
+UPDATE dldml_t SET n = n + 1 FROM dldml_h
+  WHERE dldml_t.id = dldml_h.id AND dldml_h.id = 5;
+\echo :ROW_COUNT
+1
+SELECT id, n FROM dldml_t WHERE id = 5;
+ id |  n   
+----+------
+  5 | 8.50
+(1 row)
+
+DELETE FROM dldml_t USING dldml_h
+  WHERE dldml_t.id = dldml_h.id AND dldml_h.id = 5;
+\echo :ROW_COUNT
+1
+SELECT count(*) FROM dldml_t WHERE id = 5;
+ count 
+-------
+     0
+(1 row)
+
+-- Everything, then something new.
+DELETE FROM dldml_t;
+SELECT count(*) FROM dldml_t;
+ count 
+-------
+     0
+(1 row)
+
+INSERT INTO dldml_t VALUES (100, 'new', 1);
+SELECT * FROM dldml_t;
+ id  |  v  |  n   
+-----+-----+------
+ 100 | new | 1.00
+(1 row)
+
+SET client_min_messages = warning;
+DROP TABLE dldml_t, dldml_s, dldml_h, dldml_big, dldml_e;
+DROP OWNED BY dldml_role;
+DROP ROLE dldml_role;
+DROP SERVER dldml_cat CASCADE;
+DROP SERVER dldml_vol CASCADE;
+RESET client_min_messages;

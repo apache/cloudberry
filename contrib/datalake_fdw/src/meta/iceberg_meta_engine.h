@@ -48,7 +48,7 @@ extern "C" {
 /* Server, mapping and table options all arrive as plain pairs. */
 typedef DlKeyValue MetaKv;
 
-typedef struct MetaCtx {           /* identity + mapping, no credentials in skeleton */
+typedef struct MetaCtx {           /* table identity, server options, and credentials */
 	const char *catalog_name;      /* catalog name within the external catalog */
 	const char *namespace_name;    /* PG schema name */
 	const char *table_name;
@@ -56,19 +56,99 @@ typedef struct MetaCtx {           /* identity + mapping, no credentials in skel
 	const MetaKv *credential_props; int n_credential_props;  /* empty in stub paths */
 } MetaCtx;
 
-typedef struct MetaTableDef { const char *schema_json; } MetaTableDef;
-typedef struct MetaTable    { char *metadata_location; char *table_uuid; } MetaTable;
-/* Opaque in skeleton: */
+/* partition_spec_json is NULL or empty for an unpartitioned table. */
+typedef struct MetaTableDef { const char *schema_json; const char *partition_spec_json; } MetaTableDef;
+/*
+ * A snapshot id where there is none: a version without a snapshot.  0 is not
+ * borrowed for it, as Iceberg's snapshot ids are random and 0 is one of them.
+ */
+#define META_NO_SNAPSHOT	(-1)
+
+/* snapshot_id is the version's current snapshot, META_NO_SNAPSHOT when it has none. */
+typedef struct MetaTable    { char *metadata_location; char *table_uuid; int64_t snapshot_id; } MetaTable;
+
+/* Iceberg's content values, for a file a write produced. */
+#define META_CONTENT_DATA				0
+#define META_CONTENT_POSITION_DELETES	1
+
+/* A file a write produced, as a commit reports it. */
+typedef struct MetaDataFile
+{
+	const char *path;			/* absolute URI */
+	int64_t		file_size;
+	int64_t		record_count;
+	int			content;		/* META_CONTENT_* */
+	const char *partition_json; /* NULL for an unpartitioned table */
+} MetaDataFile;
+
+/*
+ * Stage an append on the version the context names: the files become a new
+ * snapshot in a new metadata file, which nothing points at until the caller
+ * makes it current.  The operation id makes a retried request the same
+ * request; the UUID keeps the files out of a table recreated under the same
+ * location.
+ */
+typedef struct MetaAppendRequest
+{
+	const char *expected_table_uuid;
+	const char *operation_id;
+	const MetaDataFile *files;
+	int			nfiles;
+} MetaAppendRequest;
+
+/*
+ * Stage an UPDATE or DELETE on the version the context names: data files and
+ * position delete files in one snapshot, which the engine checks against what
+ * was committed since starting_snapshot_id, the snapshot the statement read --
+ * or META_NO_SNAPSHOT when the version it read had none, in which case every
+ * commit present in the base version is treated as concurrent.
+ */
+typedef struct MetaUpdateRequest
+{
+	const char *expected_table_uuid;
+	const char *operation_id;
+	int64_t		starting_snapshot_id;
+	const MetaDataFile *files;
+	int			nfiles;
+} MetaUpdateRequest;
+
+/* What a staging produced: the new metadata file. */
+typedef struct MetaStageResult
+{
+	char	   *staging_id;
+} MetaStageResult;
+
+/*
+ * One file a scan reads, and the whole of it: phase one plans whole files, so
+ * a fragment here is never a part of one.
+ */
+typedef struct MetaFragment
+{
+	char	   *path;			/* absolute URI */
+	int64_t		file_size;
+	int64_t		record_count;
+	char	   *partition_json; /* NULL for an unpartitioned file */
+	/* The position delete files that apply, as indexes into the batch's. */
+	int			ndeletes;
+	int		   *deletes;
+} MetaFragment;
+
+/* A batch names each delete file once, however many of its files it applies to. */
+typedef struct MetaFragmentBatch
+{
+	MetaFragment *fragments;
+	int			nfragments;
+	char	  **delete_paths;	/* absolute URIs */
+	int			ndelete_paths;
+} MetaFragmentBatch;
+
+/* Opaque types for engine families not yet implemented: */
 typedef struct MetaStatistics MetaStatistics;
-typedef struct MetaAppendRequest MetaAppendRequest;
 typedef struct MetaCommitAppendRequest MetaCommitAppendRequest;
-typedef struct MetaUpdateRequest MetaUpdateRequest;
 typedef struct MetaCommitUpdateRequest MetaCommitUpdateRequest;
-typedef struct MetaStageResult MetaStageResult;
 typedef struct MetaCommitResult MetaCommitResult;
 typedef struct MetaFilterExpr MetaFilterExpr;
 typedef struct MetaFragmentIter MetaFragmentIter;
-typedef struct MetaFragmentBatch MetaFragmentBatch;
 typedef struct MetaFileGroupIter MetaFileGroupIter;
 typedef struct MetaFileGroup MetaFileGroup;
 typedef struct MetaFileGroupList MetaFileGroupList;
@@ -139,6 +219,25 @@ extern DlErrCode meta_engine_drop_table(const IcebergMetaEngine *, const MetaCtx
 								bool purge);
 extern DlErrCode meta_engine_table_exists(const IcebergMetaEngine *, const MetaCtx *, bool *);
 extern DlErrCode meta_engine_load_table(const IcebergMetaEngine *, const MetaCtx *, MetaTable **);
+
+extern DlErrCode meta_engine_append(const IcebergMetaEngine *, const MetaCtx *,
+								   const MetaAppendRequest *, MetaStageResult *);
+extern DlErrCode meta_engine_update(const IcebergMetaEngine *, const MetaCtx *,
+								   const MetaUpdateRequest *, MetaStageResult *);
+
+/*
+ * The files of the version `metadata_location` names, in batches; a batch of
+ * none is the end.  The batches are the engine's and are good until the next
+ * call on the iterator.  Close the iterator in every case, once.
+ */
+extern DlErrCode meta_engine_get_fragment(const IcebergMetaEngine *, const MetaCtx *,
+										 const char *metadata_location,
+										 MetaFragmentIter **);
+extern DlErrCode meta_engine_fragment_iter_next_batch(const IcebergMetaEngine *,
+													 MetaFragmentIter *,
+													 MetaFragmentBatch **);
+extern void meta_engine_fragment_iter_close(const IcebergMetaEngine *,
+											MetaFragmentIter *);
 
 /* Remaining method families follow the same central-dispatch pattern in later PRs. */
 

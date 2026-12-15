@@ -32,6 +32,8 @@
 extern char *iceberg_default_catalog;
 extern char *iceberg_default_volume;
 extern int	iceberg_batch_rows;
+extern int	iceberg_target_file_size;	/* MB */
+extern int	iceberg_max_open_files;
 
 extern void pg_iceberg_define_gucs(void);
 
