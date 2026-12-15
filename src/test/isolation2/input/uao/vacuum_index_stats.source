@@ -44,6 +44,10 @@ analyze vacuum_index_stats_@amname@;
 -- expect reltuples == 10
 0U: select reltuples from pg_class where relname = 'i_b_vacuum_index_stats_@amname@';
 
+-- The AWAITING_DROP segment file, and its index entries, can only be dropped
+-- if no concurrent transaction can still see it.
+select wait_for_no_concurrent_xacts();
+
 -- delete two tuples
 delete from vacuum_index_stats_@amname@ where c < 4;
 vacuum vacuum_index_stats_@amname@;
