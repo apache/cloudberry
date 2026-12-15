@@ -1,6 +1,25 @@
 -- @Description Test that when AO vacuum skips drop phase, the age of
 -- the AO/AOCS table gets reduced correctly.
 
+-- VACUUM can only advance relfrozenxid up to the cluster-wide oldest
+-- (distributed) xmin, so any concurrent transaction, even in another
+-- database, makes the ages checked below non-deterministic. Wait until no
+-- other backend holds an xid or a snapshot before running VACUUM.
+create or replace function wait_for_no_concurrent_xacts() returns void as $$
+declare
+    n int; /* in func */
+begin
+    for i in 1..600 loop
+        perform pg_stat_clear_snapshot(); /* in func */
+        select count(*) into n from pg_stat_activity
+         where pid <> pg_backend_pid()
+           and (backend_xid is not null or backend_xmin is not null); /* in func */
+        exit when n = 0; /* in func */
+        perform pg_sleep(0.1); /* in func */
+    end loop; /* in func */
+end; /* in func */
+$$ language plpgsql;
+
 -- The age of the table is 1 after the following statement
 2: create table ao_@amname@_vacuum_cleanup2(a int, b int) using @amname@;
 -- The age of the table is 2 after the following statement
@@ -16,6 +35,7 @@
 -- Check the age of the table just before vacuum 
 1: select age(relfrozenxid), regexp_replace(replace(relname, 'ao_@amname@_vacuum_cleanup2'::regclass::oid::text, '<oid>'), 'ao.*seg', '<seg>') from gp_dist_random('pg_class') where relkind in ('r','t','o','b','M') and (relname like '%' || 'ao_@amname@_vacuum_cleanup2'::regclass::oid || '%') and gp_segment_id = 0;
 
+1: select wait_for_no_concurrent_xacts();
 -- Hold AccessShareLock to make AO VACUUM skip drop phase
 2: begin;
 2: select count(*) from ao_@amname@_vacuum_cleanup2;
@@ -35,6 +55,7 @@
 -- Check the age of the table before vacuum to make sure that clean phase gets
 -- performed
 1: select age(relfrozenxid), regexp_replace(replace(relname, 'ao_@amname@_vacuum_cleanup3'::regclass::oid::text, '<oid>'), 'ao.*seg', '<seg>') from gp_dist_random('pg_class') where relkind in ('r','t','o','b','M') and (relname like '%' || 'ao_@amname@_vacuum_cleanup3'::regclass::oid || '%') and gp_segment_id = 0;
+1: select wait_for_no_concurrent_xacts();
 1: select gp_inject_fault_infinite('vacuum_relation_open_relation_during_drop_phase', 'suspend', 1);
 1&: vacuum ao_@amname@_vacuum_cleanup3;
 
