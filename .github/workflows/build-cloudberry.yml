@@ -336,6 +336,10 @@ jobs:
               {"test":"ic-parallel-retrieve-cursor",
                "make_configs":["src/test/isolation2:installcheck-parallel-retrieve-cursor"]
               },
+              {"test":"ic-proxy",
+               "make_configs":["src/test/isolation2:installcheck-ic-proxy"],
+               "pg_settings":{"gp_interconnect_type":"proxy"}
+              },
               {"test":"ic-cbdb-parallel",
                "make_configs":["src/test/regress:installcheck-cbdb-parallel"]
               },
@@ -1736,6 +1740,28 @@ jobs:
             echo "DATALAKE_TEST_AGENT_PID=$(cat ${agent_dir}/pid)"
           } >> "${GITHUB_ENV}"
 
+      # Cloudberry: the ic-proxy interconnect needs a proxy address for every
+      # segment.  Each one listens on its own port minus 3000, the layout that
+      # Greenplum's CI used.  The test step sets gp_interconnect_type itself
+      # through PGOPTIONS.
+      - name: Set up the ic-proxy addresses
+        if: success() && matrix.pg_settings.gp_interconnect_type == 'proxy'
+        env:
+          SRC_DIR: ${{ github.workspace }}
+          BUILD_DESTINATION: /usr/local/cloudberry-db
+        run: |
+          set -eo pipefail
+          mkdir -p build-logs/details
+
+          su - gpadmin -c "bash -eo pipefail" <<EOF 2>&1 | tee -a build-logs/details/setup-ic-proxy.log
+          source ${BUILD_DESTINATION}/cloudberry-env.sh
+          source ${SRC_DIR}/gpAux/gpdemo/gpdemo-env.sh
+          addrs=\$(psql -tqA -d postgres -F: -R, -c "SELECT dbid, content, address, port - 3000 FROM gp_segment_configuration ORDER BY dbid")
+          gpconfig --skipvalidation -c gp_interconnect_proxy_addresses -v "'\${addrs}'"
+          gpstop -u
+          psql -d postgres -c 'SHOW gp_interconnect_proxy_addresses'
+          EOF
+
       - name: "Run Tests: ${{ matrix.test }}"
         if: success()
         env:
@@ -1772,6 +1798,10 @@ jobs:
           PG_OPTS=""
           if [[ "${{ matrix.pg_settings.optimizer != '' }}" == "true" ]]; then
             PG_OPTS="$PG_OPTS -c optimizer=${{ matrix.pg_settings.optimizer }}"
+          fi
+
+          if [[ "${{ matrix.pg_settings.gp_interconnect_type != '' }}" == "true" ]]; then
+            PG_OPTS="$PG_OPTS -c gp_interconnect_type=${{ matrix.pg_settings.gp_interconnect_type }}"
           fi
 
           # Create extension if required
