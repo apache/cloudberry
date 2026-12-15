@@ -541,7 +541,7 @@ RESET optimizer_trace_fallback;
 --Split Update should be used when partition key is updated and expand is in progress
 --start_ignore
 create extension if not exists gp_debug_numsegments;
-drop table if exists t_part, t;
+drop table if exists t_part, t_part_expr, t_part_attach, t;
 --end_ignore
 select gp_debug_set_create_table_default_numsegments(2);
 
@@ -566,14 +566,56 @@ explain (costs off) update t_part set c = 2;
 explain (costs off) update t_part set d = 2;
 update t_part set b = 15, c = 2;
 
+-- Expression-based partition key
+create table t_part_expr (a int, b int, c int)
+distributed by (a)
+partition by range ((b + 1));
+
+create table t_part_expr_p1 partition of t_part_expr for values from (0) to (10);
+create table t_part_expr_p2 partition of t_part_expr for values from (10) to (20);
+
+insert into t_part_expr select i, 5, 1 from generate_series(1, 20) i;
+alter table t_part_expr expand partition prepare;
+alter table t_part_expr_p2 set with (REORGANIZE = TRUE) distributed by (a);
+
+explain (costs off) update t_part_expr set c = 2;
+explain (costs off) update t_part_expr set b = 15;
+update t_part_expr set b = 15;
+
+-- Subpartition with different physical column order after ATTACH PARTITION
+create table t_part_attach (a int, b int, c int, d int)
+distributed by (a)
+partition by range (b);
+
+create table t_part_attach_p1 partition of t_part_attach for values from (0) to (10);
+
+create table t_part_attach_p2 (d int, c int, b int, a int)
+distributed by (a)
+partition by list (c);
+
+create table t_part_attach_p2_sp1 partition of t_part_attach_p2 for values in (1);
+create table t_part_attach_p2_sp2 partition of t_part_attach_p2 for values in (2);
+alter table t_part_attach attach partition t_part_attach_p2 for values from (10) to (20);
+
+insert into t_part_attach select i, 15, 1, 1 from generate_series(1, 20) i;
+alter table t_part_attach expand partition prepare;
+alter table t_part_attach_p2_sp2 set with (REORGANIZE = TRUE) distributed by (a);
+
+explain (costs off) update t_part_attach set c = 2;
+explain (costs off) update t_part_attach set d = 2;
+update t_part_attach set c = 2;
+
 select gp_debug_set_create_table_default_numsegments(3);
 
 create table t as select generate_series(1, 20) a distributed by (a);
 select count(*) from t_part_1_prt_2_2_prt_sp2 join t using (a);
+select count(*) from t_part_expr_p2 join t using (a);
+select count(*) from t_part_attach_p2_sp2 join t using (a);
 
 --cleanup
 select gp_debug_reset_create_table_default_numsegments();
 drop extension gp_debug_numsegments;
+drop table t_part, t_part_expr, t_part_attach, t;
 
 
 -- start_ignore
