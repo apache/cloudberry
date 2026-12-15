@@ -932,12 +932,6 @@ standard_ExecutorRun(QueryDesc *queryDesc,
 	}
 
 	/*
-	 * Update es_total_processed to keep track of the number of tuples
-	 * processed across multiple ExecutorRun() calls.
-	 */
-	estate->es_total_processed += estate->es_processed;
-
-	/*
 	 * Need a try/catch block here so that if an ereport is called from
 	 * within ExecutePlan, we can clean up by calling CdbCheckDispatchResult.
 	 * This cleans up the asynchronous commands running through the threads launched from
@@ -1127,6 +1121,16 @@ standard_ExecutorRun(QueryDesc *queryDesc,
 		dest->rShutdown(dest);
 	if (es_processed)
 		estate->es_processed = es_processed;
+
+	/*
+	 * Update es_total_processed to keep track of the number of tuples
+	 * processed across multiple ExecutorRun() calls.
+	 *
+	 * Cloudberry: do it here, after the plan has run and the QD has taken
+	 * the segments' row counts, not before es_processed is set.
+	 */
+	estate->es_total_processed += estate->es_processed;
+
 	if (queryDesc->totaltime)
 		InstrStopNode(queryDesc->totaltime, estate->es_processed);
 
