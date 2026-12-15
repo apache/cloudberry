@@ -297,6 +297,7 @@ jobs:
                                "contrib/vacuumlo:installcheck",
                                "contrib/basic_archive:check",
                                "contrib/pg_freespacemap:check",
+                               "contrib/pg_stat_statements:check",
                                "contrib/tcn:installcheck"]
               },
               {"test":"ic-datalake-fdw",
