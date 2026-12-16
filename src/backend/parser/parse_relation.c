@@ -110,6 +110,91 @@ static bool rte_visible_if_qualified(ParseState *pstate, RangeTblEntry *rte);
 static bool isQueryUsingTempRelation_walker(Node *node, void *context);
 
 
+/* Session-wide names must be visible to independent parser callers. */
+static dlist_head relation_hooks = DLIST_STATIC_INIT(relation_hooks);
+static bool resolving_relation = false;
+
+static void
+check_provider_change(void)
+{
+	if (resolving_relation)
+		ereport(ERROR,
+				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+				 errmsg("cannot change relation providers during name resolution")));
+}
+
+void
+RegisterParseRelationHooks(ParseRelationHooks *hooks, Size size)
+{
+	check_provider_change();
+	if (size != sizeof(ParseRelationHooks))
+		elog(ERROR, "incompatible ParseRelationHooks size");
+	if (!hooks->resolveFrom)
+		elog(ERROR, "relation provider requires a name resolver");
+	if (!dlist_node_is_detached(&hooks->node))
+		elog(ERROR, "relation parser hooks already registered");
+	dlist_push_head(&relation_hooks, &hooks->node);
+}
+
+void
+unregister_parse_relation_hooks(ParseRelationHooks *hooks)
+{
+	check_provider_change();
+	if (dlist_node_is_detached(&hooks->node))
+		elog(ERROR, "relation parser hooks are not registered");
+	dlist_delete_from_thoroughly(&relation_hooks, &hooks->node);
+}
+
+static bool
+find_relation_provider(ParseState *pstate, const RangeVar *rv, Node **replacement)
+{
+	dlist_iter	iter;
+
+	dlist_foreach(iter, &relation_hooks)
+	{
+		const ParseRelationHooks *hooks = dlist_container(ParseRelationHooks, node, iter.cur);
+		Node	   *item = NULL;
+
+		if (!hooks->resolveFrom(pstate, rv, &item))
+			continue;
+
+		if (!item || item == (const Node *) rv || IsA(item, Query))
+			elog(ERROR, "resolveFrom returned an invalid FROM item");
+		*replacement = item;
+		return true;
+	}
+	return false;
+}
+
+/*
+ * A resolver can recursively invoke the parser or throw an error.  Keep the
+ * list stable until the outermost traversal finishes. An enclosing handler
+ * can catch ERROR without aborting the transaction, so restore the guard
+ * here rather than relying on a transaction callback.
+ */
+static bool
+lookupRelationProvider(ParseState *pstate, const RangeVar *rv, Node **replacement)
+{
+	bool		found;
+
+	if (dlist_is_empty(&relation_hooks))
+		return false;
+	if (resolving_relation)
+		return find_relation_provider(pstate, rv, replacement);
+
+	PG_TRY();
+	{
+		resolving_relation = true;
+		found = find_relation_provider(pstate, rv, replacement);
+	}
+	PG_FINALLY();
+	{
+		resolving_relation = false;
+	}
+	PG_END_TRY();
+	return found;
+}
+
 /*
  * refnameNamespaceItem
  *	  Given a possibly-qualified refname, look to see if it matches any visible
@@ -1423,35 +1508,19 @@ buildNSItemFromLists(RangeTblEntry *rte, Index rtindex,
 	return nsitem;
 }
 
-/*
- * Open a table during parse analysis
- *
- * This is essentially just the same as table_openrv(), except that it caters
- * to some parser-specific error reporting needs, notably that it arranges
- * to include the RangeVar's parse location in any resulting error.
- *
- * Note: properly, lockmode should be declared LOCKMODE not int, but that
- * would require importing storage/lock.h into parse_relation.h.  Since
- * LOCKMODE is typedef'd as int anyway, that seems like overkill.
- */
-Relation
-parserOpenTable(ParseState *pstate, const RangeVar *relation,
-				int lockmode, bool *lockUpgraded)
+/* Open an already resolved OID or report the original name and CTE hint. */
+static Relation
+parserOpenTableByOid(ParseState *pstate, const RangeVar *relation, Oid relid,
+					 int lockmode, bool *lockUpgraded)
 {
 	Relation	rel;
-	ParseCallbackState pcbstate;
-	Oid			relid;
 
-	setup_parser_errposition_callback(&pcbstate, pstate, relation->location);
-
-	/* Look up the appropriate relation using namespace search */
-	relid = RangeVarGetRelid(relation, NoLock, true);
 	/*
 	 * CdbTryOpenTable might return NULL (for example, if the table
 	 * is dropped by another transaction). Every time we invoke function
 	 * CdbTryOpenTable, we should check if the return value is NULL.
 	 */
-	rel = CdbTryOpenTable(relid, lockmode, lockUpgraded);
+	rel = OidIsValid(relid) ? CdbTryOpenTable(relid, lockmode, lockUpgraded) : NULL;
 
 	if (!RelationIsValid(rel))
 	{
@@ -1484,6 +1553,33 @@ parserOpenTable(ParseState *pstate, const RangeVar *relation,
 		}
 	}
 
+	return rel;
+}
+
+/*
+ * Open a table during parse analysis
+ *
+ * This is essentially just the same as table_openrv(), except that it caters
+ * to some parser-specific error reporting needs, notably that it arranges
+ * to include the RangeVar's parse location in any resulting error.
+ *
+ * Note: properly, lockmode should be declared LOCKMODE not int, but that
+ * would require importing storage/lock.h into parse_relation.h.  Since
+ * LOCKMODE is typedef'd as int anyway, that seems like overkill.
+ */
+Relation
+parserOpenTable(ParseState *pstate, const RangeVar *relation,
+				int lockmode, bool *lockUpgraded)
+{
+	Relation	rel;
+	ParseCallbackState pcbstate;
+	Oid			relid;
+
+	setup_parser_errposition_callback(&pcbstate, pstate, relation->location);
+
+	/* Look up the appropriate relation using namespace search */
+	relid = RangeVarGetRelid(relation, NoLock, true);
+	rel = parserOpenTableByOid(pstate, relation, relid, lockmode, lockUpgraded);
 	cancel_parser_errposition_callback(&pcbstate);
 	return rel;
 }
@@ -1498,14 +1594,13 @@ parserOpenTable(ParseState *pstate, const RangeVar *relation,
  * Note: formerly this checked for refname conflicts, but that's wrong.
  * Caller is responsible for checking for conflicts in the appropriate scope.
  */
-ParseNamespaceItem *
-addRangeTableEntry(ParseState *pstate,
-				   RangeVar *relation,
-				   Alias *alias,
-				   bool inh,
-				   bool inFromCl)
+static ParseNamespaceItem *
+addRangeTableEntryInternal(ParseState *pstate, RangeVar *relation, Alias *alias,
+						   bool inh, bool inFromCl, Node **replacement)
 {
-	RangeTblEntry *rte = makeNode(RangeTblEntry);
+	ParseCallbackState pcbstate;
+	Oid			relid;
+	RangeTblEntry *rte;
 	RTEPermissionInfo *perminfo;
 	char	   *refname = alias ? alias->aliasname : relation->relname;
 	LOCKMODE	lockmode = AccessShareLock;
@@ -1514,9 +1609,6 @@ addRangeTableEntry(ParseState *pstate,
 	ParseNamespaceItem *nsitem;
 
 	Assert(pstate != NULL);
-
-	rte->alias = alias;
-	rte->rtekind = RTE_RELATION;
 
 	/*
 	 * Identify the type of lock we'll need on this relation.  It's not the
@@ -1539,12 +1631,22 @@ addRangeTableEntry(ParseState *pstate,
 	 * make the behavior just the same as Postgres.
 	 */
 	locking = getLockedRefname(pstate, refname);
-	if (locking)
+	setup_parser_errposition_callback(&pcbstate, pstate, relation->location);
+	relid = RangeVarGetRelid(relation, locking ? AccessShareLock : NoLock, true);
+
+	/*
+	 * Only an actual name miss can fall back to a provider. If we found an
+	 * OID but opening it later fails (e.g. concurrent DROP), keep the error.
+	 */
+	if (!OidIsValid(relid) && replacement &&
+		lookupRelationProvider(pstate, relation, replacement))
 	{
-		Oid relid;
+		cancel_parser_errposition_callback(&pcbstate);
+		return NULL;
+	}
 
-		relid = RangeVarGetRelid(relation, lockmode, false);
-
+	if (locking && OidIsValid(relid))
+	{
 		rel = try_table_open(relid, NoLock, true);
 		if (!rel)
 			elog(ERROR, "open relation(%u) fail", relid);
@@ -1568,17 +1670,15 @@ addRangeTableEntry(ParseState *pstate,
 					 RelationGetRelationName(rel))));
 
 		heap_close(rel, NoLock);
-
 	}
-	else
-		lockmode = AccessShareLock;
 
-	/*
-	 * Get the rel's OID.  This access also ensures that we have an up-to-date
-	 * relcache entry for the rel.  Since this is typically the first access
-	 * to a rel in a statement, we must open the rel with the proper lockmode.
-	 */
-	rel = parserOpenTable(pstate, relation, lockmode, NULL);
+	/* The initial AccessShareLock protects a row-locked relation until here. */
+	rel = parserOpenTableByOid(pstate, relation, relid, lockmode, NULL);
+	cancel_parser_errposition_callback(&pcbstate);
+
+	rte = makeNode(RangeTblEntry);
+	rte->alias = alias;
+	rte->rtekind = RTE_RELATION;
 	rte->relid = RelationGetRelid(rel);
 	rte->relkind = rel->rd_rel->relkind;
 	rte->rellockmode = lockmode;
@@ -1626,6 +1726,26 @@ addRangeTableEntry(ParseState *pstate,
 	table_close(rel, NoLock);
 
 	return nsitem;
+}
+
+/* Catalog-only callers, including gp_dist_random. */
+ParseNamespaceItem *
+addRangeTableEntry(ParseState *pstate,
+				   RangeVar *relation,
+				   Alias *alias,
+				   bool inh,
+				   bool inFromCl)
+{
+	return addRangeTableEntryInternal(pstate, relation, alias, inh, inFromCl, NULL);
+}
+
+/* A plain FROM item may return a raw replacement instead of an RTE. */
+ParseNamespaceItem *
+addRangeTableEntryForFrom(ParseState *pstate, RangeVar *relation, Node **replacement)
+{
+	Assert(replacement);
+	return addRangeTableEntryInternal(pstate, relation, relation->alias, relation->inh,
+									  true, replacement);
 }
 
 /*
