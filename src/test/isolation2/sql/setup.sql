@@ -256,6 +256,26 @@ begin
 end; /* in func */
 $$ language plpgsql;
 
+-- VACUUM can only advance relfrozenxid, and drop AWAITING_DROP AO segment files,
+-- up to the cluster-wide oldest (distributed) xmin, so any concurrent
+-- transaction, even in another database, changes what it does. Tests that
+-- check the results of VACUUM can call this to wait until no other backend
+-- holds an xid or a snapshot.
+create or replace function wait_for_no_concurrent_xacts() returns void as $$
+declare
+    n int; /* in func */
+begin
+    for i in 1..600 loop
+        perform pg_stat_clear_snapshot(); /* in func */
+        select count(*) into n from pg_stat_activity
+         where pid <> pg_backend_pid()
+           and (backend_xid is not null or backend_xmin is not null); /* in func */
+        exit when n = 0; /* in func */
+        perform pg_sleep(0.1); /* in func */
+    end loop; /* in func */
+end; /* in func */
+$$ language plpgsql;
+
 CREATE OR REPLACE FUNCTION is_query_waiting_for_syncrep(iterations int, check_query text) RETURNS bool AS $$
     for i in range(iterations):
         results = plpy.execute("SELECT gp_execution_segment() AS content, query, wait_event\

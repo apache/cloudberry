@@ -29,6 +29,11 @@ SET
  7   | pg_aovisimap_<oid> 
 (2 rows)
 
+1: select wait_for_no_concurrent_xacts();
+ wait_for_no_concurrent_xacts 
+------------------------------
+                              
+(1 row)
 -- Hold AccessShareLock to make AO VACUUM skip drop phase
 2: begin;
 BEGIN
@@ -68,6 +73,11 @@ DELETE 100
  3   | pg_<seg>_<oid>     
  3   | pg_aovisimap_<oid> 
 (2 rows)
+1: select wait_for_no_concurrent_xacts();
+ wait_for_no_concurrent_xacts 
+------------------------------
+                              
+(1 row)
 1: select gp_inject_fault_infinite('vacuum_relation_open_relation_during_drop_phase', 'suspend', 1);
  gp_inject_fault_infinite 
 --------------------------
