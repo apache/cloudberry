@@ -1,5 +1,9 @@
 #!/bin/sh
 
+# Fail fast: abort on the first failed openssl/cp step instead of continuing
+# with an incomplete certificate set.
+set -e
+
 csr="server.req"
 key="server.key"
 cert="server.crt"
@@ -7,12 +11,12 @@ cert="server.crt"
 # create the csr
 openssl req -new -passin pass:password -passout pass:password -text -out $csr 2>&1 <<-EOF
 US
-California
-Palo Alto
-Pivotal
-GPDB
+Delaware
+Wilmington
+Apache Software Foundation
+Apache Cloudberry
 127.0.0.1
-gpdb@127.0.0.1
+dev@cloudberry.apache.org
 .
 .
 EOF
@@ -20,10 +24,10 @@ EOF
 [ -f ${csr} ] && openssl req -text -noout -in ${csr} 2>&1
 
 # create the key
-openssl rsa -in privkey.pem -passin pass:password -passout pass:password -out ${key}
+openssl rsa -in privkey.pem -passin pass:password -passout pass:password -out ${key} 2>&1
 
 # create the certificate
-openssl x509 -in ${csr} -out ${cert} -req -signkey ${key} -days 1000
+openssl x509 -in ${csr} -out ${cert} -req -signkey ${key} -days 1000 2>&1
 
 chmod og-rwx ${key}
 
