@@ -474,7 +474,9 @@ if [ "$enable_gpfdist" = "yes" ] && [ "$with_ssl" = "openssl" ]; then
 	for (( i=1; i<=$NUM_PRIMARY_MIRROR_PAIRS; i++ ))
 	do
 		cp -r certificate/gpfdists $DATADIRS/dbfast$i/${SEG_PREFIX}$((i-1))/
-		cp -r certificate/gpfdists $DATADIRS/dbfast_mirror$i/${SEG_PREFIX}$((i-1))/
+		if [ "${WITH_MIRRORS}" == "true" ]; then
+			cp -r certificate/gpfdists $DATADIRS/dbfast_mirror$i/${SEG_PREFIX}$((i-1))/
+		fi
 	done
 	echo ""
 fi
