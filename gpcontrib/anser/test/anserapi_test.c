@@ -194,7 +194,7 @@ TargetEntry *get_tle_by_resno(List *tlist, AttrNumber resno) { abort(); }
 bool errstart(int elevel, const char *domain) { abort(); }
 bool errstart_cold(int elevel, const char *domain) { abort(); }
 void errfinish(const char *filename, int lineno, const char *funcname) { abort(); }
-void errmsg_internal(const char *fmt,...) { abort(); }
+int errmsg_internal(const char *fmt,...) { abort(); }
 
 TupleDesc
 ExecGetResultType(PlanState *planstate)
