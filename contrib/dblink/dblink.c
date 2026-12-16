@@ -348,6 +348,7 @@ dblink_connect(PG_FUNCTION_ARGS)
 		rconn->conn = NULL;
 		rconn->openCursorCount = 0;
 		rconn->newXactForCursor = false;
+		rconn->materializingResult = false;
 	}
 
 	/* first check for valid foreign data server */
