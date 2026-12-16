@@ -167,16 +167,10 @@ if [ "${ENABLE_LLVM:-false}" = "true" ]; then
     CONFIGURE_LLVM_OPTS="--with-llvm"
 fi
 
-# Keep COPY PROGRAM disabled in default builds. Regression builds can opt in.
-CONFIGURE_COPY_PROGRAM_OPTS="--without-copy-program"
-if [ "${ENABLE_COPY_PROGRAM:-false}" = "true" ]; then
-    CONFIGURE_COPY_PROGRAM_OPTS="--with-copy-program"
-fi
-
 # Configure build
 log_section "Configure"
 execute_cmd ./configure --prefix=${BUILD_DESTINATION} \
-            ${CONFIGURE_COPY_PROGRAM_OPTS} \
+            --with-copy-program="${WITH_COPY_PROGRAM:-no}" \
             --disable-external-fts \
             --enable-gpcloud \
             --enable-ic-proxy \
