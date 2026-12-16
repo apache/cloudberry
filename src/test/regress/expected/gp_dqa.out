@@ -3444,3 +3444,78 @@ reset enable_groupagg;
 reset enable_hashagg;
 reset gp_motion_cost_per_row;
 reset optimizer;
+--
+-- A plain aggregate that appears only in HAVING must not be computed over
+-- the rows deduplicated for the DISTINCT aggregate.  Each group below has 3
+-- rows and 1 distinct x.
+--
+set optimizer = off;
+set enable_groupagg = off;
+create table dqa_having (k int, x int, y int) distributed by (k);
+insert into dqa_having select g, g, g % 2 from generate_series(1, 6) g, generate_series(1, 3);
+explain (costs off)
+select k from dqa_having group by k having count(distinct x) > 1 or count(*) <> 3;
+                          QUERY PLAN                          
+--------------------------------------------------------------
+ Gather Motion 3:1  (slice1; segments: 3)
+   ->  GroupAggregate
+         Group Key: k
+         Filter: ((count(DISTINCT x) > 1) OR (count(*) <> 3))
+         ->  Sort
+               Sort Key: k, x
+               ->  Seq Scan on dqa_having
+ Optimizer: Postgres query optimizer
+(8 rows)
+
+select k from dqa_having group by k having count(distinct x) > 1 or count(*) <> 3;
+ k 
+---
+(0 rows)
+
+select k, count(distinct x) from dqa_having group by k having count(*) = 3 order by k;
+ k | count 
+---+-------
+ 1 |     1
+ 2 |     1
+ 3 |     1
+ 4 |     1
+ 5 |     1
+ 6 |     1
+(6 rows)
+
+select k from dqa_having group by k having count(distinct x) = 1 and sum(x) = 3 * k order by k;
+ k 
+---
+ 1
+ 2
+ 3
+ 4
+ 5
+ 6
+(6 rows)
+
+-- the plain aggregate is removed from the subquery's output
+select count(*) from (select k, count(*) from dqa_having group by k
+                      having count(distinct x) > 1 or count(*) <> 3) s;
+ count 
+-------
+     0
+(1 row)
+
+-- no GROUP BY
+select count(distinct x) from dqa_having having count(*) = 18;
+ count 
+-------
+     6
+(1 row)
+
+-- several DISTINCT aggregates
+select count(distinct x), count(distinct y) from dqa_having having count(*) = 18;
+ count | count 
+-------+-------
+     6 |     2
+(1 row)
+
+drop table dqa_having;
+reset enable_groupagg;
+reset optimizer;

@@ -751,3 +751,30 @@ reset enable_groupagg;
 reset enable_hashagg;
 reset gp_motion_cost_per_row;
 reset optimizer;
+
+--
+-- A plain aggregate that appears only in HAVING must not be computed over
+-- the rows deduplicated for the DISTINCT aggregate.  Each group below has 3
+-- rows and 1 distinct x.
+--
+set optimizer = off;
+set enable_groupagg = off;
+create table dqa_having (k int, x int, y int) distributed by (k);
+insert into dqa_having select g, g, g % 2 from generate_series(1, 6) g, generate_series(1, 3);
+
+explain (costs off)
+select k from dqa_having group by k having count(distinct x) > 1 or count(*) <> 3;
+select k from dqa_having group by k having count(distinct x) > 1 or count(*) <> 3;
+select k, count(distinct x) from dqa_having group by k having count(*) = 3 order by k;
+select k from dqa_having group by k having count(distinct x) = 1 and sum(x) = 3 * k order by k;
+-- the plain aggregate is removed from the subquery's output
+select count(*) from (select k, count(*) from dqa_having group by k
+                      having count(distinct x) > 1 or count(*) <> 3) s;
+-- no GROUP BY
+select count(distinct x) from dqa_having having count(*) = 18;
+-- several DISTINCT aggregates
+select count(distinct x), count(distinct y) from dqa_having having count(*) = 18;
+
+drop table dqa_having;
+reset enable_groupagg;
+reset optimizer;
