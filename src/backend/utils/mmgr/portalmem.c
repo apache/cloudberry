@@ -911,15 +911,19 @@ AtAbort_Portals(void)
 		 * shutdown on a READY portal either; it might refer to objects
 		 * created in the failed transaction.  See comments in
 		 * AtSubAbort_Portals.
-		 *
-		 * A portal that was still being set up is also failed here, so that
+		 */
+		if (portal->status == PORTAL_READY)
+			MarkPortalFailed(portal);
+#endif
+
+		/*
+		 * A portal that was still being set up has not started the executor,
+		 * so there is no ExecutorEnd to run.  Fail it here so that
 		 * PortalDrop() accepts it later.
 		 */
 		if (portal->status == PORTAL_NEW ||
-			portal->status == PORTAL_DEFINED ||
-			portal->status == PORTAL_READY)
+			portal->status == PORTAL_DEFINED)
 			MarkPortalFailed(portal);
-#endif
 
 		/*
 		 * Allow portalcmds.c to clean up the state it knows about, if we
