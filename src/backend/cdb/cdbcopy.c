@@ -346,6 +346,9 @@ cdbCopyGetData(CdbCopy *c, bool copy_cancel, uint64 *rows_processed)
 				(*rows_processed)++;
 
 				PQfreemem(buffer);
+
+				if (c->copy_out_one_row)
+					return false;
 			}
 
 			/*
