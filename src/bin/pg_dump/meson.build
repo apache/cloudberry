@@ -98,6 +98,7 @@ tests += {
       't/003_pg_dump_with_server.pl',
       't/004_pg_dump_parallel.pl',
       't/010_dump_connstr.pl',
+      't/011_restore.pl',
     ],
   },
 }
