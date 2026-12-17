@@ -1002,7 +1002,7 @@ CREATE FUNCTION priv_testenum1_to_json(priv_testenum1) RETURNS json
 CREATE CAST (priv_testenum1 AS json) WITH FUNCTION priv_testenum1_to_json(priv_testenum1);
 REVOKE ALL ON FUNCTION priv_testenum1_to_json(priv_testenum1) FROM PUBLIC;
 SELECT to_json('a'::priv_testenum1); -- superuser, succeed
- to_json
+ to_json 
 ---------
  "a"
 (1 row)
