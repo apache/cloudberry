@@ -80,7 +80,11 @@ SELECT wait_for_analyze_times();
 -- Restore coordinator settings immediately after the wait. The isolation2
 -- executor continues after SQL errors, including the timeout above, so these
 -- commands also run when auto-analyze did not finish in time.
-ALTER SYSTEM RESET autovacuum;
+-- Cloudberry: this test runs between disable_autovacuum and enable_autovacuum
+-- in isolation2_schedule, so turn autovacuum back off rather than RESET it:
+-- RESET means "on", and a coordinator autovacuum worker would then analyze
+-- tables while the later tests in that window run.
+ALTER SYSTEM SET autovacuum = off;
 ALTER
 ALTER SYSTEM RESET autovacuum_naptime;
 ALTER
@@ -89,12 +93,23 @@ SELECT pg_reload_conf();
 ----------------
  t              
 (1 row)
+-- A worker that is already running does not stop when autovacuum is turned off,
+-- so wait until the launcher and all workers are gone.
+CREATE FUNCTION wait_for_autovacuum_exit() RETURNS bool LANGUAGE plpgsql AS $$ BEGIN FOR i IN 1..600 LOOP PERFORM pg_stat_clear_snapshot(); /* in func */ IF NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE backend_type IN ('autovacuum launcher', 'autovacuum worker')) THEN RETURN true; /* in func */ END IF; /* in func */ PERFORM pg_sleep(0.1); /* in func */ END LOOP; /* in func */ RAISE EXCEPTION 'timed out waiting for autovacuum to exit'; /* in func */ END; /* in func */ $$;
+CREATE
+SELECT wait_for_autovacuum_exit();
+ wait_for_autovacuum_exit 
+--------------------------
+ t                        
+(1 row)
 SELECT count(*) = 2 AND bool_and(s.analyze_count = 0 AND s.autoanalyze_count > 0 AND s.total_analyze_time = 0 AND s.total_autoanalyze_time > 0 AND s.total_autoanalyze_time = q.total_autoanalyze_time) AS auto_times_match FROM gp_stat_all_tables_summary s JOIN pg_stat_all_tables q USING (relid) WHERE s.relname IN ('analyze_time_hash', 'analyze_time_repl');
  auto_times_match 
 ------------------
  t                
 (1 row)
 DROP FUNCTION wait_for_analyze_times();
+DROP
+DROP FUNCTION wait_for_autovacuum_exit();
 DROP
 DROP TABLE analyze_time_hash, analyze_time_repl;
 DROP
