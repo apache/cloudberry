@@ -481,6 +481,12 @@ ANALYZE prt1_n;
 CREATE TABLE prt2_n (a int, b int, c text) PARTITION BY LIST(c);
 CREATE TABLE prt2_n_p1 PARTITION OF prt2_n FOR VALUES IN ('0000', '0003', '0004', '0010', '0006', '0007');
 CREATE TABLE prt2_n_p2 PARTITION OF prt2_n FOR VALUES IN ('0001', '0005', '0002', '0009', '0008', '0011');
+-- Cloudberry: the INSERT after prt3_n is created adds rows to prt2_n again,
+-- with no ANALYZE after it. Keep autovacuum away from prt2_n, so an
+-- auto-analyze started from the coordinator cannot change the statistics the
+-- plans below were made with, depending on timing.
+ALTER TABLE prt2_n_p1 SET (autovacuum_enabled = false);
+ALTER TABLE prt2_n_p2 SET (autovacuum_enabled = false);
 INSERT INTO prt2_n SELECT i, i, to_char(i/50, 'FM0000') FROM generate_series(0, 599, 2) i;
 ANALYZE prt2_n;
 
