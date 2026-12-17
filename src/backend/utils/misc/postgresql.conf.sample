@@ -33,25 +33,6 @@
 
 
 #------------------------------------------------------------------------------
-# FILE LOCATIONS
-#------------------------------------------------------------------------------
-
-# The default values of these variables are driven from the -D command-line
-# option or PGDATA environment variable, represented here as ConfigDir.
-
-#data_directory = 'ConfigDir'		# use data in another directory
-					# (change requires restart)
-#hba_file = 'ConfigDir/pg_hba.conf'	# host-based authentication file
-					# (change requires restart)
-#ident_file = 'ConfigDir/pg_ident.conf'	# ident configuration file
-					# (change requires restart)
-
-# If external_pid_file is not explicitly set, no extra PID file is written.
-#external_pid_file = ''			# write an extra PID file
-					# (change requires restart)
-
-
-#------------------------------------------------------------------------------
 # CONNECTIONS AND AUTHENTICATION
 #------------------------------------------------------------------------------
 
@@ -84,6 +65,7 @@
 					# (change requires restart)
 #bonjour_name = ''			# defaults to the computer name
 					# (change requires restart)
+#enable_password_profile = on		# (change requires restart)
 
 # - TCP settings -
 # see "man tcp" for details
@@ -172,16 +154,29 @@ max_prepared_transactions = 250		# can be 0 or more
 #vacuum_buffer_usage_limit = 256kB	# size of vacuum and analyze buffer access strategy ring;
 					# 0 to disable vacuum buffer access strategy;
 					# range 128kB to 16GB
+#statement_mem = 125MB
+#max_statement_mem = 2000MB
+#gp_max_plan_size = 0
+#gp_max_local_distributed_cache = 1024	# (change requires restart)
+#gp_vmem_protect_segworker_cache_limit = 500	# (change requires restart)
+#runaway_detector_activation_percent = 90	# (change requires restart)
+#optimizer_mdcache_size = 16MB
+#explain_memory_verbosity = suppress
 
 # - Disk -
 
 #temp_file_limit = -1			# limits per-process temp file space
 					# in kilobytes, or -1 for no limit
+#gp_workfile_compression = off
+#gp_workfile_limit_files_per_query = 100000
+#gp_workfile_limit_per_query = 0
+#gp_workfile_limit_per_segment = 0	# (change requires restart)
 
 # - Kernel Resources -
 
 #max_files_per_process = 1000		# min 64
 					# (change requires restart)
+#gp_set_proc_affinity = off		# (change requires restart)
 
 # - Cost-Based Vacuum Delay -
 
@@ -214,48 +209,29 @@ max_prepared_transactions = 250		# can be 0 or more
 
 #wal_level = replica			# minimal, replica, or logical
 					# (change requires restart)
-#fsync = on				# flush data to disk for crash safety
-					# (turning this off can cause
-					# unrecoverable data corruption)
 #synchronous_commit = on		# synchronization level;
 					# off, local, remote_write, remote_apply, or on
-#wal_sync_method = fsync		# the default is the first option
-					# supported by the operating system:
-					#   open_datasync
-					#   fdatasync (default on Linux and FreeBSD)
-					#   fsync
-					#   fsync_writethrough
-					#   open_sync
-#full_page_writes = on			# recover from partial page writes
 #wal_log_hints = off			# also do full page writes of non-critical updates
 					# (change requires restart)
 #wal_compression = on			# enable compression of full-page writes
 					# off, pglz, lz4, zstd, or on
 #wal_init_zero = on			# zero-fill new WAL files
 #wal_recycle = on			# recycle WAL files
-#wal_buffers = -1			# min 32kB, -1 sets based on shared_buffers
-					# (change requires restart)
 #wal_writer_delay = 200ms		# 1-10000 milliseconds
 #wal_writer_flush_after = 1MB		# measured in pages, 0 disables
 #wal_skip_threshold = 2MB
-
-#commit_delay = 0			# range 0-100000, in microseconds
-#commit_siblings = 5			# range 1-1000
 
 # - Checkpoints -
 
 #checkpoint_timeout = 5min		# range 30s-1d
 #checkpoint_completion_target = 0.9	# checkpoint target duration, 0.0 - 1.0
 #checkpoint_flush_after = 0		# measured in pages, 0 disables
-#checkpoint_warning = 30s		# 0 disables
 #max_wal_size = 1GB
 #min_wal_size = 80MB
 
 # - Prefetching during recovery -
 
 #recovery_prefetch = try		# prefetch pages referenced in the WAL?
-#wal_decode_buffer_size = 512kB		# lookahead window used for prefetching
-					# (change requires restart)
 
 # - Archiving -
 
@@ -268,8 +244,6 @@ max_prepared_transactions = 250		# can be 0 or more
 				# placeholders: %p = path of file to archive
 				#               %f = file name only
 				# e.g. 'test ! -f /mnt/server/archivedir/%f && cp %p /mnt/server/archivedir/%f'
-#archive_timeout = 0		# force a WAL file switch after this
-				# number of seconds; 0 disables
 
 # - Archive Recovery -
 
@@ -333,10 +307,9 @@ max_prepared_transactions = 250		# can be 0 or more
 				# method to choose sync standbys, number of sync standbys,
 				# and comma-separated list of application_name
 				# from standby(s); '*' = all
+#wait_for_replication_threshold = 1MB
 
 # - Standby Servers -
-
-#gp_internal_is_singlenode = off   # is in SingleNode mode or not. WARNING: user SHOULD NOT change this by any means.
 
 # These settings are ignored on a primary server.
 
@@ -363,6 +336,8 @@ max_prepared_transactions = 250		# can be 0 or more
 #wal_retrieve_retry_interval = 5s	# time to wait before retrying to
 					# retrieve WAL after a failed attempt
 #recovery_min_apply_delay = 0		# minimum delay for applying changes during recovery
+#hot_dr = off				# (change requires restart)
+#repl_catchup_within_range = 1
 
 # - Subscribers -
 
@@ -409,10 +384,24 @@ max_prepared_transactions = 250		# can be 0 or more
 #gp_enable_agg_distinct_pruning = on
 #enable_groupagg = on
 
-#gp_selectivity_damping_for_scans = on
-#gp_selectivity_damping_for_joins = off
-
 #gp_enable_sort_limit = on
+#optimizer = on
+#optimizer_enable_associativity = off
+#optimizer_join_order_threshold = 10
+#optimizer_metadata_caching = on
+#gp_cte_sharing = off
+#gp_dynamic_partition_pruning = on
+#gp_enable_agg_pushdown = off
+#gp_enable_ao_indexscan = off
+#gp_enable_multiphase_limit = on
+#gp_enable_refresh_fast_path = on
+#gp_enable_relsize_collection = off
+#gp_enable_runtime_filter = off
+#gp_statistics_pullup_from_child_partition = off
+#gp_statistics_use_fkeys = off
+#enable_parallel = off
+#parallel_query_use_streaming_hashagg = on
+#enable_answer_query_using_materialized_views = off
 
 # - Planner Cost Constants -
 
@@ -422,12 +411,11 @@ max_prepared_transactions = 250		# can be 0 or more
 #cpu_tuple_cost = 0.01			# same scale as above
 #cpu_index_tuple_cost = 0.005		# same scale as above
 #cpu_operator_cost = 0.0025		# same scale as above
-#parallel_tuple_cost = 0.1		# same scale as above
 #parallel_setup_cost = 1000.0	# same scale as above
 #parallel_tuple_cost = 0.1		# same scale as above
 #min_parallel_table_scan_size = 8MB
 #min_parallel_index_scan_size = 512kB
-#effective_cache_size = 4GB
+#effective_cache_size = 16GB
 
 #jit_above_cost = 100000		# perform JIT compilation if available
 					# and query more expensive than this;
@@ -441,30 +429,27 @@ max_prepared_transactions = 250		# can be 0 or more
 #optimizer_jit_inline_above_cost = -1	# GPORCA, whose costs are on a
 #optimizer_jit_optimize_above_cost = -1	# different scale; -1 disables
 
-#min_parallel_table_scan_size = 8MB
-#min_parallel_index_scan_size = 512kB
-#effective_cache_size = 16GB
-
 
 
 #gp_motion_cost_per_row = 0.0  # (same) (if 0, 2*cpu_tuple_cost is used)
 
 # - Other Planner Options -
 
+#constraint_exclusion = on		# on, off, or partition
 #cursor_tuple_fraction = 0.1		# range 0.0-1.0
 
 #from_collapse_limit = 20
 #join_collapse_limit = 13		# 1 disables collapsing of explicit
 					# JOIN clauses
-#force_parallel_mode = off
 #jit = on				# allow JIT compilation
 #plan_cache_mode = auto			# auto, force_generic_plan or
 					# force_custom_plan
-#recursive_worktable_factor = 10.0	# range 0.001-1000000
 
 #gp_segments_for_planner = 0     # if 0, actual number of segments is used
 
 #gp_enable_direct_dispatch = on
+#gp_enable_fast_sri = on
+#gp_enable_predicate_propagation = on
 
 optimizer_analyze_root_partition = on # stats collection on root partitions
 
@@ -478,6 +463,7 @@ optimizer_analyze_root_partition = on # stats collection on root partitions
 
 # - Where to Log -
 
+#gp_log_format = csv			# (change requires restart)
 #log_file_mode = 0600			# creation mode for log files,
 					# begin with 0 to use octal notation
 #log_rotation_age = 1d			# Automatic rotation of logfiles will
@@ -496,8 +482,6 @@ optimizer_analyze_root_partition = on # stats collection on root partitions
 
 
 # These are relevant when logging to syslog:
-#syslog_facility = 'LOCAL0'
-#syslog_ident = 'postgres'
 #syslog_sequence_numbers = on
 #syslog_split_messages = on
 
@@ -559,6 +543,7 @@ optimizer_analyze_root_partition = on # stats collection on root partitions
 					# long-running startup operations.
 					# 0 disables the feature, > 0 indicates
 					# the interval in milliseconds.
+#optimizer_minidump = onerror
 
 # - What to Log -
 
@@ -579,30 +564,6 @@ optimizer_analyze_root_partition = on # stats collection on root partitions
 #log_duration = off
 #log_error_verbosity = default		# terse, default, or verbose messages
 #log_hostname = off
-#log_line_prefix = '%m [%p] '		# special values:
-					#   %a = application name
-					#   %u = user name
-					#   %d = database name
-					#   %r = remote host and port
-					#   %h = remote host
-					#   %b = backend type
-					#   %p = process ID
-					#   %P = process ID of parallel group leader
-					#   %t = timestamp without milliseconds
-					#   %m = timestamp with milliseconds
-					#   %n = timestamp with milliseconds (as a Unix epoch)
-					#   %Q = query ID (0 if none or not computed)
-					#   %i = command tag
-					#   %e = SQL state
-					#   %c = session ID
-					#   %l = session line number
-					#   %s = session start timestamp
-					#   %v = virtual transaction ID
-					#   %x = transaction ID (0 if none)
-					#   %q = stop here in non-session
-					#        processes
-					#   %% = '%'
-					# e.g. '<%u%%%d> '
 #log_lock_waits = off			# log lock waits >= deadlock_timeout
 #log_recovery_conflict_waits = off	# log standby recovery conflict waits
 					# >= deadlock_timeout
@@ -619,6 +580,8 @@ optimizer_analyze_root_partition = on # stats collection on root partitions
 					# -1 disables, 0 logs all temp files
 #log_timezone = 'GMT'			# actually, defaults to TZ environment
 					# setting
+#gp_log_suboverflow_statement = off
+#log_autostats = off
 
 # - Process Title -
 
@@ -628,14 +591,6 @@ optimizer_analyze_root_partition = on # stats collection on root partitions
 
 
 #------------------------------------------------------------------------------
-# PL/JAVA
-#------------------------------------------------------------------------------
-#pljava_classpath = ''                      # ':' separated list of installed jar files
-#pljava_vmoptions = ''                      # Options sent to the JVM on startup
-#pljava_statement_cache_size = 0            # Size of the prepared statement MRU cache
-#pljava_release_lingering_savepoints = off  # on/off to release/abort lingering savepoints
-
-#------------------------------------------------------------------------------
 # STATISTICS
 #------------------------------------------------------------------------------
 
@@ -643,6 +598,11 @@ optimizer_analyze_root_partition = on # stats collection on root partitions
 
 #default_statistics_target = 100	# range 1 - 10000 (target # of
 					# histogram bins)
+#gp_autostats_mode = none		# none, on_change or on_no_stats
+#gp_autostats_mode_in_functions = none
+#gp_autostats_on_change_threshold = 2147483647
+#gp_autostats_allow_nonowner = off
+#gp_autostats_lock_wait = off
 
 # - Cumulative Query and Index Statistics -
 
@@ -655,8 +615,6 @@ optimizer_analyze_root_partition = on # stats collection on root partitions
 #track_functions = none			# none, pl, all
 #stats_fetch_consistency = cache	# cache, none, snapshot
 
-#stats_queue_level = off
-
 
 # - Monitoring -
 
@@ -665,6 +623,9 @@ optimizer_analyze_root_partition = on # stats collection on root partitions
 #log_parser_stats = off
 #log_planner_stats = off
 #log_executor_stats = off
+#log_dispatch_stats = off
+#gp_enable_query_metrics = off		# (change requires restart)
+#gp_instrument_shmem_size = 5MB		# (change requires restart)
 
 #------------------------------------------------------------------------------
 # AUTOVACUUM
@@ -694,15 +655,13 @@ optimizer_analyze_root_partition = on # stats collection on root partitions
 #autovacuum_vacuum_cost_delay = 2ms	# default vacuum cost delay for
 					# autovacuum, in milliseconds;
 					# -1 means use vacuum_cost_delay
-#autovacuum_vacuum_cost_limit = -1	# default vacuum cost limit for
-					# autovacuum, -1 means use
-					# vacuum_cost_limit
 
 #------------------------------------------------------------------------------
 # ENCRYPTION
 #------------------------------------------------------------------------------
 
 #cluster_key_command = ''
+#tde_force_switch = on			# (change requires restart)
 #------------------------------------------------------------------------------
 # CLIENT CONNECTION DEFAULTS
 #------------------------------------------------------------------------------
@@ -722,6 +681,7 @@ optimizer_analyze_root_partition = on # stats collection on root partitions
 #search_path = '"$user", public'	# schema names
 #row_security = on
 #default_table_access_method = 'heap'
+#default_index_access_method = 'btree'
 #default_tablespace = ''		# a tablespace name, '' uses the default
 #default_toast_compression = 'pglz'	# 'pglz' or 'lz4'
 #temp_tablespaces = ''			# a list of tablespace names, '' uses
@@ -747,6 +707,7 @@ optimizer_analyze_root_partition = on # stats collection on root partitions
 #xmloption = 'content'
 #gin_pending_list_limit = 4MB
 #createrole_self_grant = ''		# set and/or inherit
+#gp_appendonly_compaction_threshold = 10
 
 # - Locale and Formatting -
 
@@ -790,6 +751,7 @@ optimizer_analyze_root_partition = on # stats collection on root partitions
 #dynamic_library_path = '$libdir'
 #gin_fuzzy_search_limit = 0
 #output_plugin_libraries = 'pgoutput, test_decoding'  # approved plugins for logical decoding
+#gp_connection_send_timeout = 3600
 
 
 #------------------------------------------------------------------------------
@@ -797,6 +759,7 @@ optimizer_analyze_root_partition = on # stats collection on root partitions
 #------------------------------------------------------------------------------
 
 #deadlock_timeout = 1s
+#gp_global_deadlock_detector_period = 2min
 #max_locks_per_transaction = 128		# min 10
 					# (change requires restart)
 #max_pred_locks_per_transaction = 64	# min 10
@@ -817,11 +780,40 @@ optimizer_analyze_root_partition = on # stats collection on root partitions
 										# resource lockwait.
 gp_resqueue_memory_policy = 'eager_free'	# memory request based queueing. 
 									# eager_free, auto or none
+#gp_resource_manager = 'queue'		# (change requires restart)
+#gp_resqueue_priority = on		# (change requires restart)
+#gp_resqueue_priority_cpucores_per_segment = 4	# (change requires restart)
+#gp_resqueue_priority_sweeper_interval = 1000	# (change requires restart)
+#gp_resgroup_memory_policy = eager_free
+#gp_resource_group_cgroup_parent = 'gpdb.service'	# (change requires restart)
+#gp_resource_group_cpu_limit = 0.9	# (change requires restart)
+#gp_resource_group_cpu_priority = 10	# (change requires restart)
+#gp_resource_group_bypass = off
+#gp_resource_group_bypass_catalog_query = on
+#gp_resource_group_bypass_direct_dispatch = on
+#gp_resource_group_move_timeout = 30s
+#gp_resource_group_queuing_timeout = 0
 
 #---------------------------------------------------------------------------
 # EXTERNAL TABLES
 #---------------------------------------------------------------------------
 #gp_external_enable_exec = on   # enable external tables with EXECUTE.
+#gp_external_enable_filter_pushdown = on
+#gp_external_max_segs = 64
+#gp_initial_bad_row_limit = 1000
+#gp_reject_percent_threshold = 300
+
+#------------------------------------------------------------------------------
+# TASK SCHEDULING
+#------------------------------------------------------------------------------
+
+#max_running_tasks = 5			# (change requires restart)
+#task_enable_superuser_jobs = on	# (change requires restart)
+#task_host_addr = '127.0.0.1'		# (change requires restart)
+#task_log_run = on			# (change requires restart)
+#task_log_statement = on		# (change requires restart)
+#task_timezone = 'GMT'			# (change requires restart)
+#task_use_background_worker = off	# (change requires restart)
 
 #------------------------------------------------------------------------------
 # VERSION AND PLATFORM COMPATIBILITY
@@ -853,15 +845,38 @@ gp_resqueue_memory_policy = 'eager_free'	# memory request based queueing.
 # - Interconnect -
 
 #gp_max_packet_size = 8192
-gp_interconnect_type=udpifc
+gp_interconnect_type = udpifc
+#gp_interconnect_address_type = unicast
+#gp_interconnect_fc_method = loss
+#gp_interconnect_mem_size = 10
+#gp_interconnect_queue_depth = 4
+#gp_interconnect_snd_queue_depth = 2
+#gp_interconnect_cache_future_packets = on
+#gp_interconnect_cursor_ic_table_size = 128
+#gp_interconnect_default_rtt = 20ms
+#gp_interconnect_min_rto = 20ms
+#gp_interconnect_timer_period = 5ms
+#gp_interconnect_timer_checking_period = 20ms
+#gp_interconnect_min_retries_before_timeout = 100
+#gp_interconnect_transmit_timeout = 1h
+#gp_interconnect_setup_timeout = 2h
 
 # - Worker Process Creation -
 
 #gp_segment_connect_timeout = 180s
 
+# - Fault Tolerance and Recovery -
+
+#gp_fts_probe_interval = 1min
+#gp_fts_probe_timeout = 40s
+#gp_fts_probe_retries = 60
+#gp_fts_replication_attempt_count = 10
+#gp_fts_mark_mirror_down_grace_period = 30s
+#gp_dtx_recovery_interval = 1min
+#gp_dtx_recovery_prepared_period = 2min
+
 # - Resource limits -
 gp_vmem_protect_limit = 8192  #Virtual memory limit (in MB).
-#gp_vmem_idle_resource_timeout = 18000 # idle-time before gang-release, in milliseconds (zero disables release).
 
 #------------------------------------------------------------------------------
 # ERROR HANDLING
