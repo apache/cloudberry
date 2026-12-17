@@ -557,6 +557,7 @@ _readConstraint(void)
 	READ_CHAR_FIELD(fk_matchtype);
 	READ_CHAR_FIELD(fk_upd_action);
 	READ_CHAR_FIELD(fk_del_action);
+	READ_NODE_FIELD(fk_del_set_cols);
 	READ_NODE_FIELD(old_conpfeqop);
 	READ_OID_FIELD(old_pktable_oid);
 

@@ -10,3 +10,38 @@ CREATE TABLE fk_co(id int references fk_ref) USING ao_column;
 INSERT INTO fk_heap VALUES (1);
 INSERT INTO fk_ao VALUES (1);
 INSERT INTO fk_co VALUES (1);
+--
+-- The column list of ON DELETE SET NULL/DEFAULT (col, ...) must be
+-- dispatched to the segments, so that pg_constraint.confdelsetcols matches
+-- on all of them.
+--
+CREATE TABLE fk_setcols_ref (a int, b int, PRIMARY KEY (a, b));
+CREATE TABLE fk_setcols (a int, b int, c int, d int,
+  CONSTRAINT fk_setcols_null FOREIGN KEY (a, c) REFERENCES fk_setcols_ref ON DELETE SET NULL (c));
+NOTICE:  Table doesn't have 'DISTRIBUTED BY' clause -- Using column named 'a' as the Apache Cloudberry data distribution key for this table.
+HINT:  The 'DISTRIBUTED BY' clause determines the distribution of data. Make sure column(s) chosen are the optimal data distribution key to minimize skew.
+WARNING:  referential integrity (FOREIGN KEY) constraints are not supported in Apache Cloudberry, will not be enforced
+ALTER TABLE fk_setcols ADD CONSTRAINT fk_setcols_default
+  FOREIGN KEY (a, d) REFERENCES fk_setcols_ref ON DELETE SET DEFAULT (d);
+WARNING:  referential integrity (FOREIGN KEY) constraints are not supported in Apache Cloudberry, will not be enforced
+SELECT conname, confdelsetcols FROM pg_constraint
+  WHERE conrelid = 'fk_setcols'::regclass ORDER BY conname;
+      conname       | confdelsetcols 
+--------------------+----------------
+ fk_setcols_default | {4}
+ fk_setcols_null    | {3}
+(2 rows)
+
+SELECT gp_segment_id, conname, confdelsetcols FROM gp_dist_random('pg_constraint')
+  WHERE conrelid = 'fk_setcols'::regclass ORDER BY conname, gp_segment_id;
+ gp_segment_id |      conname       | confdelsetcols 
+---------------+--------------------+----------------
+             0 | fk_setcols_default | {4}
+             1 | fk_setcols_default | {4}
+             2 | fk_setcols_default | {4}
+             0 | fk_setcols_null    | {3}
+             1 | fk_setcols_null    | {3}
+             2 | fk_setcols_null    | {3}
+(6 rows)
+
+DROP TABLE fk_setcols, fk_setcols_ref;
