@@ -63,7 +63,11 @@ SELECT wait_for_analyze_times();
 -- Restore coordinator settings immediately after the wait. The isolation2
 -- executor continues after SQL errors, including the timeout above, so these
 -- commands also run when auto-analyze did not finish in time.
-ALTER SYSTEM RESET autovacuum;
+-- Cloudberry: this test runs between disable_autovacuum and enable_autovacuum
+-- in isolation2_schedule, so turn autovacuum back off rather than RESET it:
+-- RESET means "on", and a coordinator autovacuum worker would then analyze
+-- tables while the later tests in that window run.
+ALTER SYSTEM SET autovacuum = off;
 ALTER SYSTEM RESET autovacuum_naptime;
 SELECT pg_reload_conf();
 SELECT count(*) = 2 AND bool_and(s.analyze_count = 0 AND s.autoanalyze_count > 0
