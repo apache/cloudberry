@@ -212,6 +212,18 @@ gpdb::ExprCollation(Node *expr)
 	return 0;
 }
 
+bool
+gpdb::IsCollationDeterministic(Oid collation)
+{
+	GP_WRAP_START;
+	{
+		/* catalog tables: pg_collation */
+		return get_collation_isdeterministic(collation);
+	}
+	GP_WRAP_END;
+	return true;
+}
+
 Oid
 gpdb::TypeCollation(Oid type)
 {
@@ -2087,7 +2099,9 @@ gpdb::CdbHashConstList(List *constants, int num_segments, Oid *hashfuncs)
 {
 	GP_WRAP_START;
 	{
-		return cdbhash_const_list(constants, num_segments, hashfuncs);
+		// ORCA does not plan nondeterministic collations, so the default
+		// collation is right for every key.
+		return cdbhash_const_list(constants, num_segments, hashfuncs, NULL);
 	}
 	GP_WRAP_END;
 	return 0;

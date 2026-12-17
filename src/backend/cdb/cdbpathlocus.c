@@ -233,6 +233,11 @@ cdbpathlocus_for_insert(PlannerInfo *root, GpPolicy *policy,
 	List	   *distkeys = NIL;
 	Index		maxRef = 0;
 	bool		failed = false;
+	Oid			relid = InvalidOid;
+
+	/* CREATE TABLE AS has no target relation yet, only a policy. */
+	if (root->parse->resultRelation > 0)
+		relid = planner_rt_fetch(root->parse->resultRelation, root)->relid;
 
 	for (int i = 0; i < list_length(pathtarget->exprs); i++)
 		maxRef = Max(maxRef, pathtarget->sortgrouprefs[i]);
@@ -248,9 +253,31 @@ cdbpathlocus_for_insert(PlannerInfo *root, GpPolicy *policy,
 		Oid			opcintype = get_opclass_input_type(policy->opclasses[i]);
 		List	   *mergeopfamilies;
 		EquivalenceClass *eclass;
+		Oid			collation;
 
 		expr = list_nth(pathtarget->exprs, attno - 1);
 		typeoid = exprType((Node *) expr);
+		collation = exprCollation((Node *) expr);
+
+		/*
+		 * The rows must go where a scan of the table will look for them,
+		 * which is decided by the collation of the key column and not of
+		 * the value assigned to it.  The two hash alike unless the column's
+		 * collation is nondeterministic, so only then does the difference
+		 * matter; a constant, for one, carries the default collation.
+		 */
+		if (OidIsValid(relid))
+		{
+			Oid			atttype;
+			int32		atttypmod;
+			Oid			attcollation;
+
+			get_atttypetypmodcoll(relid, attno, &atttype, &atttypmod,
+								  &attcollation);
+			if (OidIsValid(attcollation) &&
+				!get_collation_isdeterministic(attcollation))
+				collation = attcollation;
+		}
 
 		/*
 		 * Look up the equality operator corresponding to the distribution
@@ -289,7 +316,7 @@ cdbpathlocus_for_insert(PlannerInfo *root, GpPolicy *policy,
 		eclass = get_eclass_for_sort_expr(root, (Expr *) expr,
 										  mergeopfamilies,
 										  opcintype,
-										  exprCollation((Node *) expr),
+										  collation,
 										  pathtarget->sortgrouprefs[attno - 1],
 										  NULL,
 										  true);
@@ -569,16 +596,19 @@ cdbpathlocus_get_distkey_exprs(CdbPathLocus locus,
 							   Bitmapset *relids,
 							   List *targetlist,
 							   List **exprs_p,
-							   List **opfamilies_p)
+							   List **opfamilies_p,
+							   List **collations_p)
 {
 	List	   *result_exprs = NIL;
 	List	   *result_opfamilies = NIL;
+	List	   *result_collations = NIL;
 	ListCell   *distkeycell;
 
 	Assert(cdbpathlocus_is_valid(locus));
 
 	*exprs_p = NIL;
 	*opfamilies_p = NIL;
+	*collations_p = NIL;
 
 	if (CdbPathLocus_IsHashed(locus) || CdbPathLocus_IsHashedOJ(locus) || CdbPathLocus_IsHashedWorkers(locus))
 	{
@@ -587,6 +617,7 @@ cdbpathlocus_get_distkey_exprs(CdbPathLocus locus,
 			DistributionKey *distkey = (DistributionKey *) lfirst(distkeycell);
 			ListCell   *ec_cell;
 			Expr	   *item = NULL;
+			Oid			collation = InvalidOid;
 
 			foreach(ec_cell, distkey->dk_eclasses)
 			{
@@ -596,16 +627,26 @@ cdbpathlocus_get_distkey_exprs(CdbPathLocus locus,
 														distkey->dk_opfamily, NULL);
 
 				if (item)
+				{
+					/*
+					 * The expression found in the target list need not
+					 * carry the collation the key is compared under, so
+					 * take that from the equivalence class.
+					 */
+					collation = dk_eclass->ec_collation;
 					break;
+				}
 			}
 			if (!item)
 				return;
 
 			result_exprs = lappend(result_exprs, item);
 			result_opfamilies = lappend_oid(result_opfamilies, distkey->dk_opfamily);
+			result_collations = lappend_oid(result_collations, collation);
 		}
 		*exprs_p = result_exprs;
 		*opfamilies_p = result_opfamilies;
+		*collations_p = result_collations;
 	}
 }								/* cdbpathlocus_get_distkey_exprs */
 
