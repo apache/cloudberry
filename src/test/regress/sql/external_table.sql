@@ -1645,6 +1645,12 @@ END
 $$
 LANGUAGE plpgSQL READS SQL DATA;
 
+-- The QE error below can reach the QD while SPI_cursor_open() is still
+-- dispatching the query (adds a "SQL statement" context line) or only when
+-- the FOR loop fetches the first row (no such line); which one is a race.
+-- start_matchignore
+-- m/^SQL statement "SELECT c2 from exttab_error_context_callback"$/
+-- end_matchignore
 SET gp_log_gang TO DEBUG;
 
 SELECT * FROM exttab_error_context_callback_func();
