@@ -77,10 +77,13 @@ select gp_debug_set_create_table_default_numsegments(4);
 select gp_debug_set_create_table_default_numsegments(999);
 
 --
--- BAD: cannot execute on segments
+-- Cloudberry: the functions are no longer EXECUTE ON COORDINATOR, so
+-- they also run on segments, where the value is not used.  The
+-- coordinator keeps its value.
 --
 
 select gp_debug_set_create_table_default_numsegments(1)
   from gp_dist_random('gp_id');
 select gp_debug_get_create_table_default_numsegments()
   from gp_dist_random('gp_id');
+select gp_debug_get_create_table_default_numsegments();
