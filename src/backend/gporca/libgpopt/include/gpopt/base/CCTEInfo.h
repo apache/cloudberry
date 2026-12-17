@@ -366,7 +366,7 @@ public:
 	UlongToColRefMap *PhmulcrConsumerToProducer(CMemoryPool *mp, ULONG ulCTEId,
 												CColRefSet *pcrs,
 												CColRefArray *pdrgpcrProducer,
-												ULongPtrArray *pdrgpcrUnusedProducer);
+												ULongPtrArray *pdrgpulProducerIdxMap);
 
 };	// CCTEInfo
 }  // namespace gpopt

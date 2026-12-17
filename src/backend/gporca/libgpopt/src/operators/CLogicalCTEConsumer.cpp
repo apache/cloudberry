@@ -376,10 +376,13 @@ CLogicalCTEConsumer::PopCopyWithRemappedColumns(
 			colid = old_colref->Id();
 			CColRef *p_colref = consumer_mapping->Find(&colid);
 			if (nullptr == p_colref) {
-				GPOS_RAISE(
-					CException::ExmaInvalid, CException::ExmiInvalid,
-					GPOS_WSZ_LIT(
-						"Not found CTE consumer colid regsiterd in consumer mapping"));
+				// Cloudberry: only consumers translated from DXL are in the
+				// mapping; the ones xforms create are not (their producers
+				// are pruned by CXformUtils::PexprAddCTEProducer from the
+				// column usage instead), and there is nothing to carry over
+				// for them.  ApplyInline() treats a missing entry the same
+				// way.
+				continue;
 			}
 			
 			ULONG *new_colid = GPOS_NEW(mp) ULONG(new_colref->Id());
