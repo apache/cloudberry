@@ -1910,7 +1910,7 @@ SELECT * FROM
 SELECT i,
   json_populate_recordset(r, '[{"f1":"10000","f2":"20000","f3":"30000"}]')
 FROM (VALUES (1, row(0,0)), (2, row(0,0,0)), (3, row(0,0))) v(i, r);
- i | json_populate_recordset
+ i | json_populate_recordset 
 ---+-------------------------
  1 | (10000,20000)
  2 | (10000,20000,30000)
