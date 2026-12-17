@@ -888,28 +888,10 @@ CREATE TABLE tab_settings_flags AS SELECT name, category,
 SELECT name FROM tab_settings_flags
   WHERE category = 'Developer Options' AND NOT not_in_sample
   ORDER BY 1;
-                   name                    
--------------------------------------------
- allow_dml_directory_table
- aqumv_allow_foreign_table
- create_restartpoint_on_ckpt_record_replay
- enable_parallel_dedup_semi_join
- enable_parallel_dedup_semi_reverse_join
- enable_parallel_semi_join
- find_writer_proc_retry_time
- gp_appendonly_compaction_segfile_limit
- gp_appendonly_insert_files
- gp_appendonly_insert_files_tuples_range
- gp_autostats_allow_nonowner
- gp_autostats_lock_wait
- gp_autostats_mode
- gp_autostats_mode_in_functions
- gp_autostats_on_change_threshold
- gp_enable_runtime_filter_pushdown
+       name        
+-------------------
  gp_reraise_signal
- optimizer_control
- optimizer_enable_orderedagg
-(19 rows)
+(1 row)
 
 -- Most query-tuning GUCs are flagged as valid for EXPLAIN.
 -- default_statistics_target is an exception.
@@ -976,10 +958,9 @@ SELECT name FROM tab_settings_flags
 SELECT name FROM tab_settings_flags
   WHERE category = 'Preset Options' AND NOT not_in_sample
   ORDER BY 1;
-          name          
-------------------------
- gp_max_partition_level
-(1 row)
+ name 
+------
+(0 rows)
 
 -- NO_RESET implies NO_RESET_ALL.
 SELECT name FROM tab_settings_flags

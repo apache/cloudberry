@@ -625,7 +625,7 @@ struct config_bool ConfigureNamesBool_gp[] =
 	},
 
 	{
-		{"gp_autostats_lock_wait", PGC_USERSET, DEVELOPER_OPTIONS,
+		{"gp_autostats_lock_wait", PGC_USERSET, STATS_ANALYZE,
 		 gettext_noop("autostats generated ANALYZE statements to wait for lock acquisition."),
 		 NULL
 		},
@@ -2338,7 +2338,8 @@ struct config_bool ConfigureNamesBool_gp[] =
 	{
 		{"optimizer_control", PGC_SUSET, DEVELOPER_OPTIONS,
 			gettext_noop("Allow/disallow turning the optimizer on or off."),
-			NULL
+			NULL,
+			GUC_NOT_IN_SAMPLE
 		},
 		&optimizer_control,
 		true,
@@ -3038,7 +3039,8 @@ struct config_bool ConfigureNamesBool_gp[] =
 	{
 		{"create_restartpoint_on_ckpt_record_replay", PGC_SIGHUP, DEVELOPER_OPTIONS,
 			gettext_noop("Creates a restartpoint only on mirror immediately after replaying a checkpoint record."),
-			NULL
+			NULL,
+			GUC_NOT_IN_SAMPLE
 		},
 		&create_restartpoint_on_ckpt_record_replay,
 		false, NULL, NULL
@@ -3077,7 +3079,8 @@ struct config_bool ConfigureNamesBool_gp[] =
 	{
 		{"optimizer_enable_orderedagg", PGC_USERSET, DEVELOPER_OPTIONS,
 			gettext_noop("Enable ordered aggregate plans."),
-			NULL
+			NULL,
+			GUC_NOT_IN_SAMPLE
 		},
 		&optimizer_enable_orderedagg,
 		true,
@@ -3149,7 +3152,7 @@ struct config_bool ConfigureNamesBool_gp[] =
 	},
 
 	{
-		{"gp_autostats_allow_nonowner", PGC_SUSET, DEVELOPER_OPTIONS,
+		{"gp_autostats_allow_nonowner", PGC_SUSET, STATS_ANALYZE,
 			gettext_noop("Allow automatic stats collection on tables even for users who are not the owner of the relation."),
 			gettext_noop("If disabled, table statistics will be updated only when tables are modified by the owners of the relations.")
 		},
@@ -3245,7 +3248,7 @@ struct config_bool ConfigureNamesBool_gp[] =
 		{"enable_parallel_semi_join", PGC_USERSET, DEVELOPER_OPTIONS,
 			gettext_noop("allow to use of parallel semi join."),
 			NULL,
-			GUC_EXPLAIN
+			GUC_EXPLAIN | GUC_NOT_IN_SAMPLE
 		},
 		&enable_parallel_semi_join,
 		true,
@@ -3255,7 +3258,7 @@ struct config_bool ConfigureNamesBool_gp[] =
 		{"enable_parallel_dedup_semi_join", PGC_USERSET, DEVELOPER_OPTIONS,
 			gettext_noop("allow to use of parallel dedup semi join."),
 			NULL,
-			GUC_EXPLAIN
+			GUC_EXPLAIN | GUC_NOT_IN_SAMPLE
 		},
 		&enable_parallel_dedup_semi_join,
 		true,
@@ -3265,7 +3268,7 @@ struct config_bool ConfigureNamesBool_gp[] =
 		{"enable_parallel_dedup_semi_reverse_join", PGC_USERSET, DEVELOPER_OPTIONS,
 			gettext_noop("allow to use of parallel dedup semi reverse join."),
 			NULL,
-			GUC_EXPLAIN
+			GUC_EXPLAIN | GUC_NOT_IN_SAMPLE
 		},
 		&enable_parallel_dedup_semi_reverse_join,
 		true,
@@ -3376,7 +3379,7 @@ struct config_bool ConfigureNamesBool_gp[] =
 		{"aqumv_allow_foreign_table", PGC_USERSET, DEVELOPER_OPTIONS,
 			gettext_noop("allow answer query using materialized views which have foreign or external tables."),
 			NULL,
-			GUC_EXPLAIN
+			GUC_EXPLAIN | GUC_NOT_IN_SAMPLE
 		 },
 		 &aqumv_allow_foreign_table,
 		 false,
@@ -3426,7 +3429,8 @@ struct config_bool ConfigureNamesBool_gp[] =
 	{
 		{"gp_enable_runtime_filter_pushdown", PGC_USERSET, DEVELOPER_OPTIONS,
 			gettext_noop("Try to push the hash table of hash join to the seqscan or AM as bloom filter."),
-			NULL
+			NULL,
+			GUC_NOT_IN_SAMPLE
 		},
 		&gp_enable_runtime_filter_pushdown,
 		false,
@@ -3606,7 +3610,7 @@ struct config_int ConfigureNamesInt_gp[] =
 		{"gp_max_partition_level", PGC_SUSET, PRESET_OPTIONS,
 			gettext_noop("Sets the maximum number of levels allowed when creating a partitioned table using Greenplum classic syntax."),
 			gettext_noop("Use 0 for no limit."),
-			GUC_SUPERUSER_ONLY
+			GUC_SUPERUSER_ONLY | GUC_NOT_IN_SAMPLE
 		},
 		&gp_max_partition_level,
 		0, 0, INT_MAX,
@@ -3628,7 +3632,8 @@ struct config_int ConfigureNamesInt_gp[] =
 		{"gp_appendonly_insert_files", PGC_USERSET, DEVELOPER_OPTIONS,
 			gettext_noop("Number of segment files to insert for appendonly table within a transaction."
 						 " will be useful for appendonly table parallel scan."),
-			NULL
+			NULL,
+			GUC_NOT_IN_SAMPLE
 		},
 		&gp_appendonly_insert_files,
 		0, 0, 127,
@@ -3639,7 +3644,8 @@ struct config_int ConfigureNamesInt_gp[] =
 		{"gp_appendonly_compaction_segfile_limit", PGC_USERSET, DEVELOPER_OPTIONS,
 		gettext_noop("Sets the minimum number of segfiles that must always be available for inserts"),
 		gettext_noop("If the number of available segfiles for insert falls below this limit, "
-									"compaction will be avoided, to avoid too many segments going into AWAITING_DROP.")
+									"compaction will be avoided, to avoid too many segments going into AWAITING_DROP."),
+			GUC_NOT_IN_SAMPLE
 		},
 		&gp_appendonly_compaction_segfile_limit,
 		10, 0, 127,
@@ -3650,7 +3656,8 @@ struct config_int ConfigureNamesInt_gp[] =
 		{"gp_appendonly_insert_files_tuples_range", PGC_USERSET, DEVELOPER_OPTIONS,
 			gettext_noop("Range number of tuples files to switch between segment files for appendonly"
 						"table insertion with multiple segment files within a transaction."),
-			NULL
+			NULL,
+			GUC_NOT_IN_SAMPLE
 		},
 		&gp_appendonly_insert_files_tuples_range,
 		100000, 0, INT_MAX,
@@ -3941,7 +3948,8 @@ struct config_int ConfigureNamesInt_gp[] =
 	{
 		{"gp_interconnect_debug_retry_interval", PGC_USERSET, GP_ARRAY_TUNING,
 			gettext_noop("Sets the interval by retry times to record a debug message for retry."),
-			NULL
+			NULL,
+			GUC_NOT_IN_SAMPLE
 		},
 		&Gp_interconnect_debug_retry_interval,
 		10, 1, 4096,
@@ -3951,7 +3959,8 @@ struct config_int ConfigureNamesInt_gp[] =
 	{
 		{"gp_udp_bufsize_k", PGC_BACKEND, GP_ARRAY_TUNING,
 			gettext_noop("Sets recv buf size of UDP interconnect, for testing."),
-			NULL
+			NULL,
+			GUC_NOT_IN_SAMPLE
 		},
 		&Gp_udp_bufsize_k,
 		0, 0, 32768,
@@ -4329,7 +4338,7 @@ struct config_int ConfigureNamesInt_gp[] =
 	},
 
 	{
-		{"gp_autostats_on_change_threshold", PGC_USERSET, DEVELOPER_OPTIONS,
+		{"gp_autostats_on_change_threshold", PGC_USERSET, STATS_ANALYZE,
 			gettext_noop("Threshold for number of tuples added to table by CTAS or Insert-to to trigger autostats in on_change mode. See gp_autostats_mode."),
 			NULL
 		},
@@ -5362,7 +5371,7 @@ struct config_enum ConfigureNamesEnum_gp[] =
 	},
 
 	{
-		{"gp_autostats_mode", PGC_USERSET, DEVELOPER_OPTIONS,
+		{"gp_autostats_mode", PGC_USERSET, STATS_ANALYZE,
 			gettext_noop("Sets the autostats mode."),
 			gettext_noop("Valid values are NONE, ON_CHANGE, ON_NO_STATS. ON_CHANGE requires setting gp_autostats_on_change_threshold.")
 		},
@@ -5372,7 +5381,7 @@ struct config_enum ConfigureNamesEnum_gp[] =
 	},
 
 	{
-		{"gp_autostats_mode_in_functions", PGC_USERSET, DEVELOPER_OPTIONS,
+		{"gp_autostats_mode_in_functions", PGC_USERSET, STATS_ANALYZE,
 			gettext_noop("Sets the autostats mode for statements in procedural language functions."),
 			gettext_noop("Valid values are NONE, ON_CHANGE, ON_NO_STATS. ON_CHANGE requires setting gp_autostats_on_change_threshold.")
 		},
