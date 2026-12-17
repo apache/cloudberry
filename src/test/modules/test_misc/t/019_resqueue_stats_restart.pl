@@ -94,7 +94,9 @@ is($node->safe_psql('postgres', $stats_sql, connstr => $connstr), $before,
    'resource queue statistics survive a clean restart');
 $node->stop;
 $node->append_conf('postgresql.conf', "shared_preload_libraries = ''");
-$node->start;
+# Cloudberry: $node->start would bring the coordinator up in utility mode,
+# which refuses the dispatch-mode connection below.
+start_instance($node, 'dispatch', -1);
 is($node->safe_psql('postgres', $stats_sql, connstr => $connstr), $before,
    'resource queue statistics survive removal of the custom provider');
 $node->stop;
