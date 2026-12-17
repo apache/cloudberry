@@ -27,6 +27,8 @@ select gp_inject_fault('finish_prepared_after_record_commit_prepared',
 select gp_inject_fault_infinite('fts_probe',
        'skip', dbid) from gp_segment_configuration where role = 'p' and content = -1;
 -- inject a panic faults on qe when FTS probe is already skipped
+-- Cloudberry: the QE cannot see the 'fts_probe' fault on the QD, so it
+-- still warns.
 select gp_inject_fault('checkpoint',
        'panic', dbid) from gp_segment_configuration where role = 'p' and content = 0;
 -- reset the infinite skip fault on qd
