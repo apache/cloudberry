@@ -783,9 +783,11 @@ NOTICE:  dir_table1 INSERT AFTER ROW  (seg1 127.0.1.1:7003 pid=900443)
 COPY BINARY dir_table1 FROM :'nation_file' 'nation1'; -- fail
 ERROR:  duplicate key value violates unique constraint "dir_table1_pkey"
 DETAIL:  Key (relative_path)=(nation1) already exists.
-COPY BINARY dir_table1 FROM :'nation_file' 'nation2' 'nation2'; -- fail
+-- A syntax error is raised before the file is read.  Use a fixed path: the
+-- error cursor would show part of abs_srcdir, which differs per checkout.
+COPY BINARY dir_table1 FROM '/nonexistent/nation.csv' 'nation2' 'nation2'; -- fail
 ERROR:  syntax error at or near "'nation2'"
-LINE 1: ...berry/src/test/regress/data/nation.csv' 'nation2' 'nation2';
+LINE 1: ...r_table1 FROM '/nonexistent/nation.csv' 'nation2' 'nation2';
                                                              ^
 COPY BINARY dir_table1 FROM :'nation_file' 'nation2';
 NOTICE:  dir_table1 INSERT AFTER ROW  (seg2 127.0.1.1:7004 pid=900444)
