@@ -774,7 +774,7 @@ CCTEInfo::PhmulcrConsumerToProducer(
 	CMemoryPool *mp, ULONG ulCTEId,
 	CColRefSet *pcrs,			    // set of columns to check
 	CColRefArray *pdrgpcrProducer,  // producer columns
-	ULongPtrArray *pdrgpcrUnusedProducer // producer unused columns
+	ULongPtrArray *pdrgpulProducerIdxMap  // producer position of each column
 )
 {
 	GPOS_ASSERT(nullptr != pcrs);
@@ -795,11 +795,21 @@ CCTEInfo::PhmulcrConsumerToProducer(
 		if (gpos::ulong_max != ulPos)
 		{
 			ULONG remapUlPos = ulPos;
-			if (pdrgpcrUnusedProducer) {
-				GPOS_ASSERT(ulPos < pdrgpcrUnusedProducer->Size());
-				remapUlPos = ulPos - *(*pdrgpcrUnusedProducer)[ulPos];
-				GPOS_ASSERT(remapUlPos < pdrgpcrProducer->Size());
+			if (nullptr != pdrgpulProducerIdxMap)
+			{
+				// Cloudberry: the producer pruned the columns no consumer
+				// used when it was translated; a column used since then has
+				// nothing to map to, and the remapping tolerates that.
+				// Counting the pruned columns before it, as this did, maps
+				// it to the next column the producer kept instead.
+				GPOS_ASSERT(ulPos < pdrgpulProducerIdxMap->Size());
+				remapUlPos = *(*pdrgpulProducerIdxMap)[ulPos];
+				if (gpos::ulong_max == remapUlPos)
+				{
+					continue;
+				}
 			}
+			GPOS_ASSERT(remapUlPos < pdrgpcrProducer->Size());
 
 			CColRef *pcrProducer = (*pdrgpcrProducer)[remapUlPos];
 			pcrProducer->MarkAsUsed();

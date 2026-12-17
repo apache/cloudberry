@@ -1156,9 +1156,10 @@ CDXLOperatorFactory::MakeDXLAggFunc(CDXLMemoryManager *dxl_memory_manager,
 	BOOL is_distinct = ExtractConvertAttrValueToBool(dxl_memory_manager, attrs,
 													 EdxltokenAggrefDistinct,
 													 EdxltokenScalarAggref);
-	BOOL is_agg_star = ExtractConvertAttrValueToBool(dxl_memory_manager, attrs,
-		EdxltokenAggrefIsAggStar,
-		EdxltokenScalarAggref);
+	// Cloudberry: optional, as minidumps from before AggStar have none
+	BOOL is_agg_star = ExtractConvertAttrValueToBool(
+		dxl_memory_manager, attrs, EdxltokenAggrefIsAggStar,
+		EdxltokenScalarAggref, true /*is_optional*/, false /*default_value*/);
 	BOOL is_presorted = ExtractConvertAttrValueToBool(
 		dxl_memory_manager, attrs, EdxltokenAggrefIsPresorted,
 		EdxltokenScalarAggref, true /*is_optional*/, false /*default_value*/);

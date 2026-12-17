@@ -156,6 +156,15 @@ CDedupSupersetPreprocessor::ChildExprFullSuperset(CMemoryPool *mp,
 	}
 	CColRefSet *colrefsets = pexpr_child0->DeriveOutputColumns();
 
+	// Cloudberry: the subquery may return an outer reference, e.g.
+	// "a IN (SELECT outer.b FROM t)", which is not one of the child's output
+	// columns and so not a column of the table to dedup on
+	if (!colrefsets->FMember(pop_subany->Pcr()))
+	{
+		tdimid->Release();
+		return;
+	}
+
 	// The colref(in CScalarSubqueryAny) must in the output
 	(void) colrefsets->ExtractIndex(pop_subany->Pcr(), &ulidx_subany);
 	GPOS_ASSERT(ulidx_subany != gpos::ulong_max);
@@ -165,7 +174,9 @@ CDedupSupersetPreprocessor::ChildExprFullSuperset(CMemoryPool *mp,
 	ULONG *pul = eqcrmaps->Find(&tdikey);
 	if (!pul)
 	{
-		// new find superset, register it
+		// new find superset, register it; the entry holds a reference of
+		// its own, as tdikey releases the one we have
+		tdimid->AddRef();
 		eqcrmaps->Insert(GPOS_NEW(mp) TableDescIdent(tdimid, ulidx_subany,
 													 pop_ident->Pcr()->Id()),
 						 GPOS_NEW(mp) ULONG(ul));
@@ -204,6 +215,15 @@ CDedupSupersetPreprocessor::ChildExprFullSimplySubset(
 	}
 
 	CColRefSet *colrefsets = pexpr_subchild0->DeriveOutputColumns();
+
+	// Cloudberry: the subquery may return an outer reference, e.g.
+	// "a IN (SELECT outer.b FROM t)", which is not one of the child's output
+	// columns and so not a column of the table to dedup on
+	if (!colrefsets->FMember(pop_subany->Pcr()))
+	{
+		tdimid->Release();
+		return;
+	}
 	// The colref(in CScalarSubqueryAny) must in the output
 	(void) colrefsets->ExtractIndex(pop_subany->Pcr(), &ulidx_subany);
 	GPOS_ASSERT(ulidx_subany != gpos::ulong_max);

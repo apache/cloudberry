@@ -458,7 +458,7 @@ SQL:
     <dxl:Plan Id="0" SpaceSize="9296">
       <dxl:Limit>
         <dxl:Properties>
-          <dxl:Cost StartupCost="0" TotalCost="1293.104458" Rows="10.000000" Width="20"/>
+          <dxl:Cost StartupCost="0" TotalCost="1293.101361" Rows="10.000000" Width="20"/>
         </dxl:Properties>
         <dxl:ProjList>
           <dxl:ProjElem ColId="0" Alias="a">
@@ -473,7 +473,7 @@ SQL:
         </dxl:ProjList>
         <dxl:GatherMotion InputSegments="0,1" OutputSegments="-1">
           <dxl:Properties>
-            <dxl:Cost StartupCost="0" TotalCost="1293.104258" Rows="10.000000" Width="20"/>
+            <dxl:Cost StartupCost="0" TotalCost="1293.101161" Rows="10.000000" Width="20"/>
           </dxl:Properties>
           <dxl:ProjList>
             <dxl:ProjElem ColId="0" Alias="a">
@@ -492,7 +492,7 @@ SQL:
           </dxl:SortingColumnList>
           <dxl:Limit>
             <dxl:Properties>
-              <dxl:Cost StartupCost="0" TotalCost="1293.103360" Rows="10.000000" Width="20"/>
+              <dxl:Cost StartupCost="0" TotalCost="1293.100263" Rows="10.000000" Width="20"/>
             </dxl:Properties>
             <dxl:ProjList>
               <dxl:ProjElem ColId="0" Alias="a">
@@ -507,7 +507,7 @@ SQL:
             </dxl:ProjList>
             <dxl:Sort SortDiscardDuplicates="false">
               <dxl:Properties>
-                <dxl:Cost StartupCost="0" TotalCost="1293.103260" Rows="111.000000" Width="20"/>
+                <dxl:Cost StartupCost="0" TotalCost="1293.100163" Rows="111.000000" Width="20"/>
               </dxl:Properties>
               <dxl:ProjList>
                 <dxl:ProjElem ColId="0" Alias="a">
@@ -528,7 +528,7 @@ SQL:
               <dxl:LimitOffset/>
               <dxl:Sequence>
                 <dxl:Properties>
-                  <dxl:Cost StartupCost="0" TotalCost="1293.066792" Rows="111.000000" Width="20"/>
+                  <dxl:Cost StartupCost="0" TotalCost="1293.063695" Rows="111.000000" Width="20"/>
                 </dxl:Properties>
                 <dxl:ProjList>
                   <dxl:ProjElem ColId="0" Alias="a">
@@ -541,9 +541,9 @@ SQL:
                     <dxl:Ident ColId="10" ColName="count" TypeMdid="0.20.1.0"/>
                   </dxl:ProjElem>
                 </dxl:ProjList>
-                <dxl:CTEProducer CTEId="0" Columns="11,12,13,14,15,16,17,18,19">
+                <dxl:CTEProducer CTEId="0" Columns="11,12">
                   <dxl:Properties>
-                    <dxl:Cost StartupCost="0" TotalCost="431.005138" Rows="111.000000" Width="1"/>
+                    <dxl:Cost StartupCost="0" TotalCost="431.002041" Rows="111.000000" Width="1"/>
                   </dxl:Properties>
                   <dxl:ProjList>
                     <dxl:ProjElem ColId="11" Alias="a">
@@ -552,31 +552,10 @@ SQL:
                     <dxl:ProjElem ColId="12" Alias="b">
                       <dxl:Ident ColId="12" ColName="b" TypeMdid="0.23.1.0"/>
                     </dxl:ProjElem>
-                    <dxl:ProjElem ColId="13" Alias="ctid">
-                      <dxl:Ident ColId="13" ColName="ctid" TypeMdid="0.27.1.0"/>
-                    </dxl:ProjElem>
-                    <dxl:ProjElem ColId="14" Alias="xmin">
-                      <dxl:Ident ColId="14" ColName="xmin" TypeMdid="0.28.1.0"/>
-                    </dxl:ProjElem>
-                    <dxl:ProjElem ColId="15" Alias="cmin">
-                      <dxl:Ident ColId="15" ColName="cmin" TypeMdid="0.29.1.0"/>
-                    </dxl:ProjElem>
-                    <dxl:ProjElem ColId="16" Alias="xmax">
-                      <dxl:Ident ColId="16" ColName="xmax" TypeMdid="0.28.1.0"/>
-                    </dxl:ProjElem>
-                    <dxl:ProjElem ColId="17" Alias="cmax">
-                      <dxl:Ident ColId="17" ColName="cmax" TypeMdid="0.29.1.0"/>
-                    </dxl:ProjElem>
-                    <dxl:ProjElem ColId="18" Alias="tableoid">
-                      <dxl:Ident ColId="18" ColName="tableoid" TypeMdid="0.26.1.0"/>
-                    </dxl:ProjElem>
-                    <dxl:ProjElem ColId="19" Alias="gp_segment_id">
-                      <dxl:Ident ColId="19" ColName="gp_segment_id" TypeMdid="0.23.1.0"/>
-                    </dxl:ProjElem>
                   </dxl:ProjList>
                   <dxl:TableScan>
                     <dxl:Properties>
-                      <dxl:Cost StartupCost="0" TotalCost="431.001160" Rows="111.000000" Width="38"/>
+                      <dxl:Cost StartupCost="0" TotalCost="431.001160" Rows="111.000000" Width="8"/>
                     </dxl:Properties>
                     <dxl:ProjList>
                       <dxl:ProjElem ColId="11" Alias="a">
@@ -584,27 +563,6 @@ SQL:
                       </dxl:ProjElem>
                       <dxl:ProjElem ColId="12" Alias="b">
                         <dxl:Ident ColId="12" ColName="b" TypeMdid="0.23.1.0"/>
-                      </dxl:ProjElem>
-                      <dxl:ProjElem ColId="13" Alias="ctid">
-                        <dxl:Ident ColId="13" ColName="ctid" TypeMdid="0.27.1.0"/>
-                      </dxl:ProjElem>
-                      <dxl:ProjElem ColId="14" Alias="xmin">
-                        <dxl:Ident ColId="14" ColName="xmin" TypeMdid="0.28.1.0"/>
-                      </dxl:ProjElem>
-                      <dxl:ProjElem ColId="15" Alias="cmin">
-                        <dxl:Ident ColId="15" ColName="cmin" TypeMdid="0.29.1.0"/>
-                      </dxl:ProjElem>
-                      <dxl:ProjElem ColId="16" Alias="xmax">
-                        <dxl:Ident ColId="16" ColName="xmax" TypeMdid="0.28.1.0"/>
-                      </dxl:ProjElem>
-                      <dxl:ProjElem ColId="17" Alias="cmax">
-                        <dxl:Ident ColId="17" ColName="cmax" TypeMdid="0.29.1.0"/>
-                      </dxl:ProjElem>
-                      <dxl:ProjElem ColId="18" Alias="tableoid">
-                        <dxl:Ident ColId="18" ColName="tableoid" TypeMdid="0.26.1.0"/>
-                      </dxl:ProjElem>
-                      <dxl:ProjElem ColId="19" Alias="gp_segment_id">
-                        <dxl:Ident ColId="19" ColName="gp_segment_id" TypeMdid="0.23.1.0"/>
                       </dxl:ProjElem>
                     </dxl:ProjList>
                     <dxl:Filter/>
@@ -644,7 +602,7 @@ SQL:
                     <dxl:Not>
                       <dxl:IsDistinctFrom OperatorMdid="0.96.1.0">
                         <dxl:Ident ColId="0" ColName="a" TypeMdid="0.23.1.0"/>
-                        <dxl:Ident ColId="20" ColName="a" TypeMdid="0.23.1.0"/>
+                        <dxl:Ident ColId="27" ColName="a" TypeMdid="0.23.1.0"/>
                       </dxl:IsDistinctFrom>
                     </dxl:Not>
                   </dxl:HashCondList>
@@ -657,7 +615,7 @@ SQL:
                     </dxl:GroupingColumns>
                     <dxl:ProjList>
                       <dxl:ProjElem ColId="9" Alias="count">
-                        <dxl:AggFunc AggMdid="0.2147.1.0" AggDistinct="false" AggStage="Normal" AggKind="n" AggArgTypes="">
+                        <dxl:AggFunc AggMdid="0.2147.1.0" AggDistinct="false" AggStar="false" AggStage="Normal" AggKind="n" AggArgTypes="">
                           <dxl:ValuesList ParamType="aggargs">
                             <dxl:Ident ColId="0" ColName="a" TypeMdid="0.23.1.0"/>
                           </dxl:ValuesList>
@@ -695,27 +653,6 @@ SQL:
                           <dxl:ProjElem ColId="1" Alias="b">
                             <dxl:Ident ColId="1" ColName="b" TypeMdid="0.23.1.0"/>
                           </dxl:ProjElem>
-                          <dxl:ProjElem ColId="2" Alias="ctid">
-                            <dxl:Ident ColId="2" ColName="ctid" TypeMdid="0.27.1.0"/>
-                          </dxl:ProjElem>
-                          <dxl:ProjElem ColId="3" Alias="xmin">
-                            <dxl:Ident ColId="3" ColName="xmin" TypeMdid="0.28.1.0"/>
-                          </dxl:ProjElem>
-                          <dxl:ProjElem ColId="4" Alias="cmin">
-                            <dxl:Ident ColId="4" ColName="cmin" TypeMdid="0.29.1.0"/>
-                          </dxl:ProjElem>
-                          <dxl:ProjElem ColId="5" Alias="xmax">
-                            <dxl:Ident ColId="5" ColName="xmax" TypeMdid="0.28.1.0"/>
-                          </dxl:ProjElem>
-                          <dxl:ProjElem ColId="6" Alias="cmax">
-                            <dxl:Ident ColId="6" ColName="cmax" TypeMdid="0.29.1.0"/>
-                          </dxl:ProjElem>
-                          <dxl:ProjElem ColId="7" Alias="tableoid">
-                            <dxl:Ident ColId="7" ColName="tableoid" TypeMdid="0.26.1.0"/>
-                          </dxl:ProjElem>
-                          <dxl:ProjElem ColId="8" Alias="gp_segment_id">
-                            <dxl:Ident ColId="8" ColName="gp_segment_id" TypeMdid="0.23.1.0"/>
-                          </dxl:ProjElem>
                         </dxl:ProjList>
                         <dxl:Filter/>
                         <dxl:SortingColumnList>
@@ -723,7 +660,7 @@ SQL:
                         </dxl:SortingColumnList>
                         <dxl:LimitCount/>
                         <dxl:LimitOffset/>
-                        <dxl:CTEConsumer CTEId="0" Columns="0,1,2,3,4,5,6,7,8">
+                        <dxl:CTEConsumer CTEId="0" Columns="0,1">
                           <dxl:Properties>
                             <dxl:Cost StartupCost="0" TotalCost="431.000535" Rows="111.000000" Width="4"/>
                           </dxl:Properties>
@@ -733,27 +670,6 @@ SQL:
                             </dxl:ProjElem>
                             <dxl:ProjElem ColId="1" Alias="b">
                               <dxl:Ident ColId="1" ColName="b" TypeMdid="0.23.1.0"/>
-                            </dxl:ProjElem>
-                            <dxl:ProjElem ColId="2" Alias="ctid">
-                              <dxl:Ident ColId="2" ColName="ctid" TypeMdid="0.27.1.0"/>
-                            </dxl:ProjElem>
-                            <dxl:ProjElem ColId="3" Alias="xmin">
-                              <dxl:Ident ColId="3" ColName="xmin" TypeMdid="0.28.1.0"/>
-                            </dxl:ProjElem>
-                            <dxl:ProjElem ColId="4" Alias="cmin">
-                              <dxl:Ident ColId="4" ColName="cmin" TypeMdid="0.29.1.0"/>
-                            </dxl:ProjElem>
-                            <dxl:ProjElem ColId="5" Alias="xmax">
-                              <dxl:Ident ColId="5" ColName="xmax" TypeMdid="0.28.1.0"/>
-                            </dxl:ProjElem>
-                            <dxl:ProjElem ColId="6" Alias="cmax">
-                              <dxl:Ident ColId="6" ColName="cmax" TypeMdid="0.29.1.0"/>
-                            </dxl:ProjElem>
-                            <dxl:ProjElem ColId="7" Alias="tableoid">
-                              <dxl:Ident ColId="7" ColName="tableoid" TypeMdid="0.26.1.0"/>
-                            </dxl:ProjElem>
-                            <dxl:ProjElem ColId="8" Alias="gp_segment_id">
-                              <dxl:Ident ColId="8" ColName="gp_segment_id" TypeMdid="0.23.1.0"/>
                             </dxl:ProjElem>
                           </dxl:ProjList>
                         </dxl:CTEConsumer>
@@ -765,21 +681,21 @@ SQL:
                       <dxl:Cost StartupCost="0" TotalCost="431.017168" Rows="111.000000" Width="12"/>
                     </dxl:Properties>
                     <dxl:GroupingColumns>
-                      <dxl:GroupingColumn ColId="20"/>
+                      <dxl:GroupingColumn ColId="27"/>
                     </dxl:GroupingColumns>
                     <dxl:ProjList>
                       <dxl:ProjElem ColId="10" Alias="count">
-                        <dxl:AggFunc AggMdid="0.2147.1.0" AggDistinct="false" AggStage="Normal" AggKind="n" AggArgTypes="">
+                        <dxl:AggFunc AggMdid="0.2147.1.0" AggDistinct="false" AggStar="false" AggStage="Normal" AggKind="n" AggArgTypes="">
                           <dxl:ValuesList ParamType="aggargs">
-                            <dxl:Ident ColId="21" ColName="b" TypeMdid="0.23.1.0"/>
+                            <dxl:Ident ColId="28" ColName="b" TypeMdid="0.23.1.0"/>
                           </dxl:ValuesList>
                           <dxl:ValuesList ParamType="aggdirectargs"/>
                           <dxl:ValuesList ParamType="aggorder"/>
                           <dxl:ValuesList ParamType="aggdistinct"/>
                         </dxl:AggFunc>
                       </dxl:ProjElem>
-                      <dxl:ProjElem ColId="20" Alias="a">
-                        <dxl:Ident ColId="20" ColName="a" TypeMdid="0.23.1.0"/>
+                      <dxl:ProjElem ColId="27" Alias="a">
+                        <dxl:Ident ColId="27" ColName="a" TypeMdid="0.23.1.0"/>
                       </dxl:ProjElem>
                     </dxl:ProjList>
                     <dxl:Filter/>
@@ -788,15 +704,15 @@ SQL:
                         <dxl:Cost StartupCost="0" TotalCost="431.016350" Rows="111.000000" Width="8"/>
                       </dxl:Properties>
                       <dxl:GroupingColumns>
-                        <dxl:GroupingColumn ColId="20"/>
-                        <dxl:GroupingColumn ColId="21"/>
+                        <dxl:GroupingColumn ColId="27"/>
+                        <dxl:GroupingColumn ColId="28"/>
                       </dxl:GroupingColumns>
                       <dxl:ProjList>
-                        <dxl:ProjElem ColId="20" Alias="a">
-                          <dxl:Ident ColId="20" ColName="a" TypeMdid="0.23.1.0"/>
+                        <dxl:ProjElem ColId="27" Alias="a">
+                          <dxl:Ident ColId="27" ColName="a" TypeMdid="0.23.1.0"/>
                         </dxl:ProjElem>
-                        <dxl:ProjElem ColId="21" Alias="b">
-                          <dxl:Ident ColId="21" ColName="b" TypeMdid="0.23.1.0"/>
+                        <dxl:ProjElem ColId="28" Alias="b">
+                          <dxl:Ident ColId="28" ColName="b" TypeMdid="0.23.1.0"/>
                         </dxl:ProjElem>
                       </dxl:ProjList>
                       <dxl:Filter/>
@@ -805,72 +721,30 @@ SQL:
                           <dxl:Cost StartupCost="0" TotalCost="431.015657" Rows="111.000000" Width="8"/>
                         </dxl:Properties>
                         <dxl:ProjList>
-                          <dxl:ProjElem ColId="20" Alias="a">
-                            <dxl:Ident ColId="20" ColName="a" TypeMdid="0.23.1.0"/>
+                          <dxl:ProjElem ColId="27" Alias="a">
+                            <dxl:Ident ColId="27" ColName="a" TypeMdid="0.23.1.0"/>
                           </dxl:ProjElem>
-                          <dxl:ProjElem ColId="21" Alias="b">
-                            <dxl:Ident ColId="21" ColName="b" TypeMdid="0.23.1.0"/>
-                          </dxl:ProjElem>
-                          <dxl:ProjElem ColId="22" Alias="ctid">
-                            <dxl:Ident ColId="22" ColName="ctid" TypeMdid="0.27.1.0"/>
-                          </dxl:ProjElem>
-                          <dxl:ProjElem ColId="23" Alias="xmin">
-                            <dxl:Ident ColId="23" ColName="xmin" TypeMdid="0.28.1.0"/>
-                          </dxl:ProjElem>
-                          <dxl:ProjElem ColId="24" Alias="cmin">
-                            <dxl:Ident ColId="24" ColName="cmin" TypeMdid="0.29.1.0"/>
-                          </dxl:ProjElem>
-                          <dxl:ProjElem ColId="25" Alias="xmax">
-                            <dxl:Ident ColId="25" ColName="xmax" TypeMdid="0.28.1.0"/>
-                          </dxl:ProjElem>
-                          <dxl:ProjElem ColId="26" Alias="cmax">
-                            <dxl:Ident ColId="26" ColName="cmax" TypeMdid="0.29.1.0"/>
-                          </dxl:ProjElem>
-                          <dxl:ProjElem ColId="27" Alias="tableoid">
-                            <dxl:Ident ColId="27" ColName="tableoid" TypeMdid="0.26.1.0"/>
-                          </dxl:ProjElem>
-                          <dxl:ProjElem ColId="28" Alias="gp_segment_id">
-                            <dxl:Ident ColId="28" ColName="gp_segment_id" TypeMdid="0.23.1.0"/>
+                          <dxl:ProjElem ColId="28" Alias="b">
+                            <dxl:Ident ColId="28" ColName="b" TypeMdid="0.23.1.0"/>
                           </dxl:ProjElem>
                         </dxl:ProjList>
                         <dxl:Filter/>
                         <dxl:SortingColumnList>
-                          <dxl:SortingColumn ColId="20" SortOperatorMdid="0.97.1.0" SortOperatorName="&lt;" SortNullsFirst="false"/>
-                          <dxl:SortingColumn ColId="21" SortOperatorMdid="0.97.1.0" SortOperatorName="&lt;" SortNullsFirst="false"/>
+                          <dxl:SortingColumn ColId="27" SortOperatorMdid="0.97.1.0" SortOperatorName="&lt;" SortNullsFirst="false"/>
+                          <dxl:SortingColumn ColId="28" SortOperatorMdid="0.97.1.0" SortOperatorName="&lt;" SortNullsFirst="false"/>
                         </dxl:SortingColumnList>
                         <dxl:LimitCount/>
                         <dxl:LimitOffset/>
-                        <dxl:CTEConsumer CTEId="0" Columns="20,21,22,23,24,25,26,27,28">
+                        <dxl:CTEConsumer CTEId="0" Columns="27,28">
                           <dxl:Properties>
                             <dxl:Cost StartupCost="0" TotalCost="431.001070" Rows="111.000000" Width="8"/>
                           </dxl:Properties>
                           <dxl:ProjList>
-                            <dxl:ProjElem ColId="20" Alias="a">
-                              <dxl:Ident ColId="20" ColName="a" TypeMdid="0.23.1.0"/>
+                            <dxl:ProjElem ColId="27" Alias="a">
+                              <dxl:Ident ColId="27" ColName="a" TypeMdid="0.23.1.0"/>
                             </dxl:ProjElem>
-                            <dxl:ProjElem ColId="21" Alias="b">
-                              <dxl:Ident ColId="21" ColName="b" TypeMdid="0.23.1.0"/>
-                            </dxl:ProjElem>
-                            <dxl:ProjElem ColId="22" Alias="ctid">
-                              <dxl:Ident ColId="22" ColName="ctid" TypeMdid="0.27.1.0"/>
-                            </dxl:ProjElem>
-                            <dxl:ProjElem ColId="23" Alias="xmin">
-                              <dxl:Ident ColId="23" ColName="xmin" TypeMdid="0.28.1.0"/>
-                            </dxl:ProjElem>
-                            <dxl:ProjElem ColId="24" Alias="cmin">
-                              <dxl:Ident ColId="24" ColName="cmin" TypeMdid="0.29.1.0"/>
-                            </dxl:ProjElem>
-                            <dxl:ProjElem ColId="25" Alias="xmax">
-                              <dxl:Ident ColId="25" ColName="xmax" TypeMdid="0.28.1.0"/>
-                            </dxl:ProjElem>
-                            <dxl:ProjElem ColId="26" Alias="cmax">
-                              <dxl:Ident ColId="26" ColName="cmax" TypeMdid="0.29.1.0"/>
-                            </dxl:ProjElem>
-                            <dxl:ProjElem ColId="27" Alias="tableoid">
-                              <dxl:Ident ColId="27" ColName="tableoid" TypeMdid="0.26.1.0"/>
-                            </dxl:ProjElem>
-                            <dxl:ProjElem ColId="28" Alias="gp_segment_id">
-                              <dxl:Ident ColId="28" ColName="gp_segment_id" TypeMdid="0.23.1.0"/>
+                            <dxl:ProjElem ColId="28" Alias="b">
+                              <dxl:Ident ColId="28" ColName="b" TypeMdid="0.23.1.0"/>
                             </dxl:ProjElem>
                           </dxl:ProjList>
                         </dxl:CTEConsumer>

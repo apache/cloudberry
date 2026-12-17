@@ -1,0 +1,152 @@
+# --------------------------------------------------------------------
+#
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements. See the NOTICE file distributed
+# with this work for additional information regarding copyright
+# ownership. The ASF licenses this file to You under the Apache
+# License, Version 2.0 (the "License"); you may not use this file
+# except in compliance with the License. You may obtain a copy of the
+# License at
+#
+#    http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+# implied. See the License for the specific language governing
+# permissions and limitations under the License.
+#
+# --------------------------------------------------------------------
+# GPORCA unit tests
+#
+# GPORCA builds on its own with CMake and ships its own tests: the
+# gporca_test unit tests and the minidump (.mdp) tests that replay a
+# captured query against its metadata and compare the plan.  The
+# Cloudberry build never runs them; the regression suites only reach
+# GPORCA through the translator.  This runs them on every change to
+# src/backend/gporca, on every build image (GPORCA builds with -Werror,
+# so each compiler counts), in a Debug build (GPOS_DEBUG, so GPORCA's
+# own assertions are on) and in the default RelWithDebInfo build.
+#
+# GPORCA's CMake build uses nothing outside src/backend/gporca, so the
+# path filter is exact.  Like the other workflows, it runs on pull
+# requests only, not again after the merge.
+#
+# This is not a required check: a required check that the path filter
+# skips stays pending and blocks the merge.
+# --------------------------------------------------------------------
+
+name: GPORCA unit tests
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+    paths:
+      - 'src/backend/gporca/**'
+      - '.github/workflows/gporca-unit-tests.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  LOG_RETENTION_DAYS: 7
+
+jobs:
+  gporca-test:
+    name: gporca_test (${{ matrix.image }}, ${{ matrix.build_type }})
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['rocky8', 'rocky9', 'rocky10', 'ubuntu22.04', 'ubuntu24.04', 'ubuntu26.04']
+        build_type: ['Debug', 'RelWithDebInfo']
+
+    container:
+      image: apache/incubator-cloudberry:cbdb-build-${{ matrix.image }}-latest
+      options: >-
+        --user root
+        --hostname cdw
+
+    env:
+      # Where the Rocky images install Xerces-C; the Ubuntu images use
+      # the distribution's package, which CMake finds by itself.
+      XERCES_PREFIX: /usr/local/xerces-c
+      BUILD_DIR: ${{ github.workspace }}/gporca-build
+
+    steps:
+      - name: Checkout Apache Cloudberry
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Configure
+        shell: bash
+        run: |
+          set -euo pipefail
+          generator=()
+          if command -v ninja >/dev/null; then
+            generator=(-G Ninja)
+          fi
+          prefix=()
+          if [[ -d "${XERCES_PREFIX}" ]]; then
+            prefix=(-DCMAKE_PREFIX_PATH="${XERCES_PREFIX}")
+          fi
+          cmake --version | head -n1
+          c++ --version | head -n1
+          cmake "${generator[@]}" \
+            -S src/backend/gporca \
+            -B "${BUILD_DIR}" \
+            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+            "${prefix[@]}"
+
+      - name: Build
+        shell: bash
+        run: |
+          set -euo pipefail
+          time cmake --build "${BUILD_DIR}" --parallel "$(nproc)"
+
+      - name: Run ctest
+        id: ctest
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LD_LIBRARY_PATH="${XERCES_PREFIX}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+          status=0
+          time ctest --test-dir "${BUILD_DIR}" \
+            --parallel "$(nproc)" \
+            --output-on-failure \
+            --output-junit "${BUILD_DIR}/ctest-junit.xml" \
+            --timeout 900 || status=$?
+
+          {
+            echo "## gporca_test, ${{ matrix.image }}, ${{ matrix.build_type }}"
+            failed="${BUILD_DIR}/Testing/Temporary/LastTestsFailed.log"
+            if [[ -s "${failed}" ]]; then
+              echo "Failed tests:"
+              echo '```'
+              sed 's/^[0-9]*://' "${failed}"
+              echo '```'
+            else
+              echo "All tests passed."
+            fi
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "${status}"
+
+      - name: Upload test logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: gporca-test-logs-${{ matrix.image }}-${{ matrix.build_type }}
+          path: |
+            ${{ env.BUILD_DIR }}/ctest-junit.xml
+            ${{ env.BUILD_DIR }}/Testing/Temporary/LastTest*.log
+          retention-days: ${{ env.LOG_RETENTION_DAYS }}
+          if-no-files-found: ignore

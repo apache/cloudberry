@@ -1489,7 +1489,7 @@ where oid= (select reltoastrelid from pg_class where relname='fsts_alter_set_sto
     <dxl:Plan Id="0" SpaceSize="50">
       <dxl:NestedLoopJoin JoinType="Inner" IndexNestedLoopJoin="true" OuterRefAsParam="false">
         <dxl:Properties>
-          <dxl:Cost StartupCost="0" TotalCost="75.123856" Rows="337.000000" Width="4"/>
+          <dxl:Cost StartupCost="0" TotalCost="75.131405" Rows="337.000000" Width="4"/>
         </dxl:Properties>
         <dxl:ProjList>
           <dxl:ProjElem ColId="5" Alias="pg_toast_relidx">
@@ -1502,7 +1502,7 @@ where oid= (select reltoastrelid from pg_class where relname='fsts_alter_set_sto
         </dxl:JoinFilter>
         <dxl:Assert ErrorCode="P0003">
           <dxl:Properties>
-            <dxl:Cost StartupCost="0" TotalCost="12.464047" Rows="1.000000" Width="4"/>
+            <dxl:Cost StartupCost="0" TotalCost="12.465934" Rows="1.000000" Width="4"/>
           </dxl:Properties>
           <dxl:ProjList>
             <dxl:ProjElem ColId="48" Alias="reltoastidxid">
@@ -1517,9 +1517,9 @@ where oid= (select reltoastrelid from pg_class where relname='fsts_alter_set_sto
               </dxl:Comparison>
             </dxl:AssertConstraint>
           </dxl:AssertConstraintList>
-          <dxl:Window PartitionColumns="">
+          <dxl:Window PartitionColumns="" IsWindowHashAgg="false">
             <dxl:Properties>
-              <dxl:Cost StartupCost="0" TotalCost="12.464043" Rows="337.000000" Width="12"/>
+              <dxl:Cost StartupCost="0" TotalCost="12.465930" Rows="337.000000" Width="12"/>
             </dxl:Properties>
             <dxl:ProjList>
               <dxl:ProjElem ColId="115" Alias="row_number">
@@ -1532,7 +1532,7 @@ where oid= (select reltoastrelid from pg_class where relname='fsts_alter_set_sto
             <dxl:Filter/>
             <dxl:NestedLoopJoin JoinType="Inner" IndexNestedLoopJoin="true" OuterRefAsParam="false">
               <dxl:Properties>
-                <dxl:Cost StartupCost="0" TotalCost="12.464043" Rows="337.000000" Width="4"/>
+                <dxl:Cost StartupCost="0" TotalCost="12.464582" Rows="337.000000" Width="4"/>
               </dxl:Properties>
               <dxl:ProjList>
                 <dxl:ProjElem ColId="48" Alias="reltoastidxid">
@@ -1545,7 +1545,7 @@ where oid= (select reltoastrelid from pg_class where relname='fsts_alter_set_sto
               </dxl:JoinFilter>
               <dxl:Assert ErrorCode="P0003">
                 <dxl:Properties>
-                  <dxl:Cost StartupCost="0" TotalCost="6.147126" Rows="1.000000" Width="4"/>
+                  <dxl:Cost StartupCost="0" TotalCost="6.147665" Rows="1.000000" Width="4"/>
                 </dxl:Properties>
                 <dxl:ProjList>
                   <dxl:ProjElem ColId="85" Alias="reltoastrelid">
@@ -1560,9 +1560,9 @@ where oid= (select reltoastrelid from pg_class where relname='fsts_alter_set_sto
                     </dxl:Comparison>
                   </dxl:AssertConstraint>
                 </dxl:AssertConstraintList>
-                <dxl:Window PartitionColumns="">
+                <dxl:Window PartitionColumns="" IsWindowHashAgg="false">
                   <dxl:Properties>
-                    <dxl:Cost StartupCost="0" TotalCost="6.147122" Rows="134.800000" Width="12"/>
+                    <dxl:Cost StartupCost="0" TotalCost="6.147661" Rows="134.800000" Width="12"/>
                   </dxl:Properties>
                   <dxl:ProjList>
                     <dxl:ProjElem ColId="114" Alias="row_number">
@@ -1586,7 +1586,7 @@ where oid= (select reltoastrelid from pg_class where relname='fsts_alter_set_sto
                     <dxl:IndexCondList>
                       <dxl:Comparison ComparisonOperator="=" OperatorMdid="0.93.1.0">
                         <dxl:Ident ColId="76" ColName="relname" TypeMdid="0.19.1.0"/>
-                        <dxl:ConstValue TypeMdid="0.19.1.0" Value="ZnN0c19hbHRlcl9zZXRfc3RvcmFnZV90YWJsZQAAAAAAAAAAAAAAAAAAAAAA&#10;AAAAAAAAAAAAAAAAAAAAAAAAAA=="/>
+                        <dxl:ConstValue TypeMdid="0.19.1.0" Value="ZnN0c19hbHRlcl9zZXRfc3RvcmFnZV90YWJsZQAAAAAAAAAAAAAAAAAAAAAA&#xA;AAAAAAAAAAAAAAAAAAAAAAAAAA=="/>
                       </dxl:Comparison>
                     </dxl:IndexCondList>
                     <dxl:Partitions/>

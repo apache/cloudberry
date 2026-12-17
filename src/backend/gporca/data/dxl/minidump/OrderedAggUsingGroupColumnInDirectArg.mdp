@@ -223,7 +223,7 @@
               <dxl:Ident ColId="4" ColName="rank" TypeMdid="0.20.1.0"/>
             </dxl:ProjElem>
           </dxl:ProjList>
-          <dxl:CTEProducer CTEId="0" Columns="0,1">
+          <dxl:CTEProducer CTEId="0" Columns="0,1" ColIdxMap="0,1">
             <dxl:Properties>
               <dxl:Cost StartupCost="0" TotalCost="0.000045" Rows="5.000000" Width="1"/>
             </dxl:Properties>
@@ -303,7 +303,7 @@
                 <dxl:GroupingColumns/>
                 <dxl:ProjList>
                   <dxl:ProjElem ColId="4" Alias="rank">
-                    <dxl:AggFunc AggMdid="0.3986.1.0" AggDistinct="false" AggStage="Normal" AggKind="h" AggArgTypes="23,23">
+                    <dxl:AggFunc AggMdid="0.3986.1.0" AggDistinct="false" AggStar="false" AggStage="Normal" AggKind="h" AggArgTypes="23,23">
                       <dxl:ValuesList ParamType="aggargs">
                         <dxl:Ident ColId="3" ColName="column2" TypeMdid="0.23.1.0"/>
                       </dxl:ValuesList>
@@ -343,7 +343,7 @@
                   <dxl:Ident ColId="6" ColName="column1" TypeMdid="0.23.1.0"/>
                 </dxl:ProjElem>
                 <dxl:ProjElem ColId="8" Alias="rank">
-                  <dxl:AggFunc AggMdid="0.3986.1.0" AggDistinct="false" AggStage="Normal" AggKind="h" AggArgTypes="23,23">
+                  <dxl:AggFunc AggMdid="0.3986.1.0" AggDistinct="false" AggStar="false" AggStage="Normal" AggKind="h" AggArgTypes="23,23">
                     <dxl:ValuesList ParamType="aggargs">
                       <dxl:Ident ColId="7" ColName="column2" TypeMdid="0.23.1.0"/>
                     </dxl:ValuesList>

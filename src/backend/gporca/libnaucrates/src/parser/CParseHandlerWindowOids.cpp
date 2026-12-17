@@ -57,9 +57,12 @@ CParseHandlerWindowOids::StartElement(const XMLCh *const,  //element_uri,
 	OID rank_oid = CDXLOperatorFactory::ExtractConvertAttrValueToOid(
 		m_parse_handler_mgr->GetDXLMemoryManager(), attrs, EdxltokenOidRank,
 		EdxltokenWindowOids);
+	// Cloudberry: DenseRank came with two-phase window functions; minidumps
+	// from before it have none.  Oid 0 matches no function, so such a
+	// minidump never splits dense_rank(), as when it was captured.
 	OID dense_rank_oid = CDXLOperatorFactory::ExtractConvertAttrValueToOid(
 		m_parse_handler_mgr->GetDXLMemoryManager(), attrs, EdxltokenOidDenseRank,
-		EdxltokenWindowOids);
+		EdxltokenWindowOids, true /*is_optional*/, 0 /*OidDefaultValue*/);
 
 	m_window_oids = GPOS_NEW(m_mp) CWindowOids(m_mp, row_number_oid, rank_oid, dense_rank_oid);
 }

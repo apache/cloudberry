@@ -280,7 +280,7 @@
     <dxl:Plan Id="0" SpaceSize="2">
       <dxl:GatherMotion InputSegments="0,1,2" OutputSegments="-1">
         <dxl:Properties>
-          <dxl:Cost StartupCost="0" TotalCost="1324033.071390" Rows="1.000000" Width="4"/>
+          <dxl:Cost StartupCost="0" TotalCost="1324033.079582" Rows="1.000000" Width="4"/>
         </dxl:Properties>
         <dxl:ProjList>
           <dxl:ProjElem ColId="16" Alias="a">
@@ -291,7 +291,7 @@
         <dxl:SortingColumnList/>
         <dxl:Result>
           <dxl:Properties>
-            <dxl:Cost StartupCost="0" TotalCost="1324033.071375" Rows="1.000000" Width="4"/>
+            <dxl:Cost StartupCost="0" TotalCost="1324033.079567" Rows="1.000000" Width="4"/>
           </dxl:Properties>
           <dxl:ProjList>
             <dxl:ProjElem ColId="16" Alias="a">
@@ -311,7 +311,7 @@
           <dxl:OneTimeFilter/>
           <dxl:NestedLoopJoin JoinType="Left" IndexNestedLoopJoin="false" OuterRefAsParam="false">
             <dxl:Properties>
-              <dxl:Cost StartupCost="0" TotalCost="1324033.071373" Rows="2.000000" Width="8"/>
+              <dxl:Cost StartupCost="0" TotalCost="1324033.079565" Rows="2.000000" Width="8"/>
             </dxl:Properties>
             <dxl:ProjList>
               <dxl:ProjElem ColId="8" Alias="a">
@@ -343,7 +343,7 @@
             </dxl:TableScan>
             <dxl:Assert ErrorCode="P0003">
               <dxl:Properties>
-                <dxl:Cost StartupCost="0" TotalCost="431.001008" Rows="3.000000" Width="8"/>
+                <dxl:Cost StartupCost="0" TotalCost="431.001016" Rows="3.000000" Width="8"/>
               </dxl:Properties>
               <dxl:ProjList>
                 <dxl:ProjElem ColId="8" Alias="a">
@@ -360,7 +360,7 @@
               </dxl:AssertConstraintList>
               <dxl:Materialize Eager="false">
                 <dxl:Properties>
-                  <dxl:Cost StartupCost="0" TotalCost="431.001000" Rows="3.000000" Width="16"/>
+                  <dxl:Cost StartupCost="0" TotalCost="431.001008" Rows="3.000000" Width="16"/>
                 </dxl:Properties>
                 <dxl:ProjList>
                   <dxl:ProjElem ColId="8" Alias="a">
@@ -373,7 +373,7 @@
                 <dxl:Filter/>
                 <dxl:BroadcastMotion InputSegments="-1" OutputSegments="0,1,2">
                   <dxl:Properties>
-                    <dxl:Cost StartupCost="0" TotalCost="431.000984" Rows="3.000000" Width="16"/>
+                    <dxl:Cost StartupCost="0" TotalCost="431.000992" Rows="3.000000" Width="16"/>
                   </dxl:Properties>
                   <dxl:ProjList>
                     <dxl:ProjElem ColId="8" Alias="a">
@@ -387,7 +387,7 @@
                   <dxl:SortingColumnList/>
                   <dxl:Result>
                     <dxl:Properties>
-                      <dxl:Cost StartupCost="0" TotalCost="431.000125" Rows="1.000000" Width="16"/>
+                      <dxl:Cost StartupCost="0" TotalCost="431.000133" Rows="1.000000" Width="16"/>
                     </dxl:Properties>
                     <dxl:ProjList>
                       <dxl:ProjElem ColId="8" Alias="a">
@@ -399,9 +399,9 @@
                     </dxl:ProjList>
                     <dxl:Filter/>
                     <dxl:OneTimeFilter/>
-                    <dxl:Window PartitionColumns="">
+                    <dxl:Window PartitionColumns="" IsWindowHashAgg="false">
                       <dxl:Properties>
-                        <dxl:Cost StartupCost="0" TotalCost="431.000125" Rows="1.000000" Width="16"/>
+                        <dxl:Cost StartupCost="0" TotalCost="431.000133" Rows="1.000000" Width="16"/>
                       </dxl:Properties>
                       <dxl:ProjList>
                         <dxl:ProjElem ColId="17" Alias="row_number">

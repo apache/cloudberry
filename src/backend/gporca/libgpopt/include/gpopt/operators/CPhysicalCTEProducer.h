@@ -37,9 +37,6 @@ private:
 	// set representation of cte columns
 	CColRefSet *m_pcrs;
 
-	// used to record unused columns in m_pdrgpcr
-	ULongPtrArray *m_pdrgpcr_unused;
-
 	// used to mapping col index
 	ULongPtrArray *m_pidxmap;
 
@@ -79,14 +76,8 @@ public:
 		return m_pdrgpcr;
 	}
 
-	// used to make the CTE consumer colid get the right position in m_pdrgpcr.
-	// more details see the function CCTEInfo::PhmulcrConsumerToProducer()
-	ULongPtrArray *
-	PdrgpcrUnused() const
-	{
-		return m_pdrgpcr_unused;
-	}
-
+	// position of each column in m_pdrgpcr, gpos::ulong_max for a pruned one;
+	// NULL when the producer was not pruned
 	ULongPtrArray *
 	PCTEIdxMap() const
 	{
