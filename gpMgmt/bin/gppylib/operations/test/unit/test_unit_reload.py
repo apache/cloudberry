@@ -5,7 +5,7 @@ import unittest
 
 from gppylib.mainUtils import ExceptionNoStackTraceNeeded
 from gppylib.operations.reload import GpReload
-from mock import MagicMock, Mock, mock_open, patch
+from mock import MagicMock, Mock, call, mock_open, patch
 
 class GpReloadTestCase(unittest.TestCase):
 
@@ -245,3 +245,72 @@ class GpReloadTestCase(unittest.TestCase):
         expected = {('public', 't1'): ('public', 'x1'), ('public', 't2'): ('public', 't2')}
         self.reload.table_list = [('public', 't1', 'a b c d'), ('public', 't2', 'd e f g')]
         self.assertEqual(expected, self.reload.get_parent_partitions())
+
+    @patch('gppylib.operations.reload.logger')
+    @patch.object(GpReload, 'check_indexes', return_value=True)
+    @patch.object(GpReload, 'get_table_size', return_value='8192 bytes')
+    @patch.object(GpReload, 'get_row_count', return_value=2)
+    @patch('gppylib.operations.reload.dbconn.querySingleton', return_value=2)
+    @patch('gppylib.operations.reload.dbconn.execSQL')
+    @patch('gppylib.operations.reload.dbconn.connect')
+    def test_reload_tables_commits_and_drops_temp_table(self, mock_connect, mock_exec_sql,
+                                                        mock_query_singleton, mock_row_count,
+                                                        mock_table_size, mock_check_indexes,
+                                                        mock_logger):
+        mock_conn = Mock()
+        mock_connect.return_value = mock_conn
+        self.reload.port = 5432
+        self.reload.table_list = [
+            ('a', 't', [('id', 'asc')]),
+            ('b', 't', [('id', 'desc')]),
+        ]
+        self.reload.parent_partition_map = {
+            ('a', 't'): ('a', 't'),
+            ('b', 't'): ('b', 't'),
+        }
+
+        self.reload.reload_tables()
+
+        expected_calls = [
+            call(mock_conn, 'BEGIN'),
+            call(mock_conn, 'CREATE TEMP TABLE temp_t ON COMMIT DROP AS SELECT * FROM a.t'),
+            call(mock_conn, 'TRUNCATE TABLE a.t'),
+            call(mock_conn, 'INSERT INTO a.t SELECT * FROM temp_t ORDER BY id asc'),
+            call(mock_conn, 'COMMIT'),
+            call(mock_conn, 'BEGIN'),
+            call(mock_conn, 'CREATE TEMP TABLE temp_t ON COMMIT DROP AS SELECT * FROM b.t'),
+            call(mock_conn, 'TRUNCATE TABLE b.t'),
+            call(mock_conn, 'INSERT INTO b.t SELECT * FROM temp_t ORDER BY id desc'),
+            call(mock_conn, 'COMMIT'),
+        ]
+        self.assertEqual(expected_calls, mock_exec_sql.call_args_list)
+        mock_conn.commit.assert_called_once_with()
+        mock_conn.close.assert_called_once_with()
+
+    @patch('gppylib.operations.reload.logger')
+    @patch.object(GpReload, 'check_indexes', return_value=True)
+    @patch.object(GpReload, 'get_table_size', return_value='8192 bytes')
+    @patch.object(GpReload, 'get_row_count', return_value=2)
+    @patch('gppylib.operations.reload.dbconn.querySingleton', side_effect=[2, 1])
+    @patch('gppylib.operations.reload.dbconn.execSQL')
+    @patch('gppylib.operations.reload.dbconn.connect')
+    def test_reload_tables_row_count_mismatch_does_not_commit(self, mock_connect, mock_exec_sql,
+                                                              mock_query_singleton, mock_row_count,
+                                                              mock_table_size, mock_check_indexes,
+                                                              mock_logger):
+        mock_conn = Mock()
+        mock_connect.return_value = mock_conn
+        self.reload.port = 5432
+        self.reload.table_list = [('a', 't', [('id', 'asc')])]
+        self.reload.parent_partition_map = {('a', 't'): ('a', 't')}
+
+        with self.assertRaisesRegex(Exception, r'Row count for temp table\(2\) does not match\(1\)'):
+            self.reload.reload_tables()
+
+        expected_calls = [
+            call(mock_conn, 'BEGIN'),
+            call(mock_conn, 'CREATE TEMP TABLE temp_t ON COMMIT DROP AS SELECT * FROM a.t'),
+        ]
+        self.assertEqual(expected_calls, mock_exec_sql.call_args_list)
+        mock_conn.commit.assert_called_once_with()
+        mock_conn.close.assert_called_once_with()

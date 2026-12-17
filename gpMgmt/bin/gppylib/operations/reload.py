@@ -201,7 +201,7 @@ class GpReload:
                     continue
                 start = time.time()
                 dbconn.execSQL(conn, 'BEGIN')
-                dbconn.execSQL(conn, """CREATE TEMP TABLE temp_{table} AS SELECT * FROM {schema}.{table}"""
+                dbconn.execSQL(conn, """CREATE TEMP TABLE temp_{table} ON COMMIT DROP AS SELECT * FROM {schema}.{table}"""
                                      .format(schema=schema_name, table=table_name))
                 temp_row_count = dbconn.querySingleton(conn, """SELECT count(*) FROM temp_{table}""".format(table=table_name))
                 table_row_count = dbconn.querySingleton(conn, """SELECT count(*) from {schema}.{table}"""
@@ -214,7 +214,7 @@ class GpReload:
                 dbconn.execSQL(conn, """INSERT INTO {parent_schema}.{parent_table} SELECT * FROM temp_{table} ORDER BY {column_list}"""
                                      .format(parent_schema=parent_schema_name, parent_table=parent_table_name, 
                                              table=table_name, column_list=','.join(sort_order)))
-                conn.commit()
+                dbconn.execSQL(conn, 'COMMIT')
                 end = time.time()
                 logger.info('Finished reload for table {schema}.{table} in time {sec} seconds'
                             .format(schema=schema_name, table=table_name, sec=(end-start)))
