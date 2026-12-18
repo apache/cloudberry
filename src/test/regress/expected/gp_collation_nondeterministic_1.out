@@ -1,0 +1,21 @@
+--
+-- Distribution and nondeterministic collations
+--
+-- Values that are equal under a distribution key's collation must hash to
+-- the same segment, and a redistribution must hash with the collation that
+-- defines the equality it serves.  With a nondeterministic collation, values
+-- that differ in their bytes can be equal, so hashing their bytes is wrong.
+--
+-- skip test if not UTF8 server encoding or no ICU support in this build
+CREATE TEMP TABLE icu_check (supported bool) DISTRIBUTED RANDOMLY;
+DO $$
+BEGIN
+	PERFORM 'a' < 'b' COLLATE "unicode";
+	INSERT INTO icu_check VALUES (true);
+EXCEPTION WHEN feature_not_supported THEN
+	INSERT INTO icu_check VALUES (false);
+END $$;
+SELECT getdatabaseencoding() <> 'UTF8' OR NOT supported AS skip_test
+  FROM icu_check \gset
+\if :skip_test
+\quit

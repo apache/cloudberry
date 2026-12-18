@@ -22,6 +22,12 @@ $node1->safe_psql('postgres',
 $node1->safe_psql(
 	'dbicu',
 	q{
+-- Cloudberry: initdb does not import the system collations (the import has
+-- to be dispatched so that every segment gets the same OIDs), and
+-- pg_import_system_collations() only runs on a dispatcher, not on this
+-- utility-mode node.  Create the one imported collation the test uses, as
+-- the import would have.
+CREATE COLLATION IF NOT EXISTS "en-x-icu" (provider = icu, locale = 'en');
 CREATE COLLATION upperfirst (provider = icu, locale = 'en@colCaseFirst=upper');
 CREATE TABLE icu (def text, en text COLLATE "en-x-icu", upfirst text COLLATE upperfirst);
 INSERT INTO icu VALUES ('a', 'a', 'a'), ('b', 'b', 'b'), ('A', 'A', 'A'), ('B', 'B', 'B');

@@ -9,6 +9,7 @@
 #include "postgres.h"
 
 #include "access/htup_details.h"
+#include "catalog/gp_distribution_policy.h"
 #include "catalog/pg_amop.h"
 #include "catalog/pg_collation.h"
 #include "catalog/pg_type.h"
@@ -16,6 +17,7 @@
 #include "nodes/nodeFuncs.h"
 #include "optimizer/optimizer.h"
 #include "optimizer/walkers.h"
+#include "parser/parsetree.h"
 #include "utils/catcache.h"
 #include "utils/lsyscache.h"
 #include "utils/syscache.h"
@@ -894,6 +896,40 @@ typedef struct check_collation_context
 
 static bool check_collation_walker(Node *node, check_collation_context *context);
 
+/*
+ * Does the query's result relation have a distribution key column with a
+ * nondeterministic collation?
+ */
+static bool
+result_relation_has_nondeterministic_distkey(Query *query)
+{
+	RangeTblEntry *rte = rt_fetch(query->resultRelation, query->rtable);
+	GpPolicy   *policy;
+	bool		result = false;
+
+	if (rte->rtekind != RTE_RELATION)
+		return false;
+
+	policy = GpPolicyFetch(rte->relid);
+	for (int i = 0; i < policy->nattrs; i++)
+	{
+		Oid			typeoid;
+		int32		typmod;
+		Oid			collation;
+
+		get_atttypetypmodcoll(rte->relid, policy->attrs[i],
+							  &typeoid, &typmod, &collation);
+		if (OidIsValid(collation) && !get_collation_isdeterministic(collation))
+		{
+			result = true;
+			break;
+		}
+	}
+	pfree(policy);
+
+	return result;
+}
+
 int check_collation(Node *node)
 {
 	check_collation_context context;
@@ -932,8 +968,25 @@ check_collation_walker(Node *node, check_collation_context *context)
 
 	if (IsA(node, Query))
 	{
+		Query	   *query = (Query *) node;
+
+		/*
+		 * Cloudberry: ORCA hashes rows for the target table with the
+		 * default collation.  That places them correctly for every
+		 * deterministic collation, which all hash by bytes, but not for a
+		 * distribution key with a nondeterministic one.  The query itself
+		 * need not mention that collation (INSERT ... VALUES), so check
+		 * the target table.
+		 */
+		if (query->resultRelation > 0 &&
+			result_relation_has_nondeterministic_distkey(query))
+		{
+			context->foundNonDefaultCollation = 1;
+			return true;
+		}
+
 		/* Recurse into subselects */
-		return query_tree_walker((Query *) node, check_collation_walker, (void *) context, 0 /* flags */);
+		return query_tree_walker(query, check_collation_walker, (void *) context, 0 /* flags */);
 	}
 
 	switch (nodeTag(node))
