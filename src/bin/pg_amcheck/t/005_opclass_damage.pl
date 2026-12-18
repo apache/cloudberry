@@ -39,10 +39,12 @@ $node->command_like([ 'pg_amcheck', '-p', $node->port, 'postgres' ],
 
 # Change the operator class to use a function which sorts in a different
 # order to corrupt the btree index
+# Cloudberry: DML on a system catalog needs allow_system_table_mods.
 $node->safe_psql(
 	'postgres', q(
 	CREATE FUNCTION int4_desc_cmp (int4, int4) RETURNS int LANGUAGE sql AS $$
 		SELECT CASE WHEN $1 = $2 THEN 0 WHEN $1 > $2 THEN -1 ELSE 1 END; $$;
+	SET allow_system_table_mods = on;
 	UPDATE pg_catalog.pg_amproc
 		SET amproc = 'int4_desc_cmp'::regproc
 		WHERE amproc = 'int4_asc_cmp'::regproc
