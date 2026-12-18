@@ -1964,13 +1964,13 @@ parse_hba_line(TokenizedAuthLine *tok_line, int elevel)
 		 */
 		if (parsedline->ldaptls && parsedline->ldapscheme && strcmp(parsedline->ldapscheme, "ldaps") == 0)
 		{
-			ereport(LOG,
+			ereport(elevel,
 					(errcode(ERRCODE_CONFIG_FILE_ERROR),
 					 errmsg("cannot use 'ldaptls' with 'ldaps' scheme or 'ldapurl' start with 'ldaps://'"),
 					 errcontext("line %d of configuration file \"%s\"",
-								line_num, HbaFileName)));
+								line_num, file_name)));
+			*err_msg = "cannot use 'ldaptls' with 'ldaps' scheme or 'ldapurl' start with 'ldaps://'";
 			return NULL;
-
 		}
 	}
 
