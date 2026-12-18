@@ -129,11 +129,16 @@ select gp_inject_fault('fault_in_background_writer_main', 'resume', dbid)
 from gp_segment_configuration where role = 'p' and content > -1;
 
 -- Wait until bgwriter sweeps through and writes out dirty buffers.
--- The 10 indicates timeout in terms of number of iterations to be
--- executed by the waiting function.  Each iteration sleeps for .5
--- seconds.
-select wait_for_bgwriter('fsync_test1'::regclass, 25) as passed;
-select wait_for_bgwriter('fsync_test2'::regclass, 25) as passed;
+-- The 120 is the timeout in iterations of the waiting function, each
+-- of which sleeps for .5 seconds.
+--
+-- Cloudberry: bgwriter may still be in its hibernation sleep
+-- (bgwriter_delay * 50 = 10 seconds), with the suspend fault not yet
+-- hit, if the DML above allocated no new buffer on that segment to wake
+-- it up.  It then writes the buffers only when the sleep ends, so the
+-- timeout has to be well above 10 seconds.
+select wait_for_bgwriter('fsync_test1'::regclass, 120) as passed;
+select wait_for_bgwriter('fsync_test2'::regclass, 120) as passed;
 
 -- Inject fault to count relfiles fsync'ed by checkpointer.
 select gp_inject_fault_infinite('fsync_counter', 'skip', dbid)
