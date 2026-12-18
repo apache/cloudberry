@@ -18,7 +18,9 @@ OBJS = \
 	specparse.o \
 	specscanner.o
 
-all: isolationtester$(X) pg_isolation_regress$(X)
+# Cloudberry: pg_isolation_regress needs gpdiff.pl and gpstringsubs.pl next
+# to it.  Build them with "all", which is what pgxs's submake asks for.
+all: isolationtester$(X) pg_isolation_regress$(X) gpdiff.pl gpstringsubs.pl
 
 gpstringsubs.pl:
 	rm -f $@ && $(LN_S) $(top_builddir)/src/test/regress/gpstringsubs.pl
