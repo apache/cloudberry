@@ -30,6 +30,7 @@
 #include "postgres.h"
 
 #include "miscadmin.h"
+#include "mb/pg_wchar.h"
 #include "utils/memutils.h"
 
 #include "common/dl_err.h"
@@ -75,6 +76,12 @@ dl_error_sqlstate(DlErrCode code)
 			return ERRCODE_IO_ERROR;
 		case DL_ERR_OUT_OF_MEMORY:
 			return ERRCODE_OUT_OF_MEMORY;
+		case DL_ERR_CONFLICT:
+			/*
+			 * The class a client already knows to retry: the statement lost a
+			 * race, and running it again is the remedy.
+			 */
+			return ERRCODE_T_R_SERIALIZATION_FAILURE;
 	}
 
 	return ERRCODE_INTERNAL_ERROR;
@@ -178,6 +185,13 @@ dl_error_add_secret(const char *value)
  * behind with nothing left to match.  Looking ahead in the source means a
  * secret is recognised before any of it is written, and if even "***" no
  * longer fits the copy simply stops.
+ *
+ * A copy that stops short ends on a whole character of the database encoding.
+ * Text from outside, an agent's messages among it, is UTF-8 and is not
+ * converted, so it is shown as it should be only where the database is UTF-8
+ * too -- which a lake table needs anyway to store or read strings.
+ * pg_mbcliplen() neither allocates nor raises, which this function, called
+ * from C++ frames, relies on.
  */
 static void
 dl_error_copy_scrubbed(char *dest, Size dest_size, const char *src)
@@ -220,6 +234,8 @@ dl_error_copy_scrubbed(char *dest, Size dest_size, const char *src)
 			dest[out++] = *src++;
 	}
 
+	if (*src != '\0')
+		out = pg_mbcliplen(dest, (int) out, (int) out);
 	dest[out] = '\0';
 }
 
@@ -264,6 +280,7 @@ dl_error_reset(void)
 	dl_error_detail.remote_code = 0;
 	dl_error_detail.operation[0] = '\0';
 	dl_error_detail.type[0] = '\0';
+	dl_error_detail.correlation_id[0] = '\0';
 	dl_error_detail.message[0] = '\0';
 	dl_error_detail.stack[0] = '\0';
 }
@@ -274,6 +291,7 @@ dl_error_set(DlErrCode code, const char *operation, const char *type,
 {
 	dl_error_detail.code = code;
 	dl_error_detail.remote_code = 0;
+	dl_error_detail.correlation_id[0] = '\0';
 	dl_error_copy_field(dl_error_detail.operation,
 						sizeof(dl_error_detail.operation), operation);
 	/* Whatever produced these, they are about to be shown to somebody. */
@@ -304,6 +322,17 @@ void
 dl_error_set_remote_code(int remote_code)
 {
 	dl_error_detail.remote_code = remote_code;
+}
+
+void
+dl_error_set_correlation_id(const char *correlation_id)
+{
+	if (dl_redaction_incomplete)
+		dl_error_detail.correlation_id[0] = '\0';
+	else
+		dl_error_copy_scrubbed(dl_error_detail.correlation_id,
+							   sizeof(dl_error_detail.correlation_id),
+							   correlation_id);
 }
 
 void
@@ -340,6 +369,8 @@ dl_err_message(DlErrCode code)
 			return "internal error";
 		case DL_ERR_OUT_OF_MEMORY:
 			return "out of memory";
+		case DL_ERR_CONFLICT:
+			return "conflicting concurrent change";
 	}
 
 	return "unknown error";
@@ -378,7 +409,8 @@ dl_error_report(int elevel, DlErrCode code, const char *prefix)
 	has_detail = (detail->code == code &&
 				  (detail->message[0] != '\0' ||
 				   detail->type[0] != '\0' ||
-				   detail->remote_code != 0));
+				   detail->remote_code != 0 ||
+				   detail->correlation_id[0] != '\0'));
 
 	if (!has_detail)
 	{
@@ -399,14 +431,29 @@ dl_error_report(int elevel, DlErrCode code, const char *prefix)
 	else
 		appendStringInfoString(&detail_buf, dl_err_message(code));
 
-	if (detail->type[0] != '\0')
-		appendStringInfo(&detail_buf, " (%s", detail->type);
-	if (detail->remote_code != 0)
-		appendStringInfo(&detail_buf, "%s%d",
-						 detail->type[0] != '\0' ? ", code " : " (code ",
-						 detail->remote_code);
-	if (detail->type[0] != '\0' || detail->remote_code != 0)
-		appendStringInfoChar(&detail_buf, ')');
+	/* "(type, code N, correlation id X)", leaving out what is not known. */
+	{
+		const char *sep = " (";
+
+		if (detail->type[0] != '\0')
+		{
+			appendStringInfo(&detail_buf, "%s%s", sep, detail->type);
+			sep = ", ";
+		}
+		if (detail->remote_code != 0)
+		{
+			appendStringInfo(&detail_buf, "%scode %d", sep, detail->remote_code);
+			sep = ", ";
+		}
+		if (detail->correlation_id[0] != '\0')
+		{
+			appendStringInfo(&detail_buf, "%scorrelation id %s", sep,
+							 detail->correlation_id);
+			sep = ", ";
+		}
+		if (sep[0] == ',')
+			appendStringInfoChar(&detail_buf, ')');
+	}
 
 	/*
 	 * A stack describes the implementation, not the statement, so it is offered
