@@ -1,8 +1,9 @@
 -- Memory reserved for a query over a table with many partitions.
 --
--- The Append runs one partition at a time, so the branches never hold their
--- memory together.  Reserving memory for all of them at once used to make the
--- statement fail outright.
+-- The Append runs one partition scan at a time.  Reserving the fixed memory
+-- allowance for all scans at once used to make the statement fail outright.
+-- Memory-intensive operators in Append branches can retain memory after EOF
+-- and must still be counted together.
 CREATE TABLE memquota_parts (id int, d date) DISTRIBUTED BY (id)
   PARTITION BY RANGE (d)
   (START ('2020-01-01'::date) END ('2020-07-19'::date) EVERY ('1 day'::interval));
