@@ -65,8 +65,18 @@ do { \
 	} \
 } while (0)
 
+#ifdef USE_ASSERT_CHECKING
+static void InjectInterruptFault(void);
+
+#define ML_CHECK_FOR_INTERRUPTS(teardownActive) \
+		do { \
+			InjectInterruptFault(); \
+			if (!teardownActive && InterruptPending) CHECK_FOR_INTERRUPTS(); \
+		} while (0)
+#else
 #define ML_CHECK_FOR_INTERRUPTS(teardownActive) \
 		do {if (!teardownActive && InterruptPending) CHECK_FOR_INTERRUPTS(); } while (0)
+#endif
 
 /*
  * Resource manager
@@ -671,6 +681,43 @@ CheckInterrupts(int teardownActive)
 {
 	ML_CHECK_FOR_INTERRUPTS(teardownActive);
 }
+
+#ifdef USE_ASSERT_CHECKING
+/* gp_udpic_fault_inject_bitmap bits, as in ic_common/ic_faultinjection.h */
+#define FINC_INTR_QUERY_CANCEL	12
+#define FINC_INTR_PROC_DIE		13
+
+/*
+ * Cloudberry: inject query cancel and proc die interrupts on the QD, like
+ * udpifc's testmode_check_interrupts() does.  The copy of that function in
+ * ic_common is an empty stub, since the C++ library cannot set the backend's
+ * interrupt flags, so it has to happen here.  Every interrupt check of udp2
+ * goes through ML_CHECK_FOR_INTERRUPTS, including the C++ library's through
+ * CheckInterrupts().
+ */
+static void
+InjectInterruptFault(void)
+{
+	if (Gp_role != GP_ROLE_DISPATCH || gp_udpic_fault_inject_percent <= 0)
+		return;
+	if (gp_udpic_dropseg != UNDEF_SEGMENT &&
+		gp_udpic_dropseg != GpIdentity.segindex)
+		return;
+
+	if ((gp_udpic_fault_inject_bitmap & (1U << FINC_INTR_QUERY_CANCEL)) &&
+		random() % 100 < gp_udpic_fault_inject_percent)
+	{
+		QueryCancelPending = true;
+		InterruptPending = true;
+	}
+	else if ((gp_udpic_fault_inject_bitmap & (1U << FINC_INTR_PROC_DIE)) &&
+			 random() % 100 < gp_udpic_fault_inject_percent)
+	{
+		ProcDiePending = true;
+		InterruptPending = true;
+	}
+}
+#endif
 
 static void
 SimpleFaultInjector(const char *faultname)

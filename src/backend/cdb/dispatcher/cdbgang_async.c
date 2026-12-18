@@ -173,6 +173,19 @@ create_gang_retry:
 
 			makeOptions(&options, &diff_options);
 
+			/*
+			 * Cloudberry: on a retry, conn still holds the failed attempt
+			 * from the previous round. Close it before starting a new one,
+			 * or its socket leaks; enough retries exhaust the backend's
+			 * file descriptors and every later connection fails with
+			 * EMFILE.
+			 */
+			if (segdbDesc->conn != NULL)
+			{
+				PQfinish(segdbDesc->conn);
+				segdbDesc->conn = NULL;
+			}
+
 			/* start connection in asynchronous way */
 			cdbconn_doConnectStart(segdbDesc, gpqeid, options, diff_options);
 
