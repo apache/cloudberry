@@ -460,6 +460,9 @@ SELECT calls, rows, query FROM pg_stat_statements ORDER BY query COLLATE "C";
      1 |    0 | SET work_mem = '2MB'
 (15 rows)
 
+-- Cloudberry: REFRESH skips a materialized view whose data is up to date,
+-- and then processes no rows.  Turn that off, to count the rows.
+SET gp_enable_refresh_fast_path = off;
 SELECT pg_stat_statements_reset();
  pg_stat_statements_reset 
 --------------------------
