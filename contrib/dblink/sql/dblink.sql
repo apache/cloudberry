@@ -582,8 +582,11 @@ GRANT EXECUTE ON FUNCTION dblink_connect_u(text, text) TO regress_dblink_user;
 
 SET SESSION AUTHORIZATION regress_dblink_user;
 -- should fail
--- GPDB: We also check for hostname in connection string which is checked first
 SELECT dblink_connect('myconn', 'fdtest');
+-- Cloudberry: should fail, a password needs a host to go with it
+SELECT dblink_connect('myconn', 'dbname=' || current_database() || ' password=foo');
+-- Cloudberry: same for a URI; the current user is added without breaking it
+SELECT dblink_connect('myconn', 'postgresql:///' || current_database() || '?password=foo');
 -- should succeed
 SELECT dblink_connect_u('myconn', 'fdtest');
 SELECT * FROM dblink('myconn','SELECT * FROM foo') AS t(a int, b text, c text[]);
