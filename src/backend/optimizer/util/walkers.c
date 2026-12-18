@@ -921,6 +921,22 @@ check_collation_in_list(List *colllist, check_collation_context *context)
 }
 
 static bool
+op_expr_has_mixed_collation_args(const OpExpr *op_expr)
+{
+	Oid			left_collation;
+	Oid			right_collation;
+
+	if (list_length(op_expr->args) != 2)
+		return false;
+
+	left_collation = exprCollation((Node *) linitial(op_expr->args));
+	right_collation = exprCollation((Node *) lsecond(op_expr->args));
+
+	return OidIsValid(left_collation) && OidIsValid(right_collation) &&
+		left_collation != right_collation;
+}
+
+static bool
 check_collation_walker(Node *node, check_collation_context *context)
 {
 	Oid collation, inputCollation, type;
@@ -940,7 +956,6 @@ check_collation_walker(Node *node, check_collation_context *context)
 	{
 		case T_Var:
 		case T_Const:
-		case T_OpExpr:
 			type = exprType((node));
 			collation = exprCollation(node);
 			if (type == NAMEOID || type == NAMEARRAYOID)
@@ -952,6 +967,29 @@ check_collation_walker(Node *node, check_collation_context *context)
 			{
 				context->foundNonDefaultCollation = 1;
 			}
+			break;
+		case T_OpExpr:
+			type = exprType(node);
+			collation = exprCollation(node);
+			if (type == NAMEOID || type == NAMEARRAYOID)
+			{
+				if (collation != C_COLLATION_OID)
+					context->foundNonDefaultCollation = 1;
+			}
+			else if (InvalidOid != collation && DEFAULT_COLLATION_OID != collation)
+				context->foundNonDefaultCollation = 1;
+
+			/*
+			 * DXL scalar comparisons do not retain inputcollid.  When ORCA
+			 * commutes an operator, rebuilding it from its arguments can select
+			 * the other argument's collation.  Fall back if a non-default common
+			 * collation combines arguments with different collations.
+			 */
+			inputCollation = exprInputCollation(node);
+			if (InvalidOid != inputCollation &&
+				DEFAULT_COLLATION_OID != inputCollation &&
+				op_expr_has_mixed_collation_args((OpExpr *) node))
+				context->foundNonDefaultCollation = 1;
 			break;
 		case T_ScalarArrayOpExpr:
 		case T_DistinctExpr:
