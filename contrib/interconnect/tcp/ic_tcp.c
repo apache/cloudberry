@@ -33,6 +33,7 @@
 #include "cdb/cdbdisp.h"
 
 #ifdef ENABLE_IC_PROXY
+#include "proxy/ic_proxy.h"
 #include "proxy/ic_proxy_backend.h"
 #endif							/* ENABLE_IC_PROXY */
 
@@ -1298,6 +1299,21 @@ SetupTCPInterconnect(EState *estate)
 	interconnect_context->sliceId = sliceTable->localSlice;
 
 #ifdef ENABLE_IC_PROXY
+	/*
+	 * check if current Segment's ICProxy listener failed.
+	 *
+	 * Cloudberry: tcp and proxy share this code, so check only for proxy.
+	 */
+	if (CurrentMotionIPCLayer->ic_type == INTERCONNECT_TYPE_PROXY &&
+		pg_atomic_read_u32(ic_proxy_peer_listener_failed) > 0)
+	{
+		ereport(ERROR,
+			(errcode(ERRCODE_GP_INTERCONNECTION_ERROR),
+			 errmsg("Failed to setup ic_proxy interconnect"),
+			 errdetail("The ic_proxy process failed to bind or listen."),
+			 errhint("Please check the server log for related WARNING messages.")));
+	}
+
 	ic_proxy_backend_init_context(interconnect_context);
 #endif							/* ENABLE_IC_PROXY */
 

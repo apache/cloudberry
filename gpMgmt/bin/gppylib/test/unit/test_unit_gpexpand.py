@@ -147,10 +147,14 @@ class GpExpand(GpTestCase):
         self.subject.logger.error.assert_called_with("gpexpand failed: Segments have heap_checksum set "
                                                              "inconsistently to coordinator \n\nExiting...")
 
+    # Cloudberry: validate_icproxy_addr() runs between validate_heap_checksums()
+    # and the expected failure.  An empty gp_interconnect_proxy_addresses lets
+    # it pass.
+    @patch('gpexpand.dbconn.queryRow', return_value=('',))
     @patch('gpexpand.FileDirExists.return_value.filedir_exists', return_value=True)
     @patch('gpexpand.FileDirExists', return_value=Mock())
     @patch('gpexpand.is_cluster_up_and_balanced', return_value=True)
-    def test_validate_heap_checksums_completes_when_cluster_consistent(self, mock1, mock2, mock3):
+    def test_validate_heap_checksums_completes_when_cluster_consistent(self, mock1, mock2, mock3, mock4):
         """
         If all the segment checksums match the checksum at the coordinator, then the cluster is consistent.
         This is essentially making sure that the validate_heap_checksums() internal method has not detected any
@@ -163,6 +167,39 @@ class GpExpand(GpTestCase):
         self.subject.logger.info.assert_any_call("Heap checksum setting consistent across cluster")
         self.subject.logger.error.assert_called_with("gpexpand failed: Invalid input file: No expansion "
                                                                   "segments defined \n\nExiting...")
+
+    #
+    # unit tests for validate_icproxy_addr()
+    #
+    def _validate_icproxy_addr(self, addresses, ic_type):
+        self.subject._gp_expand = Mock()
+        expander = Mock()
+        expander.logger = self.subject.logger
+        new_segments = [Mock(dbid='7', contentId='2', hostname='sdw2')]
+        with patch('gpexpand.dbconn.queryRow', side_effect=[(addresses,), (ic_type,)]):
+            self.subject.gpexpand.validate_icproxy_addr(expander, new_segments)
+
+    def test_validate_icproxy_addr_fails_without_new_address_in_proxy_mode(self):
+        with self.assertRaisesRegex(Exception, "Checking ICProxy addresses failed"):
+            self._validate_icproxy_addr('1:-1:cdw:1432,2:0:sdw1:16000', 'proxy')
+        self.subject.logger.error.assert_any_call(
+            ' gpconfig -c gp_interconnect_proxy_addresses -v "\'1:-1:cdw:1432,2:0:sdw1:16000,7:2:sdw2:{port}\'"'
+            ' --skipvalidation')
+
+    def test_validate_icproxy_addr_warns_without_new_address_in_other_modes(self):
+        self._validate_icproxy_addr('1:-1:cdw:1432,2:0:sdw1:16000', 'udpifc')
+        self.subject.logger.warning.assert_any_call(' Missing the address of dbid 7 in gp_interconnect_proxy_addresses')
+        self.subject.logger.error.assert_not_called()
+
+    def test_validate_icproxy_addr_passes_with_new_address(self):
+        self._validate_icproxy_addr('1:-1:cdw:1432,2:0:sdw1:16000,7:2:sdw2:16001', 'proxy')
+        self.subject.logger.info.assert_any_call("Checking ICProxy addresses passed")
+        self.subject.logger.warning.assert_not_called()
+
+    def test_validate_icproxy_addr_skips_check_when_addresses_unset(self):
+        self._validate_icproxy_addr('', 'proxy')
+        self.subject.logger.info.assert_not_called()
+        self.subject.logger.warning.assert_not_called()
 
     #
     # unit tests for interview_setup()
