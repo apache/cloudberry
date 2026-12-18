@@ -178,9 +178,10 @@ static void MemoryContextStatsPrint(MemoryContext context, void *passthru,
 static pg_noinline void add_size_error(Size s1, Size s2) pg_attribute_noreturn();
 static pg_noinline void mul_size_error(Size s1, Size s2) pg_attribute_noreturn();
 
-static Size rebindMemTrackers(MemoryContext context,
-							  MemCxtSubtreeAllocTracker *new_parent);
-
+static void rebindMemTrackers(MemoryContext cxt,
+							  MemoryContext new_parent);
+static Size bindToNewMemTrackerRecurse(MemoryContext context,
+									   MemCxtSubtreeAllocTracker *new_tracker);
 
 /*
  * You should not do memory allocations within a critical section, because
@@ -209,6 +210,11 @@ do { \
 				 errmsg("given context is not tracked with memory usage as root of subtree") \
 				 )); \
 } while (0)
+
+#define ContextSupportsMemTracking(cxt) \
+	IsA(cxt, AllocSetContext) || \
+	IsA(cxt, GenerationContext) || \
+	IsA(cxt, SlabContext)
 
 /*
  * Call the given function in the MemoryContextMethods for the memory context
@@ -484,7 +490,8 @@ MemoryContextDeleteImpl(MemoryContext context, const char* sfile, const char *fu
 	context->ident = NULL;
 
 	Assert(context->firstchild == NULL);
-	DecMemAllocForTracker(context, context->mem_allocated);
+	if (ContextSupportsMemTracking(context))
+		DecMemAllocForTracker(context, context->mem_allocated);
 	if (IsCxtTrackerOwner(context))
 		pfree(context->memTracker);
 	context->memTracker = NULL;
@@ -607,7 +614,7 @@ MemoryContextSetParent(MemoryContext context, MemoryContext new_parent)
 	if (new_parent == context->parent)
 		return;
 
-	MemoryContextRebindMemTrackers(context, new_parent);
+	rebindMemTrackers(context, new_parent);
 
 	/* Delink from existing parent, if any */
 	if (context->parent)
@@ -1209,7 +1216,7 @@ MemoryContextCreate(MemoryContext node,
 		parent->firstchild = node;
 		/* inherit allowInCritSection flag from parent */
 		node->allowInCritSection = parent->allowInCritSection;
-		node->memTracker= parent->memTracker;
+		node->memTracker = parent->memTracker;
 	}
 	else
 	{
@@ -2041,33 +2048,26 @@ pchomp(const char *in)
 
 /*
  * MemoryContextStartMemTracking
- * 		Idempotent init tracker for memory using when given context is reset and
- * 		before setting child contexts
+ *		Initialize the memory allocator tracker for given context (idempotent).
  */
 void
 MemoryContextStartMemTracking(MemoryContext context)
 {
 	MemCxtSubtreeAllocTracker *tracker = NULL;
+	Size alreadyAllocSz;
 
 	AssertArg(MemoryContextIsValid(context));
 
-	/* preserve idempotentance of call */
+	/* preserve idempotence of call */
 	if (IsCxtTrackerOwner(context))
 		return;
 
-	if (!context->isReset || context->firstchild != NULL)
-		ereport(ERROR,
-				(errcode(ERRCODE_INTERNAL_ERROR),
-				 errmsg("memory tracking is allowed for newly created contexts without children")
-				 ));
-
 	tracker = MemoryContextAllocZero(TopMemoryContext, sizeof(MemCxtSubtreeAllocTracker));
 	tracker->parent = context->memTracker;
-	tracker->currentUsage = tracker->peakUsage = context->mem_allocated;
+	alreadyAllocSz = bindToNewMemTrackerRecurse(context, tracker);
+	tracker->currentUsage = tracker->peakUsage = alreadyAllocSz;
 	tracker->owner = context;
-	context->memTracker = tracker;
 }
-
 
 /*
  * MemoryContextGetPeakUsage
@@ -2118,15 +2118,14 @@ MemoryContextGetCurrentUsage(MemoryContext context)
 	return context->memTracker->currentUsage;
 }
 
-
 /*
- * MemoryContextRebindMemTrackers
+ * rebindMemTrackers
  *		Performs reparenting of memory tracker to a new parent. It's done for
  *		correct calculation for memory and peak usage and also to keep valid
- *		references to holding tracker within conetxts.
+ *		references to holding tracker within contexts.
  */
 void
-MemoryContextRebindMemTrackers(MemoryContext cxt, MemoryContext new_parent)
+rebindMemTrackers(MemoryContext cxt, MemoryContext new_parent)
 {
 	MemoryContext old_parent = cxt->parent;
 	Size		totalAllocSz;
@@ -2141,7 +2140,7 @@ MemoryContextRebindMemTrackers(MemoryContext cxt, MemoryContext new_parent)
 		return;
 
 	totalAllocSz =
-		rebindMemTrackers(cxt, new_parent ? new_parent->memTracker : NULL);
+		bindToNewMemTrackerRecurse(cxt, new_parent ? new_parent->memTracker : NULL);
 	if (old_parent)
 		DecMemAllocForTracker(old_parent, totalAllocSz);
 	if (new_parent)
@@ -2149,7 +2148,7 @@ MemoryContextRebindMemTrackers(MemoryContext cxt, MemoryContext new_parent)
 }
 
 static Size
-rebindMemTrackers(MemoryContext context, MemCxtSubtreeAllocTracker *new_tracker)
+bindToNewMemTrackerRecurse(MemoryContext context, MemCxtSubtreeAllocTracker *new_tracker)
 {
 	Size		total;
 
@@ -2160,9 +2159,9 @@ rebindMemTrackers(MemoryContext context, MemCxtSubtreeAllocTracker *new_tracker)
 	}
 
 	context->memTracker = new_tracker;
-	total = context->mem_allocated;
+	total = ContextSupportsMemTracking(context) ? context->mem_allocated : 0;
 	for (MemoryContext child = context->firstchild; child != NULL; child = child->nextchild)
-		total += rebindMemTrackers(child, new_tracker);
+		total += bindToNewMemTrackerRecurse(child, new_tracker);
 
 	return total;
 }

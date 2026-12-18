@@ -83,7 +83,7 @@ typedef struct MemoryContextMethods
  * MemoryContext and all its descendants.
  *
  * parent: pointer to the memory tracker of the nearest parent MemoryContext.
- * 
+ *
  * owner: context owner for this tracker.
  *
  * currentUsage: currently allocated bytes in bound MemoryContext and all its

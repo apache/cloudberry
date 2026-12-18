@@ -13,15 +13,15 @@
 
 #include "postgres.h"
 
-#include "c.h"
 #include "fmgr.h"
 #include "utils/memutils.h"
-#include <assert.h>
 
-#ifndef USE_ASSERT_CHECKING
 #undef Assert
-#define Assert(condition) assert(condition)
-#endif
+#define Assert(cond) \
+do { \
+	if (!(cond)) \
+		elog(ERROR, "test_mcxt_mem_tracker: %s failed", #cond); \
+} while (0)
 
 PG_MODULE_MAGIC;
 
@@ -35,16 +35,15 @@ PG_FUNCTION_INFO_V1(check_alloc_and_free_for_context_types);
 		ALLOCSET_DEFAULT_INITSIZE, \
 		ALLOCSET_DEFAULT_INITSIZE)
 
-
 /* test helpers */
 static void
-start_peak_usage_and_validate(MemoryContext cxt)
+start_peak_usage_and_validate(MemoryContext cxt, Size expected_size)
 {
 	MemoryContextStartMemTracking(cxt);
 	Assert(cxt->mem_allocated > 0);
-	Assert(cxt->memTracker->owner == cxt);
 	Assert(cxt->memTracker != NULL);
-	Assert(cxt->memTracker->currentUsage == cxt->mem_allocated);
+	Assert(cxt->memTracker->owner == cxt);
+	Assert(cxt->memTracker->currentUsage == expected_size);
 	Assert(cxt->memTracker->peakUsage == cxt->memTracker->currentUsage);
 }
 
@@ -59,7 +58,7 @@ check_alloc_and_free(MemoryContext cxt)
 			   *ptrBig1,
 			   *ptrBig2;
 
-	start_peak_usage_and_validate(cxt);
+	start_peak_usage_and_validate(cxt, cxt->mem_allocated);
 
 	/* setup */
 	cxtTracker = cxt->memTracker;
@@ -108,7 +107,6 @@ check_alloc_and_free(MemoryContext cxt)
 	(void) ptrBig1;
 }
 
-
 /* tests */
 Datum
 check_peak_usage_propagation(PG_FUNCTION_ARGS)
@@ -121,7 +119,7 @@ check_peak_usage_propagation(PG_FUNCTION_ARGS)
 
 	/* create top level tracker group ctx */
 	top = ASetNew(NULL, "top");
-	start_peak_usage_and_validate(top);
+	start_peak_usage_and_validate(top, top->mem_allocated);
 
 	topTracker = top->memTracker;
 	prevPeak = top->memTracker->currentUsage;
@@ -131,7 +129,7 @@ check_peak_usage_propagation(PG_FUNCTION_ARGS)
 	 * propagated
 	 */
 	mid = ASetNew(top, "mid");
-	start_peak_usage_and_validate(mid);
+	start_peak_usage_and_validate(mid, mid->mem_allocated);
 	Assert(prevPeak + mid->mem_allocated == topTracker->currentUsage);
 	Assert(topTracker->currentUsage == topTracker->peakUsage);
 	prevPeak = topTracker->currentUsage;
@@ -141,7 +139,7 @@ check_peak_usage_propagation(PG_FUNCTION_ARGS)
 	 * propagated
 	 */
 	leaf = GenerationContextCreate(mid, "leaf", ALLOCSET_DEFAULT_SIZES);
-	start_peak_usage_and_validate(leaf);
+	start_peak_usage_and_validate(leaf, leaf->mem_allocated);
 	Assert(prevPeak + leaf->mem_allocated == topTracker->currentUsage);
 	Assert(topTracker->currentUsage == topTracker->peakUsage);
 	prevPeak = topTracker->currentUsage;
@@ -184,6 +182,30 @@ check_alloc_and_free_for_context_types(PG_FUNCTION_ARGS)
 Datum
 check_rebind(PG_FUNCTION_ARGS)
 {
+	/* all context rebind performed inside MemoryContextSetParent */
+
+	/*
+	 * start tracking on context tree only calculation and setting up
+	 * memTracker relationship
+	 */
+	{
+		MemoryContext root = ASetNew(NULL, "root");
+		MemoryContext mid = ASetNew(root, "mid");
+		MemoryContext leaf = ASetNew(mid, "leaf");
+
+		Assert(root->memTracker == NULL);
+		Assert(mid->memTracker == NULL);
+		Assert(leaf->memTracker == NULL);
+
+		start_peak_usage_and_validate(mid, mid->mem_allocated + leaf->mem_allocated);
+		Assert(mid->memTracker == leaf->memTracker);
+
+		start_peak_usage_and_validate(root, mid->memTracker->currentUsage + root->mem_allocated);
+		Assert(root->memTracker == mid->memTracker->parent);
+
+		MemoryContextDelete(root);
+	}
+
 	/*
 	 * rebind non tracker root context tree to other context without group -
 	 * unpins context tree from old group and triggers usage calcultion
@@ -194,7 +216,7 @@ check_rebind(PG_FUNCTION_ARGS)
 		MemoryContext mid,
 					leaf;
 
-		start_peak_usage_and_validate(root);
+		start_peak_usage_and_validate(root, root->mem_allocated);
 
 		mid = ASetNew(root, "mid");
 		leaf = ASetNew(mid, "leaf");
@@ -203,8 +225,7 @@ check_rebind(PG_FUNCTION_ARGS)
 		Assert(root->memTracker->currentUsage ==
 			   root->mem_allocated + leaf->mem_allocated + mid->mem_allocated);
 
-
-		MemoryContextRebindMemTrackers(mid, newRoot);
+		MemoryContextSetParent(mid, newRoot);
 		Assert(mid->memTracker == NULL);
 		Assert(leaf->memTracker == NULL);
 		Assert(root->memTracker->currentUsage == root->mem_allocated);
@@ -222,16 +243,15 @@ check_rebind(PG_FUNCTION_ARGS)
 		MemCxtSubtreeAllocTracker trData;
 
 		/* setup */
-		start_peak_usage_and_validate(root);
+		start_peak_usage_and_validate(root, root->mem_allocated);
 		tr = root->memTracker;
 		leaf1 = ASetNew(root, "leaf1");
 		leaf2 = ASetNew(root, "leaf2");
 		trData = *tr;			/* store theby value */
 
 		/* check that after rebinding nothing changes */
-		MemoryContextRebindMemTrackers(root, root);
-		MemoryContextRebindMemTrackers(leaf1, leaf2);
-		MemoryContextRebindMemTrackers(leaf1, root);
+		MemoryContextSetParent(leaf1, leaf2);
+		MemoryContextSetParent(leaf1, root);
 		Assert(root->memTracker == tr);
 		Assert(leaf1->memTracker == tr);
 		Assert(leaf2->memTracker == tr);
@@ -257,8 +277,8 @@ check_rebind(PG_FUNCTION_ARGS)
 		Size		reparentSize = 0;
 
 		/* setup */
-		start_peak_usage_and_validate(newRoot);
-		start_peak_usage_and_validate(oldRoot);
+		start_peak_usage_and_validate(newRoot, newRoot->mem_allocated);
+		start_peak_usage_and_validate(oldRoot, oldRoot->mem_allocated);
 
 		/* init non tracker root descendants */
 		toRebind = ASetNew(oldRoot, "toRebind");
@@ -267,7 +287,7 @@ check_rebind(PG_FUNCTION_ARGS)
 
 		/* init tracker root descendant and it's childs */
 		cxt2 = ASetNew(toRebind, "cxt2");
-		start_peak_usage_and_validate(cxt2);
+		start_peak_usage_and_validate(cxt2, cxt2->mem_allocated);
 		cxt2Tracker = cxt2->memTracker;
 		leaf2 = ASetNew(cxt2, "leaf2");
 
@@ -276,9 +296,11 @@ check_rebind(PG_FUNCTION_ARGS)
 		Assert(toRebind->memTracker == oldRoot->memTracker);
 		Assert(toRebind->memTracker == cxt1->memTracker);
 		Assert(toRebind->memTracker == cxt2->memTracker->parent);
+		Assert(leaf1->memTracker == toRebind->memTracker);
+		Assert(leaf2->memTracker == cxt2Tracker);
 		Assert(oldRoot->memTracker->currentUsage == oldRoot->mem_allocated + reparentSize);
 
-		MemoryContextRebindMemTrackers(toRebind, newRoot);
+		MemoryContextSetParent(toRebind, newRoot);
 		/* check that tracker is changed for non group owner descendants */
 		Assert(toRebind->memTracker == newRoot->memTracker);
 		Assert(cxt1->memTracker == newRoot->memTracker);
@@ -300,7 +322,6 @@ check_rebind(PG_FUNCTION_ARGS)
 		MemoryContextDelete(newRoot);
 	}
 
-
 	/*
 	 * rebind tracker root context to other parent won't recreate tracker -
 	 * only relink context childs and recalculates
@@ -316,22 +337,23 @@ check_rebind(PG_FUNCTION_ARGS)
 		MemCxtSubtreeAllocTracker oldTrackerData;
 
 		/* setup */
-		start_peak_usage_and_validate(toRebind);
-		start_peak_usage_and_validate(newRoot);
+		start_peak_usage_and_validate(toRebind, toRebind->mem_allocated);
+		start_peak_usage_and_validate(newRoot, newRoot->mem_allocated);
 
 		cxt1 = ASetNew(toRebind, "cxt1");
 		cxt2 = ASetNew(toRebind, "cxt2");
-		start_peak_usage_and_validate(cxt2);
+		start_peak_usage_and_validate(cxt2, cxt2->mem_allocated);
 		cxt2Tracker = cxt2->memTracker;
 		leaf = ASetNew(cxt2, "leaf");
 
 		Assert(toRebind->memTracker == cxt1->memTracker);
 		Assert(toRebind->memTracker == cxt2->memTracker->parent);
+		Assert(leaf->memTracker == cxt2Tracker);
 
 		oldTracker = toRebind->memTracker;
 		oldTrackerData = *oldTracker;
 
-		MemoryContextRebindMemTrackers(toRebind, newRoot);
+		MemoryContextSetParent(toRebind, newRoot);
 
 		/* check tracker root wasn't changed */
 		Assert(oldTracker == toRebind->memTracker);
@@ -347,14 +369,8 @@ check_rebind(PG_FUNCTION_ARGS)
 		Assert(cxt2->memTracker == cxt2Tracker);
 		Assert(leaf->memTracker == cxt2Tracker);
 
-		/*
-		 * delete rebinded firstly, because only tracker root was rebinded not
-		 * context itself
-		 */
-		MemoryContextDelete(toRebind);
 		MemoryContextDelete(newRoot);
 	}
-
 
 	/*
 	 * rebind context tree (non tracker root) to existing tracker triggers
@@ -369,8 +385,8 @@ check_rebind(PG_FUNCTION_ARGS)
 					leaf;
 		Size		diff;
 
-		start_peak_usage_and_validate(newRoot);
-		start_peak_usage_and_validate(oldRoot);
+		start_peak_usage_and_validate(newRoot, newRoot->mem_allocated);
+		start_peak_usage_and_validate(oldRoot, oldRoot->mem_allocated);
 		oldTracker = oldRoot->memTracker;
 		newTracker = newRoot->memTracker;
 		mid = ASetNew(oldRoot, "mid");
@@ -378,7 +394,9 @@ check_rebind(PG_FUNCTION_ARGS)
 
 		/* allocated diff after reparent */
 		diff = mid->mem_allocated + leaf->mem_allocated;
-		MemoryContextRebindMemTrackers(mid, newRoot);
+		Assert(oldTracker->currentUsage == oldRoot->mem_allocated + diff);
+
+		MemoryContextSetParent(mid, newRoot);
 		/* check that tracker changed */
 		Assert(newTracker == newRoot->memTracker);
 		Assert(newTracker == mid->memTracker);
@@ -397,16 +415,15 @@ check_rebind(PG_FUNCTION_ARGS)
 	 * context and remove old parent
 	 */
 	{
-		MemoryContext shortLived = ASetNew(NULL, "short");
+		MemoryContext shortLived = ASetNew(NULL, "shortLived");
 		MemoryContext cache = ASetNew(NULL, "cache");
 		MemoryContext cxt;
 		MemCxtSubtreeAllocTracker *oldCxtTracker;
 
-		start_peak_usage_and_validate(shortLived);
+		start_peak_usage_and_validate(shortLived, shortLived->mem_allocated);
 
 		cxt = ASetNew(shortLived, "cxt");
-		start_peak_usage_and_validate(cxt);
-		oldCxtTracker = cxt->memTracker;
+		start_peak_usage_and_validate(cxt, cxt->mem_allocated);
 
 		/* check that context is linked to parent group */
 		Assert(cxt->memTracker->parent == shortLived->memTracker);
