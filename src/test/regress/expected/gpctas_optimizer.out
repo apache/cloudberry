@@ -4,6 +4,9 @@ drop table if exists ctas_src;
 NOTICE:  table "ctas_src" does not exist, skipping
 drop table if exists ctas_dst;
 NOTICE:  table "ctas_dst" does not exist, skipping
+-- Reject excess CTAS names before DISTRIBUTED BY maps them to query columns.
+CREATE TABLE ctas_bad_distkey (a, b) AS SELECT 1 DISTRIBUTED BY (b);
+ERROR:  too many column names were specified
 create table ctas_src (domain integer, class integer, attr text, value integer) distributed by (domain);
 insert into ctas_src values(1, 1, 'A', 1);
 insert into ctas_src values(2, 1, 'A', 0);
