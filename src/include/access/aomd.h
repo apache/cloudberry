@@ -59,6 +59,10 @@ extern void
 copy_append_only_data(RelFileLocator src, RelFileLocator dst,
 	SMgrRelation srcSMGR, SMgrRelation dstSMGR, BackendId backendid, char relpersistence);
 
+extern void
+CreateAndCopyAppendOnlyData(RelFileLocator src, RelFileLocator dst,
+							bool permanent);
+
 /*
  * return value should be true if the callback was able to find the given
  * segment number on disk and false otherwise. Failures during operation should
