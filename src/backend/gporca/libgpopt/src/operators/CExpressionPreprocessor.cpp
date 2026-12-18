@@ -64,6 +64,7 @@
 #include "gpopt/translate/CTranslatorDXLToExpr.h"
 #include "gpopt/xforms/CXform.h"
 #include "naucrates/base/IDatumBool.h"
+#include "naucrates/exception.h"
 #include "naucrates/md/IMDScalarOp.h"
 #include "naucrates/md/IMDType.h"
 #include "naucrates/statistics/CStatistics.h"
@@ -3210,9 +3211,7 @@ CExpressionPreprocessor::FHashPartitionPruned(
 	pexprCnstr->Release();
 
 	// satisfies_hash_partition() over constants should always fold to a boolean,
-	// but if evaluation fails for any reason we must not abort optimization for
-	// the whole query: reset the error and conservatively keep the partition
-	// (pexprResult stays null, so we fall through to return false).
+	// but if the evaluator cannot fold it, conservatively keep the partition.
 	CExpression *pexprResult = nullptr;
 	GPOS_TRY
 	{
@@ -3220,6 +3219,12 @@ CExpressionPreprocessor::FHashPartitionPruned(
 	}
 	GPOS_CATCH_EX(ex)
 	{
+		// A PostgreSQL error must reach the backend error handler. Swallowing
+		// its GPOS wrapper would leave the PostgreSQL ErrorData stack populated.
+		if (GPOS_MATCH_EX(ex, gpdxl::ExmaGPDB, gpdxl::ExmiGPDBError))
+		{
+			GPOS_RETHROW(ex);
+		}
 		GPOS_RESET_EX;
 	}
 	GPOS_CATCH_END;
