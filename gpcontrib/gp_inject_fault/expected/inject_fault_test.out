@@ -66,8 +66,12 @@ select gp_inject_fault_infinite('fts_probe',
 (1 row)
 
 -- inject a panic faults on qe when FTS probe is already skipped
+-- Cloudberry: the QE cannot see the 'fts_probe' fault on the QD, so it
+-- still warns.
 select gp_inject_fault('checkpoint',
        'panic', dbid) from gp_segment_configuration where role = 'p' and content = 0;
+WARNING:  consider disabling FTS probes while injecting a panic.  (seg0 10.0.2.15:7002 pid=225536)
+HINT:  Inject an infinite 'skip' into the 'fts_probe' fault to disable FTS probing.
  gp_inject_fault 
 -----------------
  Success:

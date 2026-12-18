@@ -172,19 +172,33 @@ HINT:  Valid values: 'full', 'minimal', 'random'
 --
 select gp_debug_reset_create_table_default_numsegments(0);
 ERROR:  invalid integer value for default numsegments: 0
-HINT:  Valid range: [1, gp_num_contents_in_cluster]
+HINT:  Valid range: [1, 3 (gp_num_contents_in_cluster)]
 select gp_debug_reset_create_table_default_numsegments(-1);
 ERROR:  invalid integer value for default numsegments: -1
-HINT:  Valid range: [1, gp_num_contents_in_cluster]
+HINT:  Valid range: [1, 3 (gp_num_contents_in_cluster)]
 select gp_debug_reset_create_table_default_numsegments(4);
 ERROR:  invalid integer value for default numsegments: 4
-HINT:  Valid range: [1, gp_num_contents_in_cluster]
+HINT:  Valid range: [1, 3 (gp_num_contents_in_cluster)]
 select gp_debug_reset_create_table_default_numsegments(999);
 ERROR:  invalid integer value for default numsegments: 999
-HINT:  Valid range: [1, gp_num_contents_in_cluster]
+HINT:  Valid range: [1, 3 (gp_num_contents_in_cluster)]
 --
--- BAD: cannot execute on segments
+-- Cloudberry: the functions are no longer EXECUTE ON COORDINATOR, so
+-- they also run on segments, where the value is not used.  The
+-- coordinator keeps its value.
 --
 select gp_debug_reset_create_table_default_numsegments(1)
   from gp_dist_random('gp_id');
-ERROR:  function with EXECUTE ON restrictions cannot be used in the SELECT list of a query with FROM
+ gp_debug_reset_create_table_default_numsegments 
+-------------------------------------------------
+ 
+ 
+ 
+(3 rows)
+
+select gp_debug_get_create_table_default_numsegments();
+ gp_debug_get_create_table_default_numsegments 
+-----------------------------------------------
+ 3
+(1 row)
+
