@@ -4032,6 +4032,27 @@ InitCopyFromDispatchSplit(CopyFromState cstate, GpDistributionData *distData,
 				needed_cols = bms_add_member(needed_cols, distData->policy->attrs[i]);
 		}
 
+		/*
+		 * With the DEFAULT option, a column's default is evaluated where its
+		 * field is parsed.  Only an immutable default is safe to evaluate in
+		 * the QE: nextval() can't reach the QD while the QD is streaming COPY
+		 * data to it, and a stable function like now() would see each QE's
+		 * own transaction state and give a different value on each segment.
+		 * Parse such columns in the QD and send the computed values instead.
+		 */
+		if (cstate->opts.default_print)
+		{
+			foreach(lc, cstate->attnumlist)
+			{
+				AttrNumber	attnum = lfirst_int(lc);
+				ExprState  *defexpr = cstate->defexprs[attnum - 1];
+
+				if (defexpr &&
+					contain_mutable_functions((Node *) defexpr->expr))
+					needed_cols = bms_add_member(needed_cols, attnum);
+			}
+		}
+
 		/* Get the max fieldno that contains one of the needed attributes. */
 		fieldno = 0;
 		foreach(lc, cstate->attnumlist)
