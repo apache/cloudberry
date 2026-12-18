@@ -36,6 +36,8 @@
 #include "catalog/catalog.h"
 #include "catalog/pg_appendonly.h"
 #include "catalog/pg_attribute_encoding.h"
+#include "catalog/storage.h"
+#include "catalog/storage_xlog.h"
 #include "cdb/cdbappendonlystorage.h"
 #include "cdb/cdbappendonlyxlog.h"
 #include "crypto/bufenc.h"
@@ -531,6 +533,60 @@ copy_append_only_data(RelFileLocator src, RelFileLocator dst,
 		rnode.backend = backendid;
 		(*file_extend_hook)(rnode);
 	}
+}
+
+/*
+ * Create the storage of an append-optimized table at dst and copy the data
+ * of src into it.
+ *
+ * This is the counterpart of CreateAndCopyRelationData() for tables that do
+ * not use shared buffers, used by CREATE DATABASE with the WAL_LOG strategy.
+ * The relations belong to databases we are not connected to, so there is no
+ * relcache entry to work with; copy_append_only_data() does not need one.
+ *
+ * Pass permanent as true for permanent relations and false for unlogged
+ * relations.
+ */
+void
+CreateAndCopyAppendOnlyData(RelFileLocator src, RelFileLocator dst,
+							bool permanent)
+{
+	SMgrRelation src_smgr;
+	SMgrRelation dst_smgr;
+	char		relpersistence;
+
+	relpersistence = permanent ?
+		RELPERSISTENCE_PERMANENT : RELPERSISTENCE_UNLOGGED;
+
+	src_smgr = smgropen(src, InvalidBackendId, SMGR_AO, NULL);
+
+	/*
+	 * As in CreateAndCopyRelationData(), the relation is not registered for
+	 * cleanup: a failed CREATE DATABASE is cleaned up as a whole.
+	 */
+	dst_smgr = RelationCreateStorage(dst, relpersistence, false, SMGR_AO,
+									 NULL);
+
+	/* Copy the segment files, and WAL-log them for a permanent table. */
+	copy_append_only_data(src, dst, src_smgr, dst_smgr, InvalidBackendId,
+						  relpersistence);
+
+	/*
+	 * An unlogged table also has an init fork.  It is empty, so creating it
+	 * is enough.
+	 */
+	if (!permanent && smgrexists(src_smgr, INIT_FORKNUM))
+	{
+		smgrcreate(dst_smgr, INIT_FORKNUM, false);
+		log_smgrcreate(&dst, INIT_FORKNUM, SMGR_AO);
+	}
+
+	/*
+	 * Close the smgr relations, as CreateAndCopyRelationData() does, rather
+	 * than keeping one pair per table open until the end of the transaction.
+	 */
+	smgrclose(src_smgr);
+	smgrclose(dst_smgr);
 }
 
 static bool
