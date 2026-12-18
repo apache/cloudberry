@@ -60,6 +60,10 @@ typedef enum DlErrCode {
 	DL_ERR_OUT_OF_MEMORY,		/* the memory limit, not the machine: Arrow's
 								 * allocations are reserved with the vmem
 								 * tracker, and this is what it refused */
+	DL_ERR_CONFLICT,			/* a concurrent change won: the catalog
+								 * refused a commit made against a version
+								 * that is no longer current, and nothing
+								 * was applied */
 } DlErrCode;
 
 #define DL_ERR_FIELD_LEN	128
@@ -78,6 +82,9 @@ typedef struct DlErrorDetail
 										 * when it has none */
 	char		operation[DL_ERR_FIELD_LEN];	/* which call failed */
 	char		type[DL_ERR_FIELD_LEN]; /* implementation's error class */
+	char		correlation_id[DL_ERR_FIELD_LEN];	/* what finds the call in the
+													 * implementation's own log,
+													 * empty when it has none */
 	char		message[DL_ERR_MSG_LEN];
 	char		stack[DL_ERR_STACK_LEN];
 } DlErrorDetail;
@@ -98,6 +105,13 @@ extern void dl_error_set(DlErrCode code, const char *operation,
 
 /* Record the implementation's own numeric code, when it reports one. */
 extern void dl_error_set_remote_code(int remote_code);
+
+/*
+ * Record the id the implementation logged the failure under, when it gives
+ * one.  It is kept apart from the message so that a long message, which is
+ * cut to fit, cannot take the id with it.
+ */
+extern void dl_error_set_correlation_id(const char *correlation_id);
 
 /*
  * Remember a value that must never be shown.  Every error recorded afterwards

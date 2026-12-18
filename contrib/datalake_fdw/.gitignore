@@ -6,3 +6,8 @@
 # Generated from exports.txt at build time
 /exports.map
 /exports_darwin.list
+
+# Generated from the gRPC contract at build time
+/src/meta/engine_agent/generated/
+/test/fake_agent/generated/
+/test/fake_agent/fake_agent

@@ -624,6 +624,13 @@ Apache Cloudberry includes codes from
       contrib/pax_storage/src/cpp/contrib/googlebench
       see licenses/LICENSE-googlebench.txt
 
+      A modified copy of gRPC's health checking service definition,
+      grpc/health/v1/health.proto from https://github.com/grpc/grpc-proto,
+      reduced to the Check RPC (List, Watch and the language options
+      removed):
+      contrib/datalake_fdw/test/fake_agent/health.proto
+      (see the Apache License above)
+
 ----------------------------
    MIT LICENSE
 
