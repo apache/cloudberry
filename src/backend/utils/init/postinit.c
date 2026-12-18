@@ -1525,7 +1525,15 @@ InitPostgres(const char *in_dbname, Oid dboid,
 	if (!IsLoginMonitorWorkerProcess())
 		InitResManager();
 
-	if (enable_password_profile &&
+	/*
+	 * Cloudberry: QE connections are opened by the QD for a session that has
+	 * already passed this check on the coordinator, so don't check them
+	 * again.  The account status is kept per instance (failed logins are
+	 * counted where they happen, normally on the coordinator), and refusing
+	 * a QE would break a running session at a random query once its role
+	 * is locked.
+	 */
+	if (enable_password_profile && Gp_role != GP_ROLE_EXECUTE &&
 		!(bootstrap || IsBackgroundWorker || IsLoginMonitorWorkerProcess() ||
 		IsAutoVacuumWorkerProcess() ||
 		am_mirror || !IsUnderPostmaster))
@@ -1553,6 +1561,7 @@ InitPostgres(const char *in_dbname, Oid dboid,
 		int32		prf_failed_login_attempts;
 		TimestampTz	password_lock_time_usec;
 		Oid		profileid;
+		bool		account_locked = false;
 
 		/*
 		 * Check whether the account is locked and update related catalog.
@@ -1658,10 +1667,15 @@ InitPostgres(const char *in_dbname, Oid dboid,
 					InvokeObjectPostAlterHook(AuthIdRelationId, profileid, 0);
 				}
 				else if (account_status == ROLE_ACCOUNT_STATUS_OPEN ||
-					account_status == ROLE_ACCOUNT_STATUS_LOCKED_TIMED)
+					account_status == ROLE_ACCOUNT_STATUS_LOCKED_TIMED ||
+					account_status == ROLE_ACCOUNT_STATUS_LOCKED)
 				{
 					/* Update pg_authid.rolaccountstatus to ROLE_ACCOUNT_STATUS_LOCKED.
 					 * This will occur when ALTER PROFILE change failed_login_attempts.
+					 *
+					 * Cloudberry: refuse the login only after the transaction
+					 * has committed, below.  Raising the error here would roll
+					 * back the update and leave the account open.
 					 */
 					if (account_status == ROLE_ACCOUNT_STATUS_OPEN)
 					{
@@ -1679,10 +1693,7 @@ InitPostgres(const char *in_dbname, Oid dboid,
 						InvokeObjectPostAlterHook(AuthIdRelationId, profileid, 0);
 					}
 
-					ereport(ERROR,
-							(errcode(ERRCODE_INVALID_AUTHORIZATION_SPECIFICATION),
-							 errmsg("Can't login in role \"%s\", the account is locking.",
-							       username)));
+					account_locked = true;
 				}
 
 				table_close(pg_profile_rel, NoLock);
@@ -1695,6 +1706,12 @@ InitPostgres(const char *in_dbname, Oid dboid,
 		ReleaseSysCache(auth_tuple);
 
 		CommitTransactionCommand();
+
+		if (account_locked)
+			ereport(FATAL,
+					(errcode(ERRCODE_INVALID_AUTHORIZATION_SPECIFICATION),
+					 errmsg("Can't login in role \"%s\", the account is locking.",
+							username)));
 		return;
 	}
 

@@ -25,17 +25,13 @@
 
 use strict;
 use warnings;
-use PostgresNode;
-use TestLib;
+use PostgreSQL::Test::Cluster;
+use PostgreSQL::Test::Utils;
 use Test::More;
 if (!$use_unix_sockets)
 {
 	plan skip_all =>
 	  "authentication tests cannot run without Unix-domain sockets";
-}
-else
-{
-	plan tests => 96;
 }
 
 # Delete pg_hba.conf from the given node, add a new entry to it
@@ -80,9 +76,38 @@ sub test_login
 	}
 }
 
+# Check the profile state of a role: account status (0 = open, 1 = locked
+# for PASSWORD_LOCK_TIME after too many failed logins, 2 = locked until
+# ALTER USER ... ACCOUNT UNLOCK), failed login count, and whether the
+# profile is enabled.  The caller must have switched pg_hba.conf to trust.
+sub check_role_status
+{
+	local $Test::Builder::Level = $Test::Builder::Level + 1;
+
+	my ($node, $role, $expected) = @_;
+
+	my $result = $node->safe_psql('postgres',
+		"SELECT rolname, rolaccountstatus, rolfailedlogins, rolenableprofile
+		 FROM pg_authid WHERE rolname = '$role';");
+	is($result, $expected, "pg_authid profile state of role $role");
+}
+
+# Check the FAILED_LOGIN_ATTEMPTS limit stored for a profile.
+sub check_profile_limit
+{
+	local $Test::Builder::Level = $Test::Builder::Level + 1;
+
+	my ($node, $profile, $expected) = @_;
+
+	my $result = $node->safe_psql('postgres',
+		"SELECT prfname, prffailedloginattempts
+		 FROM pg_profile WHERE prfname = '$profile';");
+	is($result, $expected, "pg_profile limit of profile $profile");
+}
+
 # Initialize primary node. Force UTF-8 encoding, so that we can use non-ASCII
 # characters in the passwords below.
-my $node = get_new_node('primary');
+my $node = PostgreSQL::Test::Cluster->new('primary');
 my ($ret, $stdout, $stderr);
 $node->init(extra => [ '--locale=C', '--encoding=UTF8' ]);
 $node->append_conf('postgresql.conf', "log_connections = on\n");
@@ -94,8 +119,8 @@ $node->safe_psql(
     "CREATE PROFILE myprofile1 LIMIT FAILED_LOGIN_ATTEMPTS 3 PASSWORD_LOCK_TIME 1;
 CREATE PROFILE myprofile2 LIMIT FAILED_LOGIN_ATTEMPTS 2 PASSWORD_REUSE_MAX 2;
 CREATE PROFILE myprofile3 LIMIT FAILED_LOGIN_ATTEMPTS -1 PASSWORD_REUSE_MAX 0;
-CREATE PROFILE myprofile4 LIMIT FAILED_LOGIN_ATTEMPTS 1 PASSWORD_LOCK_TIME 2 PASSWORD_REUSE_MAX 1;",
-"");
+CREATE PROFILE myprofile4 LIMIT FAILED_LOGIN_ATTEMPTS 1 PASSWORD_LOCK_TIME 2 PASSWORD_REUSE_MAX 1;"
+);
 
 # Create test roles.
 $node->safe_psql(
@@ -580,88 +605,41 @@ test_login($node, 'profile_user1', "random", 2);
 test_login($node, 'profile_user1', "random", 2);
 
 reset_pg_hba($node, 'trust');
-($ret, $stdout, $stderr) =
-$node->psql(
-    'postgres',
-    "SELECT rolname, rolaccountstatus, rolfailedlogins, rolenableprofile
-    FROM pg_authid
-    WHERE rolname = 'profile_user1';"
-);
-like(
-    $stdout,
-    qr/profile_user1|0|2|t/,
-    'expected results from select pg_authid'
-);
+check_role_status($node, 'profile_user1', 'profile_user1|0|2|t');
 
 reset_pg_hba($node, 'scram-sha-256');
 test_login($node, 'profile_user1', "IX", 0);
 
 reset_pg_hba($node, 'trust');
-($ret, $stdout, $stderr) =
-$node->psql(
-    'postgres',
-    "SELECT rolname, rolaccountstatus, rolfailedlogins, rolenableprofile
-    FROM pg_authid
-    WHERE rolname = 'profile_user1';"
-);
-like(
-    $stdout,
-    qr/profile_user1|0|0|t/,
-    'expected results from select pg_authid'
-);
+check_role_status($node, 'profile_user1', 'profile_user1|0|0|t');
 
 # Test Account Locked
 reset_pg_hba($node, 'scram-sha-256');
 test_login($node, 'profile_user2', "random", 2);
 test_login($node, 'profile_user2', "random", 2);
 
+# The second failure reaches FAILED_LOGIN_ATTEMPTS, so the login monitor
+# locks the account until PASSWORD_LOCK_TIME has passed (status 1).
 reset_pg_hba($node, 'trust');
-($ret, $stdout, $stderr) =
-$node->psql(
-    'postgres',
-    "SELECT rolname, rolaccountstatus, rolfailedlogins, rolenableprofile
-    FROM pg_authid
-    WHERE rolname = 'profile_user2';"
-);
-like(
-    $stdout,
-    qr/profile_user2|2|2|t/,
-    'expected results from select pg_authid'
-);
+check_role_status($node, 'profile_user2', 'profile_user2|1|2|t');
 
+# The right password is refused while the account is locked.
+reset_pg_hba($node, 'scram-sha-256');
+test_login($node, 'profile_user2', "a", 2);
+
+# ACCOUNT UNLOCK opens the account and also resets the failed login count.
+reset_pg_hba($node, 'trust');
 $node->safe_psql(
     'postgres',
     "ALTER USER profile_user2 ACCOUNT UNLOCK"
 );
-($ret, $stdout, $stderr) =
-$node->psql(
-    'postgres',
-    "SELECT rolname, rolaccountstatus, rolfailedlogins, rolenableprofile
-    FROM pg_authid
-    WHERE rolname = 'profile_user2';"
-);
-like(
-    $stdout,
-    qr/profile_user2|0|2|t/,
-    'expected results from select pg_authid'
-);
+check_role_status($node, 'profile_user2', 'profile_user2|0|0|t');
 
 reset_pg_hba($node, 'scram-sha-256');
 test_login($node, 'profile_user2', "a", 0);
 
 reset_pg_hba($node, 'trust');
-($ret, $stdout, $stderr) =
-$node->psql(
-    'postgres',
-    "SELECT rolname, rolaccountstatus, rolfailedlogins, rolenableprofile
-    FROM pg_authid
-    WHERE rolname = 'profile_user2';"
-);
-like(
-    $stdout,
-    qr/profile_user2|0|0|t/,
-    'expected results from select pg_authid'
-);
+check_role_status($node, 'profile_user2', 'profile_user2|0|0|t');
 
 # Test Default Profile Value
 reset_pg_hba($node, 'scram-sha-256');
@@ -671,85 +649,53 @@ test_login($node, 'profile_user3', "random", 2);
 test_login($node, 'profile_user3', "random", 2);
 
 reset_pg_hba($node, 'trust');
-($ret, $stdout, $stderr) =
-$node->psql(
-    'postgres',
-    "SELECT rolname, rolaccountstatus, rolfailedlogins, rolenableprofile
-    FROM pg_authid
-    WHERE rolname = 'profile_user3';"
-);
-like(
-    $stdout,
-    qr/profile_user3|0|3|t/,
-    'expected results from select pg_authid'
-);
+check_role_status($node, 'profile_user3', 'profile_user3|0|3|t');
 
-($ret, $stdout, $stderr) =
-$node->psql(
-    'postgres',
-    "SELECT prfname, prffailedloginattempts
-    FROM pg_profile
-    WHERE prfname = 'myprofile3';"
-);
-like(
-    $stdout,
-    qr/myprofile3|-1/,
-    'expected results from select pg_profile'
-);
+check_profile_limit($node, 'myprofile3', 'myprofile3|-1');
 
-($ret, $stdout, $stderr) =
-$node->psql(
-    'postgres',
-    "SELECT prfname, prffailedloginattempts
-    FROM pg_profile
-    WHERE prfname = 'pg_default';"
-);
-like(
-    $stdout,
-    qr/pg_default|4/,
-    'expected results from select pg_profile'
-);
+check_profile_limit($node, 'pg_default', 'pg_default|4');
 
 $node->safe_psql(
     'postgres',
     "ALTER PROFILE pg_default LIMIT FAILED_LOGIN_ATTEMPTS 2;"
 );
 
+# The failed login count (3) is now above the limit (2), so even the right
+# password is refused.
+reset_pg_hba($node, 'scram-sha-256');
+test_login($node, 'profile_user3', "a", 2);
+
+# That login also locks the account (status 2), so raising the limit again
+# does not let the role in; only ACCOUNT UNLOCK does.
+reset_pg_hba($node, 'trust');
+check_role_status($node, 'profile_user3', 'profile_user3|2|3|t');
+
+$node->safe_psql(
+    'postgres',
+    "ALTER PROFILE pg_default LIMIT FAILED_LOGIN_ATTEMPTS 4;"
+);
 reset_pg_hba($node, 'scram-sha-256');
 test_login($node, 'profile_user3', "a", 2);
 
 reset_pg_hba($node, 'trust');
-($ret, $stdout, $stderr) =
-$node->psql(
+$node->safe_psql(
     'postgres',
-    "SELECT rolname, rolaccountstatus, rolfailedlogins, rolenableprofile
-    FROM pg_authid
-    WHERE rolname = 'profile_user3';"
+    "ALTER USER profile_user3 ACCOUNT UNLOCK;
+    ALTER PROFILE pg_default LIMIT FAILED_LOGIN_ATTEMPTS 2;"
 );
-like(
-    $stdout,
-    qr/profile_user3|2|3|t/,
-    'expected results from select pg_authid'
-);
+reset_pg_hba($node, 'scram-sha-256');
+test_login($node, 'profile_user3', "a", 0);
 
 # Test Alter User ... Enable/Disable Profile
 reset_pg_hba($node, 'scram-sha-256');
 test_login($node, 'profile_user4', "random", 2);
 test_login($node, 'profile_user4', "random", 2);
 
+# myprofile4 allows one failed login, so the first failure locks the
+# account.  Failed logins of a locked account are not counted, so the second
+# one leaves the count at 1.
 reset_pg_hba($node, 'trust');
-($ret, $stdout, $stderr) =
-$node->psql(
-    'postgres',
-    "SELECT rolname, rolaccountstatus, rolfailedlogins, rolenableprofile
-    FROM pg_authid
-    WHERE rolname = 'profile_user4';"
-);
-like(
-    $stdout,
-    qr/profile_user4|2|2|t/,
-    'expected results from select pg_authid'
-);
+check_role_status($node, 'profile_user4', 'profile_user4|1|1|t');
 
 reset_pg_hba($node, 'scram-sha-256');
 test_login($node, 'profile_user4', "foo\x07bar", 2);
@@ -760,18 +706,7 @@ $node->safe_psql(
     "ALTER USER profile_user4 DISABLE PROFILE;"
 );
 
-($ret, $stdout, $stderr) =
-$node->psql(
-    'postgres',
-    "SELECT rolname, rolaccountstatus, rolfailedlogins, rolenableprofile
-    FROM pg_authid
-    WHERE rolname = 'profile_user4';"
-);
-like(
-    $stdout,
-    qr/profile_user4|2|2|f/,
-    'expected results from select pg_authid'
-);
+check_role_status($node, 'profile_user4', 'profile_user4|1|1|f');
 
 reset_pg_hba($node, 'scram-sha-256');
 test_login($node, 'profile_user4', "foo\x07bar", 0);
@@ -791,21 +726,39 @@ test_login($node, 'super_user', "random", 2);
 test_login($node, 'super_user', "random", 2);
 
 reset_pg_hba($node, 'trust');
-($ret, $stdout, $stderr) =
-$node->psql(
-    'postgres',
-    "SELECT rolname, rolaccountstatus, rolfailedlogins, rolenableprofile
-    FROM pg_authid
-    WHERE rolname = 'super_user';"
-);
-like(
-    $stdout,
-    qr/super_user|0|0|t/,
-    'expected results from select pg_authid'
-);
+check_role_status($node, 'super_user', 'super_user|0|0|t');
 
 reset_pg_hba($node, 'scram-sha-256');
 test_login($node, 'super_user', "a_nice_word", 0);
+
+# A role locked with ACCOUNT LOCK can't log in, not even with the right
+# password, until ACCOUNT UNLOCK.
+reset_pg_hba($node, 'trust');
+$node->safe_psql(
+	'postgres',
+	"SET password_encryption='scram-sha-256';
+	CREATE USER lock_user1 LOGIN PASSWORD 'pw1' ENABLE PROFILE ACCOUNT LOCK;
+	CREATE USER lock_user2 LOGIN PASSWORD 'pw2' ENABLE PROFILE;
+	ALTER USER lock_user2 ACCOUNT LOCK;");
+check_role_status($node, 'lock_user1', 'lock_user1|2|0|t');
+check_role_status($node, 'lock_user2', 'lock_user2|2|0|t');
+
+reset_pg_hba($node, 'scram-sha-256');
+$ENV{"PGPASSWORD"} = 'pw1';
+$node->connect_fails(
+	'user=lock_user1',
+	'role created with ACCOUNT LOCK can not log in',
+	expected_stderr => qr/the account is locking/);
+$ENV{"PGPASSWORD"} = 'pw2';
+$node->connect_fails(
+	'user=lock_user2',
+	'role altered to ACCOUNT LOCK can not log in',
+	expected_stderr => qr/the account is locking/);
+
+reset_pg_hba($node, 'trust');
+$node->safe_psql('postgres', "ALTER USER lock_user1 ACCOUNT UNLOCK;");
+reset_pg_hba($node, 'scram-sha-256');
+test_login($node, 'lock_user1', 'pw1', 0);
 
 # cleanup
 reset_pg_hba($node, 'trust');
@@ -822,9 +775,13 @@ $node->safe_psql(
     DROP USER profile_user2;
     DROP USER profile_user3;
     DROP USER profile_user4;
+    DROP USER lock_user1;
+    DROP USER lock_user2;
     DROP PROFILE myprofile1;
     DROP PROFILE myprofile2;
     DROP PROFILE myprofile3;
     DROP PROFILE myprofile4;
     ALTER PROFILE pg_default LIMIT FAILED_LOGIN_ATTEMPTS -2 PASSWORD_LOCK_TIME -2 PASSWORD_REUSE_MAX -2;"
 );
+
+done_testing();
