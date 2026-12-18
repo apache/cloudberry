@@ -124,7 +124,6 @@ extern Size MemoryContextGetCurrentUsage(MemoryContext context);
 extern Size MemoryContextGetPeakUsage(MemoryContext context);
 extern void MemoryContextStartMemTracking(MemoryContext context);
 extern Size MemoryContextSetPeakUsage(MemoryContext context, Size nbytes);
-extern void MemoryContextRebindMemTrackers(MemoryContext cxt, MemoryContext new_parent);
 
 #define MemoryContextDelete(context)    (MemoryContextDeleteImpl(context, __FILE__, PG_FUNCNAME_MACRO, __LINE__))
 extern void MemoryContextDeleteImpl(MemoryContext context, const char* sfile, const char *func, int sline);
@@ -177,6 +176,8 @@ DecMemAllocForTracker(MemoryContext cxt, Size mem_diff)
 	t = cxt->memTracker;
 	while (t)
 	{
+		Assert(t->currentUsage >= mem_diff);
+
 		t->currentUsage -= mem_diff;
 		t = t->parent;
 	}
