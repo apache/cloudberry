@@ -224,7 +224,7 @@ ExecInitNode(Plan *node, EState *estate, int eflags)
 		nodecxt = AllocSetContextCreate(CurrentMemoryContext,
 										"executor node",
 										ALLOCSET_SMALL_SIZES);
-		MemoryContextStartMemTracking(nodecxt);
+		MemoryContextDeclareAccountingRoot(nodecxt);
 		oldcxt = MemoryContextSwitchTo(nodecxt);
 	}
 
