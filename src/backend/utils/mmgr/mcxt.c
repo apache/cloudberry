@@ -2047,11 +2047,11 @@ pchomp(const char *in)
 }
 
 /*
- * MemoryContextStartMemTracking
+ * MemoryContextDeclareAccountingRoot
  *		Initialize the memory allocator tracker for given context (idempotent).
  */
 void
-MemoryContextStartMemTracking(MemoryContext context)
+MemoryContextDeclareAccountingRoot(MemoryContext context)
 {
 	MemCxtSubtreeAllocTracker *tracker = NULL;
 	Size alreadyAllocSz;
@@ -2070,12 +2070,12 @@ MemoryContextStartMemTracking(MemoryContext context)
 }
 
 /*
- * MemoryContextGetPeakUsage
+ * MemoryContextGetPeakSpace
  *      Return peak number of bytes occupied by context and all its descendants.
  *      Context has to own tracker
  */
 Size
-MemoryContextGetPeakUsage(MemoryContext context)
+MemoryContextGetPeakSpace(MemoryContext context)
 {
 	MemoryContextIsValidTrackerOwner(context);
 
@@ -2083,7 +2083,7 @@ MemoryContextGetPeakUsage(MemoryContext context)
 }
 
 /*
- * MemoryContextSetPeakUsage
+ * MemoryContextSetPeakSpace
  *		Resets the peak usage statistic to the memory currently occupied or
  *		the specified value, whichever is greater.  Returns the former peak
  *		space value.
@@ -2092,7 +2092,7 @@ MemoryContextGetPeakUsage(MemoryContext context)
  * restore the overall maximum.
  */
 Size
-MemoryContextSetPeakUsage(MemoryContext context, Size nbytes)
+MemoryContextSetPeakSpace(MemoryContext context, Size nbytes)
 {
 	Size oldPeak = 0;
 
@@ -2106,12 +2106,12 @@ MemoryContextSetPeakUsage(MemoryContext context, Size nbytes)
 }
 
 /*
- * MemoryContextGetCurrentUsage
+ * MemoryContextGetCurrentSpace
  *      Return current number of bytes occupied by context and all its descendants.
  *      Context has to own tracker
  */
 Size
-MemoryContextGetCurrentUsage(MemoryContext context)
+MemoryContextGetCurrentSpace(MemoryContext context)
 {
 	MemoryContextIsValidTrackerOwner(context);
 

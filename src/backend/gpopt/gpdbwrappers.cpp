@@ -2559,9 +2559,9 @@ gpdb::GPDBAllocSetContextCreate()
 								  ALLOCSET_DEFAULT_SIZES);
 		/*
 		 * Declare it as accounting root so that we can call
-		 * MemoryContextGetCurrentUsage() on it.
+		 * MemoryContextGetCurrentSpace() on it.
 		 */
-		MemoryContextStartMemTracking(cxt);
+		MemoryContextDeclareAccountingRoot(cxt);
 
 		return cxt;
 	}

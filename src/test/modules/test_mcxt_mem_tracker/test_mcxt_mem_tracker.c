@@ -39,7 +39,7 @@ PG_FUNCTION_INFO_V1(check_alloc_and_free_for_context_types);
 static void
 start_peak_usage_and_validate(MemoryContext cxt, Size expected_size)
 {
-	MemoryContextStartMemTracking(cxt);
+	MemoryContextDeclareAccountingRoot(cxt);
 	Assert(cxt->mem_allocated > 0);
 	Assert(cxt->memTracker != NULL);
 	Assert(cxt->memTracker->owner == cxt);
