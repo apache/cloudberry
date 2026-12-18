@@ -38,10 +38,13 @@ if ($^O ne 'darwin' && $^O ne 'MSWin32')
 
 my $node = PostgreSQL::Test::Cluster->new('main');
 $node->init;
+# Cloudberry: BLCKSZ is 32kB, so '256kB' would be 8 buffers, below the
+# minimum of 16.  Give shared_buffers in buffers, the 32 that upstream's
+# '256kB' means with 8kB blocks.
 $node->append_conf(
 	'postgresql.conf', qq{
 debug_io_direct = 'data,wal,wal_init'
-shared_buffers = '256kB' # tiny to force I/O
+shared_buffers = 32 # tiny to force I/O
 wal_level = replica # minimal runs out of shared_buffers when set so tiny
 });
 $node->start;
