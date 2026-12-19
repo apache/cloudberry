@@ -2655,6 +2655,44 @@ select count(*) from c c1 join (select b, count(*) n from c where b > 5 group by
    400
 (1 row)
 
+-- nor if the other reference is in a UNION ALL branch that turns out empty:
+-- the one left is not shared
+explain (costs off)
+with c as (select b, count(*) n from cte_auto group by b)
+select count(*), sum(n) from (
+  select c.n from c join cte_auto t on c.b = t.a where 0 != 0
+  union all
+  select c.n from c join cte_auto t on c.b = t.a) s;
+                                        QUERY PLAN                                        
+------------------------------------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Partial Aggregate
+               ->  Hash Join
+                     Hash Cond: (t.a = c.b)
+                     ->  Seq Scan on cte_auto t
+                     ->  Hash
+                           ->  Subquery Scan on c
+                                 ->  Finalize HashAggregate
+                                       Group Key: cte_auto.b
+                                       ->  Redistribute Motion 3:3  (slice2; segments: 3)
+                                             Hash Key: cte_auto.b
+                                             ->  Streaming Partial HashAggregate
+                                                   Group Key: cte_auto.b
+                                                   ->  Seq Scan on cte_auto
+ Optimizer: Postgres query optimizer
+(16 rows)
+
+with c as (select b, count(*) n from cte_auto group by b)
+select count(*), sum(n) from (
+  select c.n from c join cte_auto t on c.b = t.a where 0 != 0
+  union all
+  select c.n from c join cte_auto t on c.b = t.a) s;
+ count | sum 
+-------+-----
+     9 | 900
+(1 row)
+
 -- a CTE whose result isn't spread across the segments is not shared: here one
 -- reference is executed in the QD, because of the volatile function, and the
 -- other in the segments, and they couldn't share a Shared Scan

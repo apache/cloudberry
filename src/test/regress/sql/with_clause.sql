@@ -548,6 +548,19 @@ with c as (select a, b from cte_auto)
 select count(*) from c c1 join (select b, count(*) n from c where b > 5 group by b) s on c1.b = s.b;
 with c as (select a, b from cte_auto)
 select count(*) from c c1 join (select b, count(*) n from c where b > 5 group by b) s on c1.b = s.b;
+-- nor if the other reference is in a UNION ALL branch that turns out empty:
+-- the one left is not shared
+explain (costs off)
+with c as (select b, count(*) n from cte_auto group by b)
+select count(*), sum(n) from (
+  select c.n from c join cte_auto t on c.b = t.a where 0 != 0
+  union all
+  select c.n from c join cte_auto t on c.b = t.a) s;
+with c as (select b, count(*) n from cte_auto group by b)
+select count(*), sum(n) from (
+  select c.n from c join cte_auto t on c.b = t.a where 0 != 0
+  union all
+  select c.n from c join cte_auto t on c.b = t.a) s;
 -- a CTE whose result isn't spread across the segments is not shared: here one
 -- reference is executed in the QD, because of the volatile function, and the
 -- other in the segments, and they couldn't share a Shared Scan

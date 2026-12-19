@@ -3654,8 +3654,11 @@ set_cte_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
 			 * in this query level that would be shared, one that has been
 			 * shared already, or one in another query level. Those in other
 			 * levels are planned separately, so we can't tell yet whether
-			 * they will be shared; if none is, create_ctescan_plan() doesn't
-			 * share this one after all.
+			 * they will be shared, and a reference may also be left out of
+			 * the plan, e.g. in a UNION ALL branch that turns out empty; if
+			 * no other one is shared in the end,
+			 * unshare_single_auto_shared_scans() doesn't share this one after
+			 * all.
 			 */
 			if (!is_shared && root->config->cte_sharing_auto &&
 				!query_can_stop_early(root) &&

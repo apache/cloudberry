@@ -119,6 +119,13 @@ typedef struct ApplyShareInputContext
 	List	   *curr_rtable;
 
 	/*
+	 * ShareInputScans that create_ctescan_plan() made for CTE references
+	 * shared because they have no quals to push down. Used by
+	 * unshare_single_auto_shared_scans().
+	 */
+	List	   *auto_shared_scans;
+
+	/*
 	 * Populated in dag_to_tree() (or collect_shareinput_producers() for ORCA),
 	 * used in replace_shareinput_targetlists()
 	 */
