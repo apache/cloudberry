@@ -1775,14 +1775,23 @@ Feature: Incrementally analyze the database
         And the user runs "dropdb schema_with_temp_table"
         And the user drops the named connection "default"
 
-    # needs_fix: analyzedb: do not escape identifiers with pg.escape_string (#1639 0977ac5d4ef)
-    @needs_fix
     Scenario: analyzedb can handle the table name with special utf-8 characters.
         Given database "special_encoding_db" is dropped and recreated
         And the user connects to "special_encoding_db" with named connection "default"
         And the user executes "CREATE TEMP TABLE spiegelungssätze (c1 int) DISTRIBUTED BY (c1)" with named connection "default"
+        And the user executes "CREATE TABLE öffentlich (c1 int) DISTRIBUTED BY (c1)" with named connection "default"
+        And the user executes "CREATE SCHEMA schöma" with named connection "default"
+        And the user executes "CREATE TABLE schöma.таблица (c1 int) DISTRIBUTED BY (c1)" with named connection "default"
         When the user runs "analyzedb -a -d special_encoding_db"
         Then analyzedb should return a return code of 0
+        And analyzedb should print "finished analyze public."öffentlich"" escaped to stdout
+        And analyzedb should print "finished analyze "schöma"."таблица"" escaped to stdout
+        And analyzedb should print "Analyzed (\d+) out of \1 table\(s\) or partition\(s\) successfully" to stdout
+        When the user runs "analyzedb -a -d special_encoding_db -s schöma"
+        Then analyzedb should return a return code of 0
+        And analyzedb should print "finished analyze "schöma"."таблица"" escaped to stdout
+        And analyzedb should print "Analyzed (\d+) out of \1 table\(s\) or partition\(s\) successfully" to stdout
+        And the user drops the named connection "default"
 
     Scenario: analyzedb finds materialized views
         Given  a materialized view "public.mv_test_view" exists on table "pg_class"

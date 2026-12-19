@@ -2918,11 +2918,16 @@ create table part_aoco(a int, b int) with (compresstype=zlib,compresslevel=5,blo
 		 partition p2_ao start (10) end (20) with (appendonly=true, orientation=row),
 		 partition p3_new_relopt start (20) end (30) with (compresstype=zstd, compresslevel=3),
 		 default partition def);
-ERROR:  unrecognized parameter "compresstype"
 select c.relname, am.amname, c.reloptions from pg_partition_tree('part_aoco') as t join pg_class c on (t.relid::oid = c.oid) left join pg_am am on (c.relam = am.oid);
-ERROR:  relation "part_aoco" does not exist
-LINE 1: ...e, am.amname, c.reloptions from pg_partition_tree('part_aoco...
-                                                             ^
+            relname            |  amname   |                     reloptions                      
+-------------------------------+-----------+-----------------------------------------------------
+ part_aoco                     | ao_column | {compresstype=zlib,compresslevel=5,blocksize=65536}
+ part_aoco_1_prt_def           | ao_column | {compresstype=zlib,compresslevel=5,blocksize=65536}
+ part_aoco_1_prt_p1_heap       | heap      | 
+ part_aoco_1_prt_p2_ao         | ao_row    | 
+ part_aoco_1_prt_p3_new_relopt | ao_column | {blocksize=65536,compresstype=zstd,compresslevel=3}
+(5 rows)
+
 reset default_table_access_method;
 -- cleanup
 drop table part_ao;
@@ -2930,4 +2935,3 @@ drop table part_heap1;
 drop table part_heap2;
 ERROR:  table "part_heap2" does not exist
 drop table part_aoco;
-ERROR:  table "part_aoco" does not exist

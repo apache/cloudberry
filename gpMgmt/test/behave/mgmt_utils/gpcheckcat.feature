@@ -198,8 +198,6 @@ Feature: gpcheckcat tests
         And the user runs "dropdb owner_db2"
         And the path "gpcheckcat.repair.*" is removed from current working directory
 
-    # needs_fix: gpcheckcat fixes (#1639 0bfc1d76642)
-    @needs_fix
     Scenario: gpcheckcat should report and repair owner errors on appendonly tables and its indexes
         Given database "owner_db" is dropped and recreated
           And the path "gpcheckcat.repair.*" is removed from current working directory
@@ -400,7 +398,7 @@ Feature: gpcheckcat tests
         Given database "extra_db" is dropped and recreated
         And the path "gpcheckcat.repair.*" is removed from current working directory
         And the user runs "psql extra_db -c "CREATE TABLE foo(i int)""
-        Then The user runs sql "set allow_system_table_mods=true;delete from pg_class where relname='foo'" in "extra_db" on first primary segment
+        Then the user runs sql "set allow_system_table_mods=true;delete from pg_class where relname='foo'" in "extra_db" on first primary segment
         And the user runs "psql extra_db -c "drop table if exists foo""
         Then the user runs "gpcheckcat -R missing_extraneous extra_db"
         Then gpcheckcat should return a return code of 3
@@ -433,7 +431,7 @@ Feature: gpcheckcat tests
         Given database "extra_gr_db" is dropped and recreated
         And the path "repair_dir" is removed from current working directory
         And the user runs "psql extra_gr_db -c "CREATE TABLE foo(i int)""
-        Then The user runs sql "set allow_system_table_mods=true;delete from pg_class where relname='foo'" in "extra_gr_db" on first primary segment
+        Then the user runs sql "set allow_system_table_mods=true;delete from pg_class where relname='foo'" in "extra_gr_db" on first primary segment
         And the user runs "psql extra_gr_db -c "drop table if exists foo""
         Then the user runs "gpcheckcat -R missing_extraneous -E -g repair_dir extra_gr_db"
         Then gpcheckcat should return a return code of 1
@@ -470,7 +468,7 @@ Feature: gpcheckcat tests
         And the user runs "psql timestamp_db -f test/behave/mgmt_utils/steps/data/gpcheckcat/create_aoco_table.sql"
         And the user runs sql file "test/behave/mgmt_utils/steps/data/gpcheckcat/create_inconsistent_gpfastsequence.sql" in "timestamp_db" on all the segments
         And the user runs "psql timestamp_db -c "CREATE TABLE foo(i int)""
-        Then The user runs sql "set allow_system_table_mods=true;delete from pg_class where relname='foo'" in "timestamp_db" on first primary segment
+        Then the user runs sql "set allow_system_table_mods=true;delete from pg_class where relname='foo'" in "timestamp_db" on first primary segment
         And the user runs "psql timestamp_db -c "drop table if exists foo""
         Then the user runs "gpcheckcat timestamp_db"
         Then gpcheckcat should return a return code of 3
@@ -755,8 +753,6 @@ Feature: gpcheckcat tests
             | attrname   | tablename          |
             | relname    | pg_class           |
 
-    # needs_fix: gpcheckcat fixes (#1639 0bfc1d76642)
-    @needs_fix
     Scenario: gpcheckcat should discover missing attributes of pg_description and pg_shdescription catalogue table without errors
         Given database "miss_attr_db5" is dropped and recreated
         And there is a "heap" table "public.heap_table" in "miss_attr_db5" with data and description
@@ -791,13 +787,6 @@ Feature: gpcheckcat tests
         And the user runs "dropdb all_good"
 
 
-    # The first half needs a postmaster started with gp_role=utility to reject
-    # non-utility connections ("System was started in single node mode - only
-    # utility mode connections are allowed").  Greenplum does that in
-    # InitPostgres(); Cloudberry dropped the check, so the connection succeeds
-    # and gpcheckcat returns 0.  Kept aligned with upstream so the scenario can
-    # be enabled once the check is restored.
-    @not_implemented
     Scenario: validate session GUC passed with -x is set
         Given the database is not running
           And the user runs "gpstart -ma"
@@ -811,8 +800,6 @@ Feature: gpcheckcat tests
           And "gpstop -m" should return a return code of 0
           And the user runs "gpstart -a"
 
-    # needs_fix: gpcheckcat fixes (#1639 0bfc1d76642)
-    @needs_fix
     Scenario: Validate if gpecheckcat throws error when there are tables created using mix distribution policy
         Given database "hashops_db" is dropped and recreated
         And the user runs "psql hashops_db -f test/behave/mgmt_utils/steps/data/gpcheckcat/create_legacy_hash_ops_tables.sql"
@@ -830,8 +817,6 @@ Feature: gpcheckcat tests
         And gpcheckcat should print "PASSED" to stdout
         And the user runs "dropdb hashops_db"
 
-    # needs_fix: gpcheckcat fixes (#1639 0bfc1d76642)
-    @needs_fix
     Scenario: Validate if gpcheckcat throws error when GUC gp_use_legacy_hashops is on and there are non legacy tables
         Given database "hashops_db" is dropped and recreated
         And the user runs "psql hashops_db -f test/behave/mgmt_utils/steps/data/gpcheckcat/create_non_legacy_hashops_tables.sql"
@@ -848,8 +833,6 @@ Feature: gpcheckcat tests
         And gpcheckcat should print "Please run the gpcheckcat.distpolicy.sql file to list the tables." to stdout
         And the user runs "dropdb hashops_db"
 
-      # needs_fix: gpcheckcat fixes (#1639 0bfc1d76642)
-      @needs_fix
       Scenario: Validate if gpcheckcat succeeds when GUC gp_use_legacy_hashops is on and there are legacy tables
         Given database "hashops_db" is dropped and recreated
         And the user runs "psql hashops_db -f test/behave/mgmt_utils/steps/data/gpcheckcat/create_legacy_hash_ops_tables.sql"
@@ -863,8 +846,6 @@ Feature: gpcheckcat tests
          And gpcheckcat should print "PASSED" to stdout
         And the user runs "dropdb hashops_db"
 
-    # needs_fix: gpcheckcat fixes (#1639 0bfc1d76642)
-    @needs_fix
     Scenario: Validate if gpcheckcat throws error when GUC gp_use_legacy_hashops is off and there are legacy tables
         Given database "hashops_db" is dropped and recreated
         And the user runs "psql hashops_db -f test/behave/mgmt_utils/steps/data/gpcheckcat/create_legacy_hash_ops_tables.sql"
@@ -892,14 +873,10 @@ Feature: gpcheckcat tests
         And gpcheckcat should print "PASSED" to stdout
         And the user runs "dropdb hashops_db"
 
-    # needs_fix: gpcheckcat fixes (#1639 0bfc1d76642)
-    @needs_fix
     Scenario: gpcheckcat -l should report mix_distribution_policy to stdout
         When the user runs "gpcheckcat -l "
         And gpcheckcat should print "mix_distribution_policy" to stdout
 
-    # needs_fix: gpcheckcat fixes (#1639 0bfc1d76642)
-    @needs_fix
     Scenario: gpcheckcat report all tables created using legacy opclass on multiple database
         Given database "hashops_db" is dropped and recreated
         And the user runs "psql hashops_db -f test/behave/mgmt_utils/steps/data/gpcheckcat/create_legacy_hash_ops_tables.sql"

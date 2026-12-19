@@ -1710,7 +1710,7 @@ add_single_dqa_hash_agg_path(PlannerInfo *root,
 			foreach(lc, output_rel->pathlist)
 			{
 				Path *oldpath = (Path *) lfirst(lc);
-				oldpath->total_cost += disable_cost;
+				oldpath->disabled_nodes++;
 			}
 		}
 		add_path(output_rel, path, root);
@@ -2273,8 +2273,12 @@ recognize_dqa_type(cdb_agg_planning_context *ctx)
 
 	if (ctx->type != INVALID_DQA)
 	{
-		/* Check that there are no non-DISTINCT aggregates mixed in. */
-		List *varnos = pull_var_clause((Node *) ctx->target->exprs,
+		/*
+		 * Check that there are no non-DISTINCT aggregates mixed in, either in
+		 * the target list or in HAVING.
+		 */
+		List *aggexprs = list_make2(ctx->target->exprs, ctx->havingQual);
+		List *varnos = pull_var_clause((Node *) aggexprs,
 									   PVC_INCLUDE_AGGREGATES |
 									   PVC_INCLUDE_WINDOWFUNCS |
 									   PVC_INCLUDE_PLACEHOLDERS);

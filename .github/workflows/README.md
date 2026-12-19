@@ -34,13 +34,14 @@ This directory contains GitHub Actions workflows for Apache Cloudberry CI/CD.
 |----------|---------|---------|
 | `build-cloudberry.yml` | Main CI: build, test, create RPMs | Push to REL_2_STABLE, PR, Manual |
 | `build-dbg-cloudberry.yml` | Debug build with assertions enabled | Push to REL_2_STABLE, PR, Manual |
-| `build-jit-cloudberry.yml` | Build with the LLVM JIT on each build image, run `installcheck-jit` under each optimizer | Push to REL_2_STABLE, PR, Manual |
+| `build-jit-cloudberry.yml` | Build with the LLVM JIT once per build image, then run `installcheck-jit` with optimizer=off and optimizer=on in parallel jobs | Push to REL_2_STABLE, PR, Manual |
 | `package-convenience-binaries.yml` | Build convenience DEB/RPM packages from an ASF-approved source release | Manual |
 | `apache-rat-audit.yml` | License header compliance check | Push, PR |
 | `coverity.yml` | Static code analysis with Coverity | Weekly, Manual |
 | `sonarqube.yml` | Code quality analysis with SonarQube | Push to main |
 | `sqlancer-cloudberry.yml` | Fuzzing with SQLancer on a debug build | Push, PR, Manual |
 | `tpcds-benchmark.yml` | TPC-DS on the 3 newest releases, REL_2_STABLE and main, on one runner; report in the job summary | Weekly, Manual |
+| `gporca-unit-tests.yml` | GPORCA's own CMake unit and minidump tests on every build image (Debug and RelWithDebInfo) | PR touching `src/backend/gporca`, Manual |
 | `docker-cbdb-build-containers.yml` | Build Docker images for CI | Manual |
 | `docker-cbdb-test-containers.yml` | Build test Docker images | Manual |
 

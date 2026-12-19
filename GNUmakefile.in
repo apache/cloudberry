@@ -30,7 +30,7 @@ all:
 	$(MAKE) -C contrib/try_convert all
 	$(MAKE) -C contrib/passwordcheck all
 	$(MAKE) -C contrib/pg_buffercache all
-ifeq ($(with_openssl), yes)
+ifeq ($(with_ssl), openssl)
 	$(MAKE) -C contrib/sslinfo all
 endif
 ifeq ($(enable_pax), yes)
@@ -84,7 +84,7 @@ install:
 ifeq ($(enable_pax), yes)
 	$(MAKE) -C contrib/pax_storage $@
 endif
-ifeq ($(with_openssl), yes)
+ifeq ($(with_ssl), openssl)
 	$(MAKE) -C contrib/sslinfo $@
 endif
 ifeq ($(enable_ic_udp2),yes)
@@ -120,9 +120,6 @@ clean:
 	rm -rf tmp_install/ portlock/
 # Garbage from autoconf:
 	@rm -rf autom4te.cache/
-# leap over gpAux/Makefile into subdirectories to avoid circular dependency.
-# gpAux/Makefile is the entry point for the enterprise build, which ends up
-# calling top-level configure and this Makefile
 	$(MAKE) -C gpMgmt $@
 
 # Important: distclean `src' last, otherwise Makefile.global
@@ -187,8 +184,7 @@ $(call recurse,checkprep,  src/test src/pl src/interfaces/ecpg contrib src/bin g
 # which probably indicates that we're relying on undefined behavior... we should
 # probably pull anything order-dependent out of recurse() and back into the
 # recipe body).
-ICW_TARGETS  = src/interfaces/gppc
-ICW_TARGETS += contrib/auto_explain contrib/citext contrib/btree_gin
+ICW_TARGETS  = contrib/auto_explain contrib/citext contrib/btree_gin
 ICW_TARGETS += contrib/file_fdw contrib/formatter_fixedwidth
 ICW_TARGETS += contrib/extprotocol contrib/dblink contrib/pg_trgm
 ICW_TARGETS += contrib/indexscan contrib/hstore contrib/pgcrypto
@@ -198,7 +194,7 @@ ifeq ($(enable_pax), yes)
 ICW_TARGETS += contrib/pax_storage
 endif
 # sslinfo depends on openssl
-ifeq ($(with_openssl), yes)
+ifeq ($(with_ssl), openssl)
 ICW_TARGETS += contrib/sslinfo
 endif
 ICW_TARGETS += gpcontrib gpMgmt/bin

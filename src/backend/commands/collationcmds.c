@@ -470,7 +470,7 @@ AlterCollation(AlterCollationStmt *stmt)
 		bool		replaces[Natts_pg_collation];
 		Datum		values[Natts_pg_collation];
 
-		ereport(NOTICE,
+		ereport(Gp_role == GP_ROLE_EXECUTE ? DEBUG1 : NOTICE,
 				(errmsg("changing version from %s to %s",
 						oldversion, newversion)));
 
@@ -485,7 +485,7 @@ AlterCollation(AlterCollationStmt *stmt)
 								values, nulls, replaces);
 	}
 	else
-		ereport(NOTICE,
+		ereport(Gp_role == GP_ROLE_EXECUTE ? DEBUG1 : NOTICE,
 				(errmsg("version has not changed")));
 
 	CatalogTupleUpdate(rel, &tup->t_self, tup);
@@ -496,6 +496,16 @@ AlterCollation(AlterCollationStmt *stmt)
 
 	heap_freetuple(tup);
 	table_close(rel, NoLock);
+
+	if (Gp_role == GP_ROLE_DISPATCH)
+	{
+		CdbDispatchUtilityStatement((Node *) stmt,
+									DF_CANCEL_ON_ERROR |
+									DF_WITH_SNAPSHOT |
+									DF_NEED_TWO_PHASE,
+									NIL,
+									NULL);
+	}
 
 	return address;
 }

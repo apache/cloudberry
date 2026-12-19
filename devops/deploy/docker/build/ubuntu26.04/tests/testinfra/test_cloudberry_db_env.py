@@ -76,6 +76,15 @@ def test_installed_packages(host):
         assert pkg.is_installed
 
 
+def test_xerces_c(host):
+    """
+    Xerces-C is built from source, so that the DEB can ship it instead of
+    depending on the distribution's older version, which has known CVEs.
+    """
+    assert host.file("/usr/local/xerces-c/include/xercesc/util/XercesVersion.hpp").exists
+    assert host.file("/usr/local/xerces-c/lib/libxerces-c-3.3.so").exists
+
+
 def test_user_gpadmin_exists(host):
     """
     Test if the gpadmin user exists and is configured properly.

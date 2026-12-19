@@ -107,7 +107,7 @@ SQL: with v as (select 1 as one) select one from v union all select one from v u
             <dxl:Ident ColId="2" ColName="one" TypeMdid="0.23.1.0"/>
           </dxl:ProjElem>
         </dxl:ProjList>
-        <dxl:CTEProducer CTEId="0" Columns="1">
+        <dxl:CTEProducer CTEId="0" Columns="1" ColIdxMap="0">
           <dxl:Properties>
             <dxl:Cost StartupCost="0" TotalCost="0.000006" Rows="1.000000" Width="1"/>
           </dxl:Properties>

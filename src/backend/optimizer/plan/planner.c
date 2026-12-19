@@ -322,6 +322,7 @@ planner(Query *parse, const char *query_string, int cursorOptions,
 {
 	PlannedStmt *result;
 	instr_time	starttime, endtime;
+	bool		log_optimization_time = gp_log_optimization_time;
 	OptimizerOptions *optimizer_options;
 
 	optimizer_options = palloc(sizeof(OptimizerOptions));
@@ -349,12 +350,12 @@ planner(Query *parse, const char *query_string, int cursorOptions,
 	}
 	if (planner_hook)
 	{
-		if (gp_log_optimization_time)
+		if (log_optimization_time)
 			INSTR_TIME_SET_CURRENT(starttime);
 
 		result = (*planner_hook) (parse, query_string, cursorOptions, boundParams, optimizer_options);
 
-		if (gp_log_optimization_time)
+		if (log_optimization_time)
 		{
 			INSTR_TIME_SET_CURRENT(endtime);
 			INSTR_TIME_SUBTRACT(endtime, starttime);
@@ -384,6 +385,9 @@ standard_planner(Query *parse, const char *query_string, int cursorOptions,
 	PlannerConfig *config;
 	instr_time		starttime;
 	instr_time		endtime;
+	bool			log_optimization_time = gp_log_optimization_time;
+
+	INSTR_TIME_SET_ZERO(starttime);
 
 	/*
 	 * Use ORCA only if it is enabled and we are in a master QD process.
@@ -418,7 +422,7 @@ standard_planner(Query *parse, const char *query_string, int cursorOptions,
 		}
 #endif
 
-		if (gp_log_optimization_time)
+		if (log_optimization_time)
 			INSTR_TIME_SET_CURRENT(starttime);
 
 #ifdef USE_ORCA
@@ -430,7 +434,7 @@ standard_planner(Query *parse, const char *query_string, int cursorOptions,
 		result = NULL;
 #endif
 
-		if (gp_log_optimization_time)
+		if (log_optimization_time)
 		{
 			INSTR_TIME_SET_CURRENT(endtime);
 			INSTR_TIME_SUBTRACT(endtime, starttime);
@@ -448,7 +452,7 @@ standard_planner(Query *parse, const char *query_string, int cursorOptions,
 	 * Fall back to using the PostgreSQL planner in case Orca didn't run (in
 	 * utility mode or on a segment) or if it didn't produce a plan.
 	 */
-	if (gp_log_optimization_time)
+	if (log_optimization_time)
 		INSTR_TIME_SET_CURRENT(starttime);
 
 	/*
@@ -845,7 +849,7 @@ standard_planner(Query *parse, const char *query_string, int cursorOptions,
 
 	Assert(result->utilityStmt == NULL || IsA(result->utilityStmt, DeclareCursorStmt));
 
-	if (gp_log_optimization_time)
+	if (log_optimization_time)
 	{
 		INSTR_TIME_SET_CURRENT(endtime);
 		INSTR_TIME_SUBTRACT(endtime, starttime);
@@ -2703,8 +2707,18 @@ grouping_planner(PlannerInfo *root, double tuple_fraction)
 		{
 			Path	   *partial_path = (Path *) lfirst(lc);
 
-			if (CdbPathLocus_IsPartitioned(partial_path->locus) &&
-				(limit_needed(parse) || must_gather))
+			/*
+			 * A SegmentGeneralWorkers path (parallel scan of a replicated
+			 * table) is split among the workers of a segment, so like a
+			 * partitioned path it must be gathered to a single stream before
+			 * the final Limit. Otherwise the Limit would end up above the
+			 * final Motion (e.g. a Redistribute Motion for CTAS ... DISTRIBUTED
+			 * BY) and be applied once per receiving segment.
+			 */
+			if ((CdbPathLocus_IsPartitioned(partial_path->locus) &&
+				 (limit_needed(parse) || must_gather)) ||
+				(CdbPathLocus_IsSegmentGeneralWorkers(partial_path->locus) &&
+				 limit_needed(parse)))
 			{
 				CdbPathLocus locus;
 				List	   *pathkeys;
@@ -7828,6 +7842,7 @@ plan_cluster_use_sort(Oid tableOid, Oid indexOid)
 	/* Estimate the cost of seq scan + sort */
 	seqScanPath = create_seqscan_path(root, rel, NULL, 0);
 	cost_sort(&seqScanAndSortPath, root, NIL,
+			  seqScanPath->disabled_nodes,
 			  seqScanPath->total_cost, rel->tuples / numsegments, rel->reltarget->width,
 			  comparisonCost, maintenance_work_mem, -1.0);
 
@@ -7837,6 +7852,10 @@ plan_cluster_use_sort(Oid tableOid, Oid indexOid)
 									  ForwardScanDirection, false,
 									  NULL, 1.0, false);
 
+	/* Fewer disabled nodes wins; otherwise compare total cost */
+	if (seqScanAndSortPath.disabled_nodes != indexScanPath->path.disabled_nodes)
+		return (seqScanAndSortPath.disabled_nodes <
+				indexScanPath->path.disabled_nodes);
 	return (seqScanAndSortPath.total_cost < indexScanPath->path.total_cost);
 }
 
@@ -8339,19 +8358,18 @@ add_paths_to_grouping_rel(PlannerInfo *root, RelOptInfo *input_rel,
 				else
 					dNumGroups = dNumGroupsTotal;
 
-				// if (parse->hasAggs)
-					add_path(grouped_rel, (Path *)
-							 create_agg_path(root,
-											 grouped_rel,
-											 path,
-											 grouped_rel->reltarget,
-											 parse->groupClause ? AGG_SORTED : AGG_PLAIN,
-											 AGGSPLIT_FINAL_DESERIAL,
-											 false,
-											 root->processed_groupClause,
-											 havingQual,
-											 agg_final_costs,
-											 dNumGroups), root);
+				add_path(grouped_rel, (Path *)
+						 create_agg_path(root,
+										 grouped_rel,
+										 path,
+										 grouped_rel->reltarget,
+										 parse->groupClause ? AGG_SORTED : AGG_PLAIN,
+										 AGGSPLIT_FINAL_DESERIAL,
+										 false,
+										 root->processed_groupClause,
+										 havingQual,
+										 agg_final_costs,
+										 dNumGroups), root);
 #if 0
 				else
 					add_path(grouped_rel, (Path *)
@@ -8599,7 +8617,7 @@ add_paths_to_grouping_rel(PlannerInfo *root, RelOptInfo *input_rel,
 			foreach(lc, grouped_rel->pathlist)
 			{
 				Path *path = (Path *) lfirst(lc);
-				path->total_cost += disable_cost;
+				path->disabled_nodes++;
 			}
 		}
 
@@ -9913,6 +9931,7 @@ create_partial_window_path(PlannerInfo *root,
 {
 	PathTarget *window_target;
 	ListCell   *l;
+	List	   *topqual = NIL;
 
 	window_target = input_target;
 
@@ -9922,6 +9941,7 @@ create_partial_window_path(PlannerInfo *root,
 		List	   *window_pathkeys;
 		int			presorted_keys;
 		bool		is_sorted;
+		bool		topwindow;
 
 		window_pathkeys = make_pathkeys_for_window(root,
 												   wc,
@@ -9959,10 +9979,20 @@ create_partial_window_path(PlannerInfo *root,
 			window_target = output_target;
 		}
 
+		/*
+		 * As in create_one_window_path(), mark the last window as the
+		 * top-level one and give it the run conditions of the windows below
+		 * as a qual.
+		 */
+		topwindow = foreach_current_index(l) == list_length(activeWindows) - 1;
+
+		if (!topwindow)
+			topqual = list_concat(topqual, wc->runCondition);
+
 		path = (Path *)
 			create_windowagg_path(root, window_rel, path, window_target,
 								  wflists->windowFuncs[wc->winref],
-								  wc, NULL, false);
+								  wc, topwindow ? topqual : NIL, topwindow);
 	}
 
 	add_partial_path(window_rel, path);

@@ -73,10 +73,15 @@ CParseHandlerPhysicalCTEProducer::StartElement(
 			m_parse_handler_mgr->GetDXLMemoryManager(), attrs, EdxltokenColumns,
 			EdxltokenPhysicalCTEProducer);
 
-	ULongPtrArray *output_colidx_map =
-		CDXLOperatorFactory::ExtractConvertValuesToArray(
-			m_parse_handler_mgr->GetDXLMemoryManager(), attrs, EdxltokenColIdxmap,
-			EdxltokenPhysicalCTEProducer);
+	// Cloudberry: ColIdxMap is optional.  The serializer writes it only when
+	// there is a map, and minidumps from before 12754e3b334 have none.
+	ULongPtrArray *output_colidx_map = nullptr;
+	if (nullptr != attrs.getValue(CDXLTokens::XmlstrToken(EdxltokenColIdxmap)))
+	{
+		output_colidx_map = CDXLOperatorFactory::ExtractConvertValuesToArray(
+			m_parse_handler_mgr->GetDXLMemoryManager(), attrs,
+			EdxltokenColIdxmap, EdxltokenPhysicalCTEProducer);
+	}
 
 	m_dxl_node = GPOS_NEW(m_mp) CDXLNode(
 		m_mp,

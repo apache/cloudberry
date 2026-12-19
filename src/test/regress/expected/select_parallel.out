@@ -308,19 +308,20 @@ alter table tenk2 set (parallel_workers = 0);
 explain (costs off)
 	select count(*) from tenk1 where (two, four) not in
 	(select hundred, thousand from tenk2 where thousand > 100);
-                                         QUERY PLAN                                         
---------------------------------------------------------------------------------------------
- Aggregate
+                                            QUERY PLAN                                            
+--------------------------------------------------------------------------------------------------
+ Finalize Aggregate
    ->  Gather Motion 12:1  (slice1; segments: 12)
-         ->  Nested Loop Left Anti Semi (Not-In) Join
-               Join Filter: ((tenk1.two = tenk2.hundred) AND (tenk1.four = tenk2.thousand))
-               ->  Parallel Seq Scan on tenk1
-               ->  Materialize
-                     ->  Broadcast Motion 3:12  (slice2; segments: 3)
-                           ->  Seq Scan on tenk2
-                                 Filter: (thousand > 100)
+         ->  Partial Aggregate
+               ->  Nested Loop Left Anti Semi (Not-In) Join
+                     Join Filter: ((tenk1.two = tenk2.hundred) AND (tenk1.four = tenk2.thousand))
+                     ->  Parallel Seq Scan on tenk1
+                     ->  Materialize
+                           ->  Broadcast Motion 3:12  (slice2; segments: 3)
+                                 ->  Seq Scan on tenk2
+                                       Filter: (thousand > 100)
  Optimizer: Postgres query optimizer
-(10 rows)
+(11 rows)
 
 select count(*) from tenk1 where (two, four) not in
 	(select hundred, thousand from tenk2 where thousand > 100);

@@ -2362,10 +2362,16 @@ lreplace:
 			 *
 			 * NULL insert_destrel means that the move failed to occur, that
 			 * is, the update failed, so no need to anything in that case.
+			 *
+			 * AFTER ROW triggers are not fired on append-optimized
+			 * tables, because the old tuple can't be fetched by its TID.
+			 * Skip them here too when the source partition is one, as the
+			 * delete+insert path did before.
 			 */
 			if (insert_destrel &&
 				resultRelInfo->ri_TrigDesc &&
-				resultRelInfo->ri_TrigDesc->trig_update_after_row)
+				resultRelInfo->ri_TrigDesc->trig_update_after_row &&
+				!RelationIsNonblockRelation(resultRelInfo->ri_RelationDesc))
 				ExecCrossPartitionUpdateForeignKey(context,
 												   resultRelInfo,
 												   insert_destrel,

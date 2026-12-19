@@ -62,6 +62,12 @@ set local enable_parallel_semi_join = off;
 set local enable_parallel_dedup_semi_reverse_join = off;
 explain (costs off)
 select sum(foo.a) from foo where exists (select 1 from bar where foo.a = bar.b);
+-- Planning the parallel dedup path must not hold an exclusive catalog lock.
+SELECT coalesce(bool_or(mode = 'AccessExclusiveLock'), false) AS exclusive_lock
+FROM pg_locks
+WHERE pid = pg_backend_pid()
+  AND relation = 'pg_catalog.gp_segment_configuration'::regclass
+  AND granted;
 select sum(foo.a) from foo where exists (select 1 from bar where foo.a = bar.b);
 
 -- Parallel DEDUP_SEMI_REVERSE
@@ -70,6 +76,12 @@ set local enable_parallel_dedup_semi_reverse_join = on;
 set local enable_parallel_dedup_semi_join = on;
 explain (costs off)
 select sum(foo.a) from foo where exists (select 1 from bar where foo.a = bar.b);
+-- Planning the reverse parallel dedup path must not hold an exclusive catalog lock.
+SELECT coalesce(bool_or(mode = 'AccessExclusiveLock'), false) AS exclusive_lock
+FROM pg_locks
+WHERE pid = pg_backend_pid()
+  AND relation = 'pg_catalog.gp_segment_configuration'::regclass
+  AND granted;
 select sum(foo.a) from foo where exists (select 1 from bar where foo.a = bar.b);
 
 -- Parallel oblivious
@@ -1194,6 +1206,85 @@ select count(*) from (pj_t1 full join pj_t2 using (id)) fj inner join pj_t3 usin
 explain(costs off, locus)
 select count(*) from (pj_t1 full join pj_t2 using (id)) fj full join pj_t3 using (id);
 
+abort;
+
+--
+-- Parallel Append must not get a child that contains a Motion. Each child
+-- runs in only some of the workers, but the Motion sends rows to all of them,
+-- so the rows for a worker that never ran the child were lost.
+--
+begin;
+create table pa_rand(id int, grp int, score int) using ao_row distributed randomly;
+create table pa_repl(id int, grp int, score int) using ao_row distributed replicated;
+insert into pa_rand select g, g % 7, g % 50 from generate_series(1, 2000) g;
+insert into pa_repl select * from pa_rand;
+analyze pa_rand;
+analyze pa_repl;
+set local optimizer = off;
+set local enable_parallel = on;
+set local parallel_setup_cost = 0;
+set local min_parallel_table_scan_size = 0;
+set local max_parallel_workers_per_gather = 2;
+explain(costs off)
+select count(*) from (
+  select id from (select id, row_number() over (partition by grp order by score desc, id) as rn from pa_rand) s where rn <= 3
+  union all
+  select id from (select id, row_number() over (partition by grp order by score desc, id) as rn from pa_repl) s where rn <= 3) z;
+select count(*) from (
+  select id from (select id, row_number() over (partition by grp order by score desc, id) as rn from pa_rand) s where rn <= 3
+  union all
+  select id from (select id, row_number() over (partition by grp order by score desc, id) as rn from pa_repl) s where rn <= 3) z;
+abort;
+
+--
+-- A window function over a parallel scan of a replicated table must not run
+-- on the scan directly: each worker sees only part of every partition. The
+-- rows have to be redistributed on the PARTITION BY keys first.
+--
+begin;
+create table pw_repl(k int, x int) using heap with (parallel_workers = 2) distributed replicated;
+create table pw_key(k int) using heap distributed by (k);
+insert into pw_repl select g % 10, g from generate_series(1, 100000) g;
+insert into pw_key select generate_series(0, 9);
+analyze pw_repl;
+analyze pw_key;
+set local optimizer = off;
+set local enable_parallel = on;
+set local parallel_setup_cost = 0;
+set local min_parallel_table_scan_size = 0;
+set local max_parallel_workers_per_gather = 2;
+explain(costs off)
+select count(*), max(rk)
+from (select k, rank() over (partition by k order by x) as rk from pw_repl) w join pw_key using (k);
+select count(*), max(rk)
+from (select k, rank() over (partition by k order by x) as rk from pw_repl) w join pw_key using (k);
+-- GROUP BY over the parallel replicated scan must not leave partial groups either
+select count(*), min(c), max(c) from (select k, count(*) c from pw_repl group by k) g;
+set local enable_parallel = off;
+select count(*), max(rk)
+from (select k, rank() over (partition by k order by x) as rk from pw_repl) w join pw_key using (k);
+abort;
+
+--
+-- CTAS ... ORDER BY ... LIMIT from a parallel scan of a replicated table.
+-- The SegmentGeneralWorkers path must be gathered before the Limit, and the
+-- Limit must run below the Redistribute Motion to the target distribution;
+-- otherwise every receiving segment applies the Limit and we get
+-- numsegments * LIMIT rows.
+--
+begin;
+create table rt_limit(x int) with(parallel_workers=2) distributed replicated;
+insert into rt_limit select i from generate_series(1, 100000) i;
+analyze rt_limit;
+set local optimizer = off;
+set local enable_parallel = on;
+set local parallel_setup_cost = 0;
+set local min_parallel_table_scan_size = 0;
+set local max_parallel_workers_per_gather = 2;
+explain (costs off)
+create table rt_limit_ctas as select x from rt_limit order by x limit 50 distributed by (x);
+create table rt_limit_ctas as select x from rt_limit order by x limit 50 distributed by (x);
+select count(*), count(distinct x), min(x), max(x) from rt_limit_ctas;
 abort;
 
 -- start_ignore

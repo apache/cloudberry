@@ -1156,9 +1156,10 @@ CDXLOperatorFactory::MakeDXLAggFunc(CDXLMemoryManager *dxl_memory_manager,
 	BOOL is_distinct = ExtractConvertAttrValueToBool(dxl_memory_manager, attrs,
 													 EdxltokenAggrefDistinct,
 													 EdxltokenScalarAggref);
-	BOOL is_agg_star = ExtractConvertAttrValueToBool(dxl_memory_manager, attrs,
-		EdxltokenAggrefIsAggStar,
-		EdxltokenScalarAggref);
+	// Cloudberry: optional, as minidumps from before AggStar have none
+	BOOL is_agg_star = ExtractConvertAttrValueToBool(
+		dxl_memory_manager, attrs, EdxltokenAggrefIsAggStar,
+		EdxltokenScalarAggref, true /*is_optional*/, false /*default_value*/);
 	BOOL is_presorted = ExtractConvertAttrValueToBool(
 		dxl_memory_manager, attrs, EdxltokenAggrefIsPresorted,
 		EdxltokenScalarAggref, true /*is_optional*/, false /*default_value*/);
@@ -1644,9 +1645,13 @@ CDXLOperatorFactory::MakeDXLTableDescr(CDXLMemoryManager *dxl_memory_manager,
 		dxl_memory_manager, attrs, EdxltokenAssignedQueryIdForTargetRel,
 		EdxltokenTableDescr, true /* is_optional */, UNASSIGNED_QUERYID);
 
+	ULONG security_quals_id = ExtractConvertAttrValueToUlong(
+		dxl_memory_manager, attrs, EdxltokenSecurityQualsId,
+		EdxltokenTableDescr, true /* is_optional */, NO_SECURITY_QUALS_ID);
+
 	return GPOS_NEW(mp)
 		CDXLTableDescr(mp, mdid, mdname, user_id, lockmode, acl_mode,
-					   assigned_query_id_for_target_rel);
+					   assigned_query_id_for_target_rel, security_quals_id);
 }
 
 //---------------------------------------------------------------------------

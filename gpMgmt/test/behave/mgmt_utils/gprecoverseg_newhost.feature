@@ -36,6 +36,9 @@ Feature: gprecoverseg tests involving migrating to a new host
     Given the database is running
     And all the segments are running
     And the segments are synchronized
+    # Cloudberry: earlier scenarios leave pg_rewind logs behind; the checks
+    # below are about the logs of this recovery.
+    And all files in gpAdminLogs directory are deleted on all hosts in the cluster
     And database "gptest" exists
     And the user runs gpconfig sets guc "wal_sender_timeout" with "15s"
     And the user runs "gpstop -air"
@@ -47,7 +50,9 @@ Feature: gprecoverseg tests involving migrating to a new host
     Then gprecoverseg should return a return code of 1
 #    And pg_hba file "/data/gpdata/mirror/gpseg0/pg_hba.conf" on host "sdw2" contains entries for "sdw5"
     And check if start failed for full recovery for mirrors with hostname sdw5
-    And gpAdminLogs directory has no "pg_basebackup*" files on all segment hosts
+    # Cloudberry: gprecoverseg keeps the pg_basebackup logs of a failed
+    # recovery, as in Greenplum since cc98e79a88e.
+    And gpAdminLogs directory has "pg_basebackup*" files on sdw5
     And gpAdminLogs directory has no "pg_rewind*" files on all segment hosts
     And gpAdminLogs directory has "gpsegsetuprecovery*" files on all segment hosts
     And gpAdminLogs directory has "gpsegrecovery*" files on all segment hosts
@@ -172,7 +177,7 @@ Feature: gprecoverseg tests involving migrating to a new host
     And the cluster configuration has no segments where "hostname='sdw1' and status='u'"
     And the cluster configuration is saved for "before_recoverseg"
     And datadirs from "before_recoverseg" configuration for "sdw1" are created on "sdw5" with mode 700
-    When the user would run "gprecoverseg -a -p sdw5 --hba-hostnames" and terminate the process with SIGTERM
+    When the user would run "gprecoverseg -a -p sdw5 --hba-hostnames" and terminate the process for host "sdw5" with SIGTERM
     Then gprecoverseg should return a return code of 1
     And check if moving the mirrors from sdw1 to sdw5 failed with user termination
     And gprecoverseg should print "[WARNING]:-Recieved SIGTERM signal, terminating gprecoverseg" escaped to stdout

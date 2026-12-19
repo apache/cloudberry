@@ -20,6 +20,7 @@ class RecoveryBase(object):
         self.seg_recovery_info_list = None
         self.options = None
         self.pool = None
+        self.termination_requested = False
         try:
             self.parseargs()
         except Exception as e:
@@ -39,6 +40,7 @@ class RecoveryBase(object):
         parser.add_option('-f', '--force-overwrite', dest='forceoverwrite', action='store_true', default=False)
         parser.add_option('-l', '--log-dir', dest="logfileDirectory", type="string")
         parser.add_option('', '--era', dest="era", help="coordinator era", )
+        parser.add_option('--max-rate', type='string', dest='maxRate', metavar='<maxRate>')
 
         # Parse the command line arguments
         self.options, _ = parser.parse_args()
@@ -101,6 +103,9 @@ class RecoveryBase(object):
                 errors.append(error_obj)
         if not errors:
             sys.exit(0)
+
+        if self.termination_requested:
+            logger.warning("Recieved termination signal, stopping gpsegrecovery")
 
         str_error = recoveryinfo.serialize_list(errors)
         print(str_error, file=sys.stderr)

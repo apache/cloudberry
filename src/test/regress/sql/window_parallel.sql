@@ -210,6 +210,44 @@ select sum(salary) over (order by enroll_date range between '1 year'::interval p
 select sum(salary) over (order by enroll_date range between '1 year'::interval preceding and '1 year'::interval following
 	exclude current row), salary, enroll_date from empsalary;
 
+-- w13
+-- run condition: the top-level WindowAgg must filter out rows past it
+set enable_parallel = off;
+EXPLAIN(COSTS OFF)
+SELECT * FROM (SELECT depname, empno, salary, rank() OVER (PARTITION BY depname ORDER BY salary) AS rk
+	FROM empsalary) s WHERE rk <= 2 ORDER BY depname, empno;
+SELECT * FROM (SELECT depname, empno, salary, rank() OVER (PARTITION BY depname ORDER BY salary) AS rk
+	FROM empsalary) s WHERE rk <= 2 ORDER BY depname, empno;
+set enable_parallel = on;
+EXPLAIN(COSTS OFF)
+SELECT * FROM (SELECT depname, empno, salary, rank() OVER (PARTITION BY depname ORDER BY salary) AS rk
+	FROM empsalary) s WHERE rk <= 2 ORDER BY depname, empno;
+SELECT * FROM (SELECT depname, empno, salary, rank() OVER (PARTITION BY depname ORDER BY salary) AS rk
+	FROM empsalary) s WHERE rk <= 2 ORDER BY depname, empno;
+
+-- w14
+-- run conditions of the lower windows become a qual of the top-level one
+set enable_parallel = off;
+EXPLAIN(COSTS OFF)
+SELECT * FROM (SELECT depname, empno, salary,
+	rank() OVER (PARTITION BY depname ORDER BY salary) AS rk,
+	row_number() OVER (PARTITION BY enroll_date ORDER BY empno) AS rn
+	FROM empsalary) s WHERE rk <= 2 AND rn <= 1 ORDER BY depname, empno;
+SELECT * FROM (SELECT depname, empno, salary,
+	rank() OVER (PARTITION BY depname ORDER BY salary) AS rk,
+	row_number() OVER (PARTITION BY enroll_date ORDER BY empno) AS rn
+	FROM empsalary) s WHERE rk <= 2 AND rn <= 1 ORDER BY depname, empno;
+set enable_parallel = on;
+EXPLAIN(COSTS OFF)
+SELECT * FROM (SELECT depname, empno, salary,
+	rank() OVER (PARTITION BY depname ORDER BY salary) AS rk,
+	row_number() OVER (PARTITION BY enroll_date ORDER BY empno) AS rn
+	FROM empsalary) s WHERE rk <= 2 AND rn <= 1 ORDER BY depname, empno;
+SELECT * FROM (SELECT depname, empno, salary,
+	rank() OVER (PARTITION BY depname ORDER BY salary) AS rk,
+	row_number() OVER (PARTITION BY enroll_date ORDER BY empno) AS rn
+	FROM empsalary) s WHERE rk <= 2 AND rn <= 1 ORDER BY depname, empno;
+
 --
 -- End of test of Parallel process of Window Functions.
 --

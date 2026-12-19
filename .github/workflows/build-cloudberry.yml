@@ -28,31 +28,19 @@
 #   including handling for ignored test cases.
 #
 # Workflow Overview:
-# 1. **Check Skip**:
-#    - Dynamically determines if the workflow should run based on CI skip flags.
-#    - Evaluates the following fields for skip flags:
-#      - **Pull Request Events**: PR title and PR body.
-#      - **Push Events**: Commit message of the head commit.
-#    - Supports the following skip patterns (case-insensitive):
-#      - `[skip ci]`
-#      - `[ci skip]`
-#      - `[no ci]`
-#    - **Example Usage**:
-#      - Add `[skip ci]` to a commit message, PR title, or body to skip the workflow.
-#
-# 2. **Build Job (Matrix: Rocky 8/9/10)**:
+# 1. **Build Job (Matrix: Rocky 8/9/10)**:
 #    - Configures and builds Apache Cloudberry for each Rocky version.
 #    - Supports debug build configuration via ENABLE_DEBUG flag.
 #    - Runs unit tests and verifies build artifacts.
 #    - Creates RPM packages (regular or debug), source tarballs, and logs.
 #    - **Key Artifacts**: RPM package, source tarball, build logs.
 #
-# 3. **RPM Install Test Job (Matrix: Rocky 8/9/10)**:
+# 2. **RPM Install Test Job (Matrix: Rocky 8/9/10)**:
 #    - Verifies RPM integrity and installs Cloudberry.
 #    - Validates successful installation.
 #    - **Key Artifacts**: Installation logs, verification results.
 #
-# 4. **Test Job (Matrix: Rocky 8/9/10 × Test Configurations)**:
+# 3. **Test Job (Matrix: Rocky 8/9/10 × Test Configurations)**:
 #    - Executes a test matrix to validate different scenarios.
 #    - Creates a demo cluster and runs installcheck tests.
 #    - Parses and reports test results, including failed and ignored tests.
@@ -63,7 +51,7 @@
 #      - Core dumps are analyzed using GDB for stack traces.
 #    - **Key Artifacts**: Test logs, regression files, test summaries, core analyses.
 #
-# 5. **Report Job**:
+# 4. **Report Job**:
 #    - Aggregates job results into a final report.
 #    - Sends failure notifications if any step fails.
 #
@@ -93,7 +81,6 @@
 #
 # Notes:
 # - Supports concurrent job execution across Rocky versions.
-# - Includes robust skip logic for pull requests and pushes.
 # - Handles ignored test cases, ensuring results are comprehensive.
 # - Provides detailed logs and error handling for failed and ignored tests.
 # - Analyzes core dumps generated during test execution.
@@ -171,56 +158,11 @@ env:
 jobs:
 
   ## ======================================================================
-  ## Job: check-skip
-  ## ======================================================================
-
-  check-skip:
-    runs-on: ubuntu-22.04
-    outputs:
-      should_skip: ${{ steps.skip-check.outputs.should_skip }}
-    steps:
-      - id: skip-check
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          PR_TITLE: ${{ github.event.pull_request.title || '' }}
-          PR_BODY: ${{ github.event.pull_request.body || '' }}
-        run: |
-          # Default to not skipping
-          echo "should_skip=false" >> "$GITHUB_OUTPUT"
-
-          # Apply skip logic only for pull_request events
-          if [[ "$EVENT_NAME" == "pull_request" ]]; then
-            # Combine PR title and body for skip check
-            MESSAGE="${PR_TITLE}\n${PR_BODY}"
-
-            # Escape special characters using printf %s
-            ESCAPED_MESSAGE=$(printf "%s" "$MESSAGE")
-
-            echo "Checking PR title and body (escaped): $ESCAPED_MESSAGE"
-
-            # Check for skip patterns
-            if echo -e "$ESCAPED_MESSAGE" | grep -qEi '\[skip[ -]ci\]|\[ci[ -]skip\]|\[no[ -]ci\]'; then
-              echo "should_skip=true" >> "$GITHUB_OUTPUT"
-            fi
-          else
-            echo "Skip logic is not applied for $EVENT_NAME events."
-          fi
-
-      - name: Report Skip Status
-        if: steps.skip-check.outputs.should_skip == 'true'
-        run: |
-          echo "CI Skip flag detected in PR - skipping all checks."
-          exit 0
-
-  ## ======================================================================
   ## Job: prepare-test-matrix
   ## ======================================================================
 
   prepare-test-matrix:
     runs-on: ubuntu-22.04
-    needs: [check-skip]
-    if: needs.check-skip.outputs.should_skip != 'true'
     outputs:
       test-matrix: ${{ steps.set-matrix.outputs.matrix }}
 
@@ -342,12 +284,23 @@ jobs:
                                "contrib/unaccent:installcheck",
                                "contrib/passwordcheck:installcheck",
                                "contrib/pg_buffercache:installcheck",
-                               "contrib/sslinfo:installcheck"]
+                               "contrib/sslinfo:installcheck",
+                               "contrib/bool_plperl:installcheck",
+                               "contrib/hstore_plperl:installcheck",
+                               "contrib/jsonb_plperl:installcheck",
+                               "contrib/hstore_plpython:installcheck",
+                               "contrib/jsonb_plpython:installcheck",
+                               "contrib/ltree_plpython:installcheck",
+                               "contrib/uuid-ossp:installcheck",
+                               "contrib/oid2name:installcheck",
+                               "contrib/pg_prewarm:installcheck",
+                               "contrib/vacuumlo:installcheck"]
               },
               {"test":"ic-datalake-fdw",
                "make_configs":["contrib/datalake_fdw:installcheck"],
                "pgxs_extension":"contrib/datalake_fdw",
-               "shared_preload_libraries":"datalake_fdw,datalake_fdw_dltest"
+               "shared_preload_libraries":"datalake_fdw,datalake_fdw_dltest",
+               "postgres_conf_addons":"datalake_fdw.meta_engine_for_testing=stub"
               },
               {"test":"ic-gpcontrib",
                "make_configs":["gpcontrib/orafce:installcheck",
@@ -356,7 +309,11 @@ jobs:
                                "gpcontrib/gp_sparse_vector:installcheck",
                                "gpcontrib/gp_toolkit:installcheck",
                                "gpcontrib/gp_exttable_fdw:installcheck",
-                               "gpcontrib/gp_internal_tools:installcheck"]
+                               "gpcontrib/gp_internal_tools:installcheck",
+                               "gpcontrib/pg_hint_plan:installcheck"]
+              },
+              {"test":"ic-gpfdist",
+               "make_configs":["src/bin/gpfdist:installcheck"]
               },
               {"test":"ic-diskquota",
                "make_configs":["gpcontrib/diskquota:installcheck"],
@@ -395,29 +352,39 @@ jobs:
               {"test":"ic-tap",
                "make_configs":["src/bin/initdb:installcheck",
                                "src/bin/pg_archivecleanup:installcheck",
+                               "src/bin/pg_checksums:installcheck",
                                "src/bin/pg_config:installcheck",
                                "src/bin/pg_controldata:installcheck",
                                "src/bin/pg_dump:installcheck",
                                "src/bin/pg_resetwal:installcheck",
+                               "src/bin/pg_rewind:installcheck",
                                "src/bin/pg_waldump:installcheck",
                                "src/bin/pgbench:installcheck",
+                               "src/bin/psql:installcheck",
                                "src/bin/scripts:installcheck",
                                "src/interfaces/libpq:installcheck",
+                               "src/test/crypto:installcheck",
                                "src/test/postmaster:installcheck",
+                               "src/test/modules/test_misc:installcheck-vacuum",
                                "src/test/modules/ssl_passphrase_callback:install installcheck",
-                               "src/test/modules/test_custom_rmgrs:install installcheck"]
+                               "src/test/modules/test_custom_rmgrs:install installcheck",
+                               "src/test/modules/test_escape:all installcheck",
+                               "src/test/modules/test_misc:installcheck PROVE_TESTS=t/029_vacuum_resource_verbose.pl"]
               },
               {"test":"ic-pl-modules",
                "make_configs":["src/pl/plperl:installcheck",
+                               "src/pl/plpgsql/src:installcheck",
                                "src/pl/plpython:installcheck",
                                "src/test/modules/dummy_index_am:install installcheck",
                                "src/test/modules/dummy_seclabel:install installcheck",
+                               "src/test/modules/parallel_customscan:install installcheck",
                                "src/test/modules/test_bloomfilter:install installcheck",
                                "src/test/modules/test_ddl_deparse:install installcheck",
                                "src/test/modules/test_ginpostinglist:install installcheck",
                                "src/test/modules/test_integerset:install installcheck",
                                "src/test/modules/test_lfind:install installcheck",
                                "src/test/modules/test_parser:install installcheck",
+                               "src/test/modules/test_pg_dump:install installcheck",
                                "src/test/modules/test_planner:install installcheck",
                                "src/test/modules/test_rbtree:install installcheck",
                                "src/test/modules/test_regex:install installcheck",
@@ -533,7 +500,6 @@ jobs:
     name: ${{ matrix.rocky_version == '9' && 'Build Apache Cloudberry RPM' || format('Build RPM (Rocky {0})', matrix.rocky_version) }}
     env:
       JOB_TYPE: build
-    needs: [check-skip]
     runs-on: ubuntu-22.04
     timeout-minutes: 120
     if: github.event.inputs.reuse_artifacts_from_run_id == ''
@@ -553,36 +519,28 @@ jobs:
         -v /opt:/host_opt
 
     steps:
-      - name: Free Disk Space
-        if: needs.check-skip.outputs.should_skip != 'true'
-        run: |
-          echo "=== Disk space before cleanup ==="
-          df -h /
-
-          # Remove pre-installed tools from host to free disk space
-          rm -rf /host_opt/hostedtoolcache || true   # GitHub Actions tool cache
-          rm -rf /host_usr_local/lib/android || true # Android SDK
-          rm -rf /host_usr_share/dotnet || true      # .NET SDK
-          rm -rf /host_opt/ghc || true               # Haskell GHC
-          rm -rf /host_usr_local/.ghcup || true      # Haskell GHCup
-          rm -rf /host_usr_share/swift || true       # Swift
-          rm -rf /host_usr_local/share/powershell || true  # PowerShell
-          rm -rf /host_usr_local/share/chromium || true    # Chromium
-          rm -rf /host_usr_share/miniconda || true   # Miniconda
-          rm -rf /host_opt/az || true                # Azure CLI
-          rm -rf /host_usr_share/sbt || true         # Scala Build Tool
-
-          echo "=== Disk space after cleanup ==="
-          df -h /
-
-      - name: Skip Check
-        if: needs.check-skip.outputs.should_skip == 'true'
-        run: |
-          echo "Build skipped via CI skip flag" >> "$GITHUB_STEP_SUMMARY"
-          exit 0
+      # - name: Free Disk Space
+      #   run: |
+      #     echo "=== Disk space before cleanup ==="
+      #     df -h /
+      #
+      #     # Remove pre-installed tools from host to free disk space
+      #     rm -rf /host_opt/hostedtoolcache || true   # GitHub Actions tool cache
+      #     rm -rf /host_usr_local/lib/android || true # Android SDK
+      #     rm -rf /host_usr_share/dotnet || true      # .NET SDK
+      #     rm -rf /host_opt/ghc || true               # Haskell GHC
+      #     rm -rf /host_usr_local/.ghcup || true      # Haskell GHCup
+      #     rm -rf /host_usr_share/swift || true       # Swift
+      #     rm -rf /host_usr_local/share/powershell || true  # PowerShell
+      #     rm -rf /host_usr_local/share/chromium || true    # Chromium
+      #     rm -rf /host_usr_share/miniconda || true   # Miniconda
+      #     rm -rf /host_opt/az || true                # Azure CLI
+      #     rm -rf /host_usr_share/sbt || true         # Scala Build Tool
+      #
+      #     echo "=== Disk space after cleanup ==="
+      #     df -h /
 
       - name: Set build timestamp
-        if: needs.check-skip.outputs.should_skip != 'true'
         id: set_timestamp  # Add an ID to reference this step
         run: |
           timestamp=$(date +'%Y%m%d_%H%M%S')
@@ -590,14 +548,12 @@ jobs:
           echo "BUILD_TIMESTAMP=$timestamp" | tee -a "$GITHUB_ENV" # Also set as environment variable
 
       - name: Checkout Apache Cloudberry
-        if: needs.check-skip.outputs.should_skip != 'true'
         uses: actions/checkout@v7
         with:
           fetch-depth: 1
           submodules: true
 
       - name: Cloudberry Environment Initialization
-        if: needs.check-skip.outputs.should_skip != 'true'
         env:
           LOGS_DIR: build-logs
         run: |
@@ -630,7 +586,6 @@ jobs:
           echo "SRC_DIR=${GITHUB_WORKSPACE}" | tee -a "$GITHUB_ENV"
 
       - name: Generate Build Job Summary Start
-        if: needs.check-skip.outputs.should_skip != 'true'
         run: |
           {
             echo "# Build Job Summary (Rocky ${{ matrix.rocky_version }})"
@@ -642,7 +597,6 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Run Apache Cloudberry configure script
-        if: needs.check-skip.outputs.should_skip != 'true'
         env:
           SRC_DIR: ${{ github.workspace }}
         run: |
@@ -654,7 +608,6 @@ jobs:
           fi
 
       - name: Run Apache Cloudberry build script
-        if: needs.check-skip.outputs.should_skip != 'true'
         env:
           SRC_DIR: ${{ github.workspace }}
         run: |
@@ -667,7 +620,6 @@ jobs:
           fi
 
       - name: Verify build artifacts
-        if: needs.check-skip.outputs.should_skip != 'true'
         run: |
           set -eo pipefail
 
@@ -716,7 +668,6 @@ jobs:
           } 2>&1 | tee -a build-logs/details/build-verification.log
 
       - name: Create Source tarball, create RPM and verify artifacts
-        if: needs.check-skip.outputs.should_skip != 'true'
         env:
           CBDB_VERSION: 99.0.0
           BUILD_NUMBER: 1
@@ -788,7 +739,6 @@ jobs:
           } 2>&1 | tee -a build-logs/details/artifact-creation.log
 
       - name: Run Apache Cloudberry unittest script
-        if: needs.check-skip.outputs.should_skip != 'true'
         env:
           SRC_DIR: ${{ github.workspace }}
         run: |
@@ -808,7 +758,6 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload build logs
-        if: needs.check-skip.outputs.should_skip != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: build-logs-rocky${{ matrix.rocky_version }}-${{ env.BUILD_TIMESTAMP }}
@@ -817,7 +766,6 @@ jobs:
           retention-days: ${{ env.LOG_RETENTION_DAYS }}
 
       - name: Upload Cloudberry RPM build artifacts
-        if: needs.check-skip.outputs.should_skip != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: apache-cloudberry-db-incubating-rpm-build-artifacts-rocky${{ matrix.rocky_version }}
@@ -827,7 +775,6 @@ jobs:
             *.rpm
 
       - name: Upload Cloudberry source build artifacts
-        if: needs.check-skip.outputs.should_skip != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: apache-cloudberry-db-incubating-source-build-artifacts-rocky${{ matrix.rocky_version }}
@@ -842,7 +789,7 @@ jobs:
 
   rpm-install-test:
     name: ${{ matrix.rocky_version == '9' && 'RPM Install Test Apache Cloudberry' || format('RPM Install Test (Rocky {0})', matrix.rocky_version) }}
-    needs: [check-skip, build]
+    needs: [build]
     if: |
       !cancelled() &&
       (needs.build.result == 'success' || needs.build.result == 'skipped') &&
@@ -865,36 +812,28 @@ jobs:
         -v /opt:/host_opt
 
     steps:
-      - name: Free Disk Space
-        if: needs.check-skip.outputs.should_skip != 'true'
-        run: |
-          echo "=== Disk space before cleanup ==="
-          df -h /
-
-          # Remove pre-installed tools from host to free disk space
-          rm -rf /host_opt/hostedtoolcache || true   # GitHub Actions tool cache
-          rm -rf /host_usr_local/lib/android || true # Android SDK
-          rm -rf /host_usr_share/dotnet || true      # .NET SDK
-          rm -rf /host_opt/ghc || true               # Haskell GHC
-          rm -rf /host_usr_local/.ghcup || true      # Haskell GHCup
-          rm -rf /host_usr_share/swift || true       # Swift
-          rm -rf /host_usr_local/share/powershell || true  # PowerShell
-          rm -rf /host_usr_local/share/chromium || true    # Chromium
-          rm -rf /host_usr_share/miniconda || true   # Miniconda
-          rm -rf /host_opt/az || true                # Azure CLI
-          rm -rf /host_usr_share/sbt || true         # Scala Build Tool
-
-          echo "=== Disk space after cleanup ==="
-          df -h /
-
-      - name: Skip Check
-        if: needs.check-skip.outputs.should_skip == 'true'
-        run: |
-          echo "RPM install test skipped via CI skip flag" >> "$GITHUB_STEP_SUMMARY"
-          exit 0
+      # - name: Free Disk Space
+      #   run: |
+      #     echo "=== Disk space before cleanup ==="
+      #     df -h /
+      #
+      #     # Remove pre-installed tools from host to free disk space
+      #     rm -rf /host_opt/hostedtoolcache || true   # GitHub Actions tool cache
+      #     rm -rf /host_usr_local/lib/android || true # Android SDK
+      #     rm -rf /host_usr_share/dotnet || true      # .NET SDK
+      #     rm -rf /host_opt/ghc || true               # Haskell GHC
+      #     rm -rf /host_usr_local/.ghcup || true      # Haskell GHCup
+      #     rm -rf /host_usr_share/swift || true       # Swift
+      #     rm -rf /host_usr_local/share/powershell || true  # PowerShell
+      #     rm -rf /host_usr_local/share/chromium || true    # Chromium
+      #     rm -rf /host_usr_share/miniconda || true   # Miniconda
+      #     rm -rf /host_opt/az || true                # Azure CLI
+      #     rm -rf /host_usr_share/sbt || true         # Scala Build Tool
+      #
+      #     echo "=== Disk space after cleanup ==="
+      #     df -h /
 
       - name: Download Cloudberry RPM build artifacts
-        if: needs.check-skip.outputs.should_skip != 'true'
         uses: actions/download-artifact@v8
         with:
           name: apache-cloudberry-db-incubating-rpm-build-artifacts-rocky${{ matrix.rocky_version }}
@@ -904,7 +843,6 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Cloudberry Environment Initialization
-        if: needs.check-skip.outputs.should_skip != 'true'
         env:
           LOGS_DIR: install-logs
         run: |
@@ -937,7 +875,6 @@ jobs:
           echo "SRC_DIR=${GITHUB_WORKSPACE}" | tee -a "$GITHUB_ENV"
 
       - name: Verify RPM artifacts
-        if: needs.check-skip.outputs.should_skip != 'true'
         id: verify-artifacts
         run: |
           set -eo pipefail
@@ -986,7 +923,7 @@ jobs:
           } 2>&1 | tee -a install-logs/details/rpm-verification.log
 
       - name: Install Cloudberry RPM
-        if: success() && needs.check-skip.outputs.should_skip != 'true'
+        if: success()
         env:
           RPM_FILE: ${{ steps.verify-artifacts.outputs.rpm_file }}
           RPM_VERSION: ${{ steps.verify-artifacts.outputs.version }}
@@ -1029,7 +966,6 @@ jobs:
           } 2>&1 | tee -a install-logs/details/rpm-installation.log
 
       - name: Upload install logs
-        if: needs.check-skip.outputs.should_skip != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: install-logs-rocky${{ matrix.rocky_version }}
@@ -1055,7 +991,7 @@ jobs:
 
   test:
     name: ${{ matrix.rocky_version == '9' && matrix.test || format('{0} (Rocky {1})', matrix.test, matrix.rocky_version) }}
-    needs: [check-skip, build, prepare-test-matrix]
+    needs: [build, prepare-test-matrix]
     if: |
       !cancelled() &&
       (needs.build.result == 'success' || needs.build.result == 'skipped')
@@ -1081,33 +1017,26 @@ jobs:
         -v /opt:/host_opt
 
     steps:
-      - name: Free Disk Space
-        if: needs.check-skip.outputs.should_skip != 'true'
-        run: |
-          echo "=== Disk space before cleanup ==="
-          df -h /
-
-          # Remove pre-installed tools from host to free disk space
-          rm -rf /host_opt/hostedtoolcache || true   # GitHub Actions tool cache
-          rm -rf /host_usr_local/lib/android || true # Android SDK
-          rm -rf /host_usr_share/dotnet || true      # .NET SDK
-          rm -rf /host_opt/ghc || true               # Haskell GHC
-          rm -rf /host_usr_local/.ghcup || true      # Haskell GHCup
-          rm -rf /host_usr_share/swift || true       # Swift
-          rm -rf /host_usr_local/share/powershell || true  # PowerShell
-          rm -rf /host_usr_local/share/chromium || true    # Chromium
-          rm -rf /host_usr_share/miniconda || true   # Miniconda
-          rm -rf /host_opt/az || true                # Azure CLI
-          rm -rf /host_usr_share/sbt || true         # Scala Build Tool
-
-          echo "=== Disk space after cleanup ==="
-          df -h /
-
-      - name: Skip Check
-        if: needs.check-skip.outputs.should_skip == 'true'
-        run: |
-          echo "Test ${{ matrix.test }} skipped via CI skip flag" >> "$GITHUB_STEP_SUMMARY"
-          exit 0
+      # - name: Free Disk Space
+      #   run: |
+      #     echo "=== Disk space before cleanup ==="
+      #     df -h /
+      #
+      #     # Remove pre-installed tools from host to free disk space
+      #     rm -rf /host_opt/hostedtoolcache || true   # GitHub Actions tool cache
+      #     rm -rf /host_usr_local/lib/android || true # Android SDK
+      #     rm -rf /host_usr_share/dotnet || true      # .NET SDK
+      #     rm -rf /host_opt/ghc || true               # Haskell GHC
+      #     rm -rf /host_usr_local/.ghcup || true      # Haskell GHCup
+      #     rm -rf /host_usr_share/swift || true       # Swift
+      #     rm -rf /host_usr_local/share/powershell || true  # PowerShell
+      #     rm -rf /host_usr_local/share/chromium || true    # Chromium
+      #     rm -rf /host_usr_share/miniconda || true   # Miniconda
+      #     rm -rf /host_opt/az || true                # Azure CLI
+      #     rm -rf /host_usr_share/sbt || true         # Scala Build Tool
+      #
+      #     echo "=== Disk space after cleanup ==="
+      #     df -h /
 
       - name: Cloudberry Environment Initialization
         env:
@@ -1142,7 +1071,6 @@ jobs:
           echo "SRC_DIR=${GITHUB_WORKSPACE}" | tee -a "$GITHUB_ENV"
 
       - name: Setup cgroups
-        if: needs.check-skip.outputs.should_skip != 'true'
         shell: bash
         run: |
           set -uxo pipefail
@@ -1293,16 +1221,10 @@ jobs:
             echo "## Environment"
             echo "- Start Time: $(date -u +'%Y-%m-%d %H:%M:%S UTC')"
 
-            if [[ "${{ needs.check-skip.outputs.should_skip }}" == "true" ]]; then
-              echo "## Skip Status"
-              echo "✓ Test execution skipped via CI skip flag"
-            else
-              echo "- OS Version: $(cat /etc/redhat-release)"
-            fi
+            echo "- OS Version: $(cat /etc/redhat-release)"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Download Cloudberry RPM build artifacts
-        if: needs.check-skip.outputs.should_skip != 'true'
         uses: actions/download-artifact@v8
         with:
           name: apache-cloudberry-db-incubating-rpm-build-artifacts-rocky${{ matrix.rocky_version }}
@@ -1312,7 +1234,6 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Download Cloudberry Source build artifacts
-        if: needs.check-skip.outputs.should_skip != 'true'
         uses: actions/download-artifact@v8
         with:
           name: apache-cloudberry-db-incubating-source-build-artifacts-rocky${{ matrix.rocky_version }}
@@ -1322,7 +1243,6 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Verify downloaded artifacts
-        if: needs.check-skip.outputs.should_skip != 'true'
         id: verify-artifacts
         run: |
           set -eo pipefail
@@ -1391,7 +1311,7 @@ jobs:
           } 2>&1 | tee -a build-logs/details/rpm-verification.log
 
       - name: Install Cloudberry RPM
-        if: success() && needs.check-skip.outputs.should_skip != 'true'
+        if: success()
         env:
           RPM_FILE: ${{ steps.verify-artifacts.outputs.rpm_file }}
           RPM_VERSION: ${{ steps.verify-artifacts.outputs.version }}
@@ -1448,7 +1368,7 @@ jobs:
           df -k /
 
       - name: Extract source tarball
-        if: success() && needs.check-skip.outputs.should_skip != 'true'
+        if: success()
         env:
           SRC_TARBALL_FILE: ${{ steps.verify-artifacts.outputs.src_tarball_file }}
           SRC_DIR: ${{ github.workspace }}
@@ -1495,14 +1415,14 @@ jobs:
       # those three, and a hit restores it in seconds.
       - name: Restore the AWS SDK for C++
         id: aws-sdk-cache
-        if: success() && needs.check-skip.outputs.should_skip != 'true' && matrix.pgxs_extension == 'contrib/datalake_fdw'
+        if: success() && matrix.pgxs_extension == 'contrib/datalake_fdw'
         uses: actions/cache@v4
         with:
           path: /opt/datalake
           key: aws-sdk-cpp-1.11.844-rocky${{ matrix.rocky_version }}-${{ runner.arch }}
 
       - name: Build the AWS SDK for C++
-        if: success() && needs.check-skip.outputs.should_skip != 'true' && matrix.pgxs_extension == 'contrib/datalake_fdw' && steps.aws-sdk-cache.outputs.cache-hit != 'true'
+        if: success() && matrix.pgxs_extension == 'contrib/datalake_fdw' && steps.aws-sdk-cache.outputs.cache-hit != 'true'
         run: |
           set -eo pipefail
 
@@ -1545,6 +1465,37 @@ jobs:
           # from is a gigabyte that nothing reads again.
           rm -rf /tmp/aws-sdk-cpp
 
+      # contrib/datalake_fdw reaches the datalake agent over gRPC.  Rocky 9 and
+      # 10 package gRPC for C++ in EPEL and CRB; Rocky 8 does not, so that leg
+      # builds without it and proves the build that leaves the client out.
+      # Which one this leg is goes into the job environment: the build step
+      # then insists on gRPC where it was installed, and the check after the
+      # tests knows which cases had to run.
+      - name: Install gRPC for datalake_fdw
+        if: success() && matrix.pgxs_extension == 'contrib/datalake_fdw'
+        run: |
+          set -eo pipefail
+
+          . /etc/os-release
+          if [[ "${VERSION_ID%%.*}" == "8" ]]; then
+            echo "Rocky 8 packages no gRPC for C++; datalake_fdw is built without the agent client here."
+            echo "DATALAKE_GRPC=no" >> "${GITHUB_ENV}"
+            exit 0
+          fi
+
+          # Only what is missing, for the reason the AWS SDK step gives.  The
+          # openssl command makes the certificate of the test agent that the
+          # TCP cases talk to; the Rocky 10 image has OpenSSL's libraries and
+          # headers but not the command.
+          missing=()
+          for pkg in grpc-devel grpc-plugins protobuf-devel protobuf-compiler openssl; do
+            rpm -q --whatprovides "${pkg}" > /dev/null 2>&1 || missing+=("${pkg}")
+          done
+          if [[ ${#missing[@]} -gt 0 ]]; then
+            dnf install -y --enablerepo=epel --enablerepo=crb "${missing[@]}"
+          fi
+          echo "DATALAKE_GRPC=yes" >> "${GITHUB_ENV}"
+
       # Modules that ship as extensions are not built into the RPM.  Build them
       # here the way a user would: against the server that was just installed,
       # through PGXS, with no configured source tree involved.  This has to run
@@ -1552,11 +1503,10 @@ jobs:
       # shared_preload_libraries has to exist for the cluster to start.
       #
       # The regression below still runs through the ordinary make_configs
-      # entry.  Note that those entries cannot carry make variables: the runner
-      # joins the list and re-splits it on spaces, so "dir:target VAR=1" would
-      # be read as two configurations and the second one would fail.
+      # entry. Entries are separated by newlines, so a target may include
+      # make variable assignments, such as "dir:installcheck PROVE_TESTS=t/test.pl".
       - name: Build extension against the installed server
-        if: success() && needs.check-skip.outputs.should_skip != 'true'
+        if: success()
         env:
           SRC_DIR: ${{ github.workspace }}
           BUILD_DESTINATION: /usr/local/cloudberry-db
@@ -1584,10 +1534,16 @@ jobs:
 
           {
             echo "=== Building ${PGXS_EXTENSION} with PGXS ==="
+            # A setting a step before this one decided, handed to make;
+            # empty for every other extension.
+            make_vars=""
+            if [[ -n "${DATALAKE_GRPC:-}" ]]; then
+              make_vars="DATALAKE_GRPC=${DATALAKE_GRPC}"
+            fi
             if ! time su - gpadmin -c "source ${BUILD_DESTINATION}/cloudberry-env.sh && \
                  cd ${SRC_DIR}/${PGXS_EXTENSION} && \
-                 make USE_PGXS=1 && \
-                 make USE_PGXS=1 install"; then
+                 make USE_PGXS=1 ${make_vars} && \
+                 make USE_PGXS=1 ${make_vars} install"; then
               echo "::error::Building ${PGXS_EXTENSION} with PGXS failed"
               exit 1
             fi
@@ -1599,7 +1555,7 @@ jobs:
           } 2>&1 | tee -a build-logs/details/build-pgxs-extension.log
 
       - name: Create Apache Cloudberry demo cluster
-        if: success() && needs.check-skip.outputs.should_skip != 'true'
+        if: success()
         env:
           SRC_DIR: ${{ github.workspace }}
         run: |
@@ -1613,6 +1569,12 @@ jobs:
             if [[ -n "${{ matrix.shared_preload_libraries }}" ]]; then
               EXTRA_CONF="shared_preload_libraries='${{ matrix.shared_preload_libraries }}'"
               echo "Adding shared_preload_libraries: ${{ matrix.shared_preload_libraries }}"
+            fi
+            # Further settings, space separated, each name=value without
+            # spaces of its own: demo_cluster.sh splits the list on them.
+            if [[ -n "${{ matrix.postgres_conf_addons }}" ]]; then
+              EXTRA_CONF="${EXTRA_CONF} ${{ matrix.postgres_conf_addons }}"
+              echo "Adding settings: ${{ matrix.postgres_conf_addons }}"
             fi
 
             if ! time su - gpadmin -c "cd ${SRC_DIR} && NUM_PRIMARY_MIRROR_PAIRS='${{ matrix.num_primary_mirror_pairs }}' BLDWRAP_POSTGRES_CONF_ADDONS=\"${EXTRA_CONF}\" SRC_DIR=${SRC_DIR} ${SRC_DIR}/devops/build/automation/cloudberry/scripts/create-cloudberry-demo-cluster.sh"; then
@@ -1630,7 +1592,7 @@ jobs:
       # so every other test entry is unaffected, and a leg where this step did
       # not run skips them rather than failing.
       - name: Start an S3 service for datalake_fdw
-        if: success() && needs.check-skip.outputs.should_skip != 'true' && matrix.test == 'ic-datalake-fdw'
+        if: success() && matrix.test == 'ic-datalake-fdw'
         run: |
           set -eo pipefail
 
@@ -1712,8 +1674,66 @@ jobs:
             echo "DATALAKE_TEST_S3_PAGINATION=1"
           } >> "${GITHUB_ENV}"
 
+      # The real datalake agent, for the agent engine's conformance and
+      # plumbing cases.  Built from contrib/datalake_agent and started on a
+      # Unix socket as gpadmin, the user the server runs as, which the cases
+      # need: they stop and resume it to make it slow.  Only where the client
+      # was built with gRPC.
+      - name: Start datalake_agent for datalake_fdw
+        if: success() && matrix.test == 'ic-datalake-fdw' && env.DATALAKE_GRPC == 'yes'
+        env:
+          SRC_DIR: ${{ github.workspace }}
+        run: |
+          set -eo pipefail
+
+          # The agent targets Java 17; Rocky 10 ships 21 instead, which builds
+          # and runs it as well.
+          if ! rpm -q --whatprovides java-17-openjdk-devel > /dev/null 2>&1 &&
+             ! rpm -q --whatprovides java-21-openjdk-devel > /dev/null 2>&1; then
+            dnf install -y java-17-openjdk-devel || dnf install -y java-21-openjdk-devel
+          fi
+          rpm -q --whatprovides maven > /dev/null 2>&1 || dnf install -y maven
+
+          chown -R gpadmin:gpadmin "${SRC_DIR}/contrib/datalake_agent"
+          su - gpadmin -c "cd ${SRC_DIR} && mvn -B -f contrib/datalake_agent/pom.xml package -DskipTests"
+
+          agent_dir=/tmp/datalake-agent
+          mkdir -p "${agent_dir}"
+          chmod 0700 "${agent_dir}"
+          chown -R gpadmin:gpadmin "${agent_dir}"
+
+          # Whoever starts the agent names its log directory, as datalake_proxy
+          # names the server's; the agent writes dlagent-YYYY-MM-DD.log there.
+          # Only what happens before logging is set up reaches console.log.
+          jars=("${SRC_DIR}"/contrib/datalake_agent/target/datalake-agent-*.jar)
+          jar=${jars[0]}
+          su - gpadmin -c "nohup java -jar ${jar} \
+            --dlagent.transport.uds.path=${agent_dir}/agent.sock \
+            --logging.file.path=${agent_dir}/log \
+            > ${agent_dir}/console.log 2>&1 & echo \$! > ${agent_dir}/pid"
+
+          # Health flips to SERVING once the agent is ready, and its log says
+          # so; a socket alone is not yet an agent that answers.
+          serving() {
+            cat "${agent_dir}"/log/dlagent-*.log 2>/dev/null | grep -q 'SERVING [0-9]* ms'
+          }
+          for _ in $(seq 60); do
+            serving && break
+            sleep 1
+          done
+          if ! serving; then
+            echo "::error::datalake_agent never started serving"
+            tail -n 50 "${agent_dir}/console.log" "${agent_dir}"/log/dlagent-*.log || true
+            exit 1
+          fi
+
+          {
+            echo "DATALAKE_TEST_AGENT_ENDPOINT=unix://${agent_dir}/agent.sock"
+            echo "DATALAKE_TEST_AGENT_PID=$(cat ${agent_dir}/pid)"
+          } >> "${GITHUB_ENV}"
+
       - name: "Run Tests: ${{ matrix.test }}"
-        if: success() && needs.check-skip.outputs.should_skip != 'true'
+        if: success()
         env:
           SRC_DIR: ${{ github.workspace }}
           BUILD_DESTINATION: /usr/local/cloudberry-db
@@ -1820,6 +1840,11 @@ jobs:
               EXTRA_TEST_ENV+="${v}='${!v}' "
             done
           fi
+          if [[ -n "${DATALAKE_TEST_AGENT_ENDPOINT:-}" ]]; then
+            for v in DATALAKE_TEST_AGENT_ENDPOINT DATALAKE_TEST_AGENT_PID; do
+              EXTRA_TEST_ENV+="${v}='${!v}' "
+            done
+          fi
 
           # Read configs into array
           mapfile -t configs <<< "${{ join(matrix.make_configs, fromJSON('"\n"')) }}"
@@ -1922,8 +1947,8 @@ jobs:
       # report success -- which is exactly the shape of a regression nobody
       # notices.  So the names are asserted afterwards, against the log the
       # run actually wrote.
-      - name: Check the s3 cases ran, and left no secret behind
-        if: always() && needs.check-skip.outputs.should_skip != 'true' && matrix.test == 'ic-datalake-fdw'
+      - name: Check the s3 and agent cases ran, and left no secret behind
+        if: always() && matrix.test == 'ic-datalake-fdw'
         env:
           SRC_DIR: ${{ github.workspace }}
         shell: bash
@@ -1948,6 +1973,26 @@ jobs:
               echo "ran and passed: ${case_name}"
             else
               echo "::error::${case_name} did not run; the s3 half of this suite was skipped, not proven"
+              status=1
+            fi
+          done
+
+          # The metadata engine cases depend on how this leg built the module
+          # and on whether an agent was started, both decided by earlier steps.
+          agent_cases="meta_conformance_stub"
+          if [[ "${DATALAKE_GRPC:-}" == "yes" ]]; then
+            agent_cases+=" meta_conformance_agent agent_plumbing"
+            if [[ -n "${DATALAKE_TEST_AGENT_ENDPOINT:-}" ]]; then
+              agent_cases+=" meta_conformance_agent_unimplemented agent_real_plumbing"
+            fi
+          else
+            agent_cases+=" agent_without_grpc"
+          fi
+          for case_name in ${agent_cases}; do
+            if grep -Eq "^ok [0-9]+[[:space:]]+- ${case_name}[[:space:]]" "${log}"; then
+              echo "ran and passed: ${case_name}"
+            else
+              echo "::error::${case_name} did not run or did not pass"
               status=1
             fi
           done
@@ -1993,7 +2038,7 @@ jobs:
 
       - name: "Parse Test Results: ${{ matrix.test }}"
         id: test-results
-        if: always() && needs.check-skip.outputs.should_skip != 'true'
+        if: always()
         env:
           SRC_DIR: ${{ github.workspace }}
         shell: bash {0}
@@ -2123,7 +2168,7 @@ jobs:
           fi
 
       - name: "Check for Core Dumps Across All Configurations: ${{ matrix.test }}"
-        if: always() && needs.check-skip.outputs.should_skip != 'true'
+        if: always()
         shell: bash {0}
         run: |
           # Look for any core analysis files from this test matrix entry
@@ -2151,12 +2196,6 @@ jobs:
         shell: bash {0}
         run: |
           {
-            if [[ "${{ needs.check-skip.outputs.should_skip }}" == "true" ]]; then
-              echo "## Test Results - SKIPPED"
-              echo "- End Time: $(date -u +'%Y-%m-%d %H:%M:%S UTC')"
-              exit 0
-            fi
-
             echo "## Test Results"
             echo "- End Time: $(date -u +'%Y-%m-%d %H:%M:%S UTC')"
 
@@ -2337,7 +2376,7 @@ jobs:
 
   report:
     name: Generate Apache Cloudberry Build Report
-    needs: [check-skip, build, prepare-test-matrix, rpm-install-test, test]
+    needs: [build, prepare-test-matrix, rpm-install-test, test]
     if: always()
     runs-on: ubuntu-22.04
     steps:
@@ -2346,37 +2385,30 @@ jobs:
           {
             echo "# Apache Cloudberry Build Pipeline Report (Rocky Linux)"
 
-            if [[ "${{ needs.check-skip.outputs.should_skip }}" == "true" ]]; then
-              echo "## CI Skip Status"
-              echo "✅ CI checks skipped via skip flag"
-              echo "- Completion Time: $(date -u +'%Y-%m-%d %H:%M:%S UTC')"
+            echo "## Job Status"
+            echo "- Build Job: ${{ needs.build.result }}"
+            echo "- Test Job: ${{ needs.test.result }}"
+            echo "- Completion Time: $(date -u +'%Y-%m-%d %H:%M:%S UTC')"
+
+            if [[ "${{ needs.build.result }}" == "success" && "${{ needs.test.result }}" == "success" ]]; then
+              echo "✅ Pipeline completed successfully"
             else
-              echo "## Job Status"
-              echo "- Build Job: ${{ needs.build.result }}"
-              echo "- Test Job: ${{ needs.test.result }}"
-              echo "- Completion Time: $(date -u +'%Y-%m-%d %H:%M:%S UTC')"
+              echo "⚠️ Pipeline completed with failures"
 
-              if [[ "${{ needs.build.result }}" == "success" && "${{ needs.test.result }}" == "success" ]]; then
-                echo "✅ Pipeline completed successfully"
-              else
-                echo "⚠️ Pipeline completed with failures"
+              if [[ "${{ needs.build.result }}" != "success" ]]; then
+                echo "### Build Job Failure"
+                echo "Check build logs for details"
+              fi
 
-                if [[ "${{ needs.build.result }}" != "success" ]]; then
-                  echo "### Build Job Failure"
-                  echo "Check build logs for details"
-                fi
-
-                if [[ "${{ needs.test.result }}" != "success" ]]; then
-                  echo "### Test Job Failure"
-                  echo "Check test logs and regression files for details"
-                fi
+              if [[ "${{ needs.test.result }}" != "success" ]]; then
+                echo "### Test Job Failure"
+                echo "Check test logs and regression files for details"
               fi
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Notify on failure
         if: |
-          needs.check-skip.outputs.should_skip != 'true' &&
           (needs.build.result != 'success' || needs.test.result != 'success')
         run: |
           echo "::error::Build/Test pipeline failed! Check job summaries and logs for details"

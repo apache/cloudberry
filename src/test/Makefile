@@ -24,7 +24,7 @@ SUBDIRS += mdb_admin
 # Test suites that are not safe by default but can be run if selected
 # by the user via the whitespace-separated list in variable
 # PG_TEST_EXTRA:
-ifeq ($(with_openssl),yes)
+ifeq ($(with_ssl),openssl)
 SUBDIRS += crypto
 endif
 ifeq ($(with_icu),yes)

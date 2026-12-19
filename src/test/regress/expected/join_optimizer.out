@@ -4310,15 +4310,14 @@ explain (verbose, costs off)
 with ctetable as not materialized ( select 1 as f1 )
 select * from ctetable c1
 where f1 in ( select c3.f1 from ctetable c2 full join ctetable c3 on true );
-             QUERY PLAN             
-------------------------------------
- Hash Semi Join
+             QUERY PLAN              
+-------------------------------------
+ Hash Join
    Output: (1)
    Hash Cond: ((1) = (1))
-   ->  Result
-         Output: 1
-   ->  Hash
+   ->  HashAggregate
          Output: (1)
+         Group Key: (1)
          ->  Merge Full Join
                Output: (1)
                ->  Result
@@ -4327,8 +4326,12 @@ where f1 in ( select c3.f1 from ctetable c2 full join ctetable c3 on true );
                      Output: (1)
                      ->  Result
                            Output: 1
- Optimizer: GPORCA
-(17 rows)
+   ->  Hash
+         Output: (1)
+         ->  Result
+               Output: 1
+ Optimizer: Postgres query optimizer
+(20 rows)
 
 with ctetable as not materialized ( select 1 as f1 )
 select * from ctetable c1
@@ -4952,16 +4955,16 @@ select * from
 (values (1, array[10,20]), (2, array[20,30])) as v1(v1x,v1ys)
 left join (values (1, 10), (2, 20)) as v2(v2x,v2y) on v2x = v1x
 left join unnest(v1ys) as u1(u1y) on u1y = v2y;
-                           QUERY PLAN                           
-----------------------------------------------------------------
+                         QUERY PLAN                          
+-------------------------------------------------------------
  Nested Loop Left Join
-   Join Filter: (u1.u1y = "*VALUES*_1".column2)
-   ->  Hash Left Join
-         Hash Cond: ("*VALUES*".column1 = "*VALUES*_1".column1)
-         ->  Values Scan on "*VALUES*"
+   ->  Values Scan on "*VALUES*"
+   ->  Hash Right Join
+         Hash Cond: (u1.u1y = "*VALUES*_1".column2)
+         Filter: ("*VALUES*_1".column1 = "*VALUES*".column1)
+         ->  Function Scan on unnest u1
          ->  Hash
                ->  Values Scan on "*VALUES*_1"
-   ->  Function Scan on unnest u1
  Optimizer: Postgres query optimizer
 (9 rows)
 
@@ -5074,22 +5077,22 @@ select a.unique1, b.unique1, c.unique1, coalesce(b.twothousand, a.twothousand)
 explain (costs off)
 select * from int8_tbl t1 left join int8_tbl t2 on t1.q2 = t2.q1,
   lateral (select * from int8_tbl t3 where t2.q1 = t2.q2) ss;
-                           QUERY PLAN                            
------------------------------------------------------------------
+                               QUERY PLAN                               
+------------------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
    ->  Nested Loop
-         ->  Hash Left Join
-               Hash Cond: (t1.q2 = t2.q1)
-               Filter: (t2.q1 = t2.q2)
-               ->  Redistribute Motion 3:3  (slice2; segments: 3)
-                     Hash Key: t1.q2
-                     ->  Seq Scan on int8_tbl t1
-               ->  Hash
-                     ->  Seq Scan on int8_tbl t2
+         ->  Broadcast Motion 3:3  (slice2; segments: 3)
+               ->  Seq Scan on int8_tbl t3
          ->  Materialize
-               ->  Broadcast Motion 3:3  (slice3; segments: 3)
-                     ->  Seq Scan on int8_tbl t3
- Optimizer: GPORCA
+               ->  Hash Left Join
+                     Hash Cond: (t1.q2 = t2.q1)
+                     Filter: (t2.q1 = t2.q2)
+                     ->  Redistribute Motion 3:3  (slice3; segments: 3)
+                           Hash Key: t1.q2
+                           ->  Seq Scan on int8_tbl t1
+                     ->  Hash
+                           ->  Seq Scan on int8_tbl t2
+ Optimizer: Postgres query optimizer
 (14 rows)
 
 select * from int8_tbl t1 left join int8_tbl t2 on t1.q2 = t2.q1,
@@ -7845,8 +7848,8 @@ select c.*,a.*,ss1.q1,ss2.q1,ss3.* from
     lateral (select q1, coalesce(ss1.x,q2) as y from int8_tbl d) ss2
   ) on c.q2 = ss2.q1,
   lateral (select * from int4_tbl i where ss2.y > f1) ss3;
-                                                  QUERY PLAN                                                   
----------------------------------------------------------------------------------------------------------------
+                                                     QUERY PLAN                                                      
+---------------------------------------------------------------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
    Output: c.q1, c.q2, a.q1, a.q2, b.q1, d.q1, i.f1
    ->  Nested Loop
@@ -7871,14 +7874,14 @@ select c.*,a.*,ss1.q1,ss2.q1,ss3.* from
                                        ->  Nested Loop
                                              Output: b.q1, COALESCE(b.q2, (b2.f1)::bigint)
                                              Join Filter: (b.q1 < b2.f1)
-                                             ->  Seq Scan on public.int8_tbl b
-                                                   Output: b.q1, b.q2
-                                             ->  Materialize
+                                             ->  Broadcast Motion 3:3  (slice4; segments: 3)
                                                    Output: b2.f1
-                                                   ->  Broadcast Motion 3:3  (slice4; segments: 3)
+                                                   ->  Seq Scan on public.int4_tbl b2
                                                          Output: b2.f1
-                                                         ->  Seq Scan on public.int4_tbl b2
-                                                               Output: b2.f1
+                                             ->  Materialize
+                                                   Output: b.q1, b.q2
+                                                   ->  Seq Scan on public.int8_tbl b
+                                                         Output: b.q1, b.q2
                                        ->  Hash
                                              Output: a.q1, a.q2
                                              ->  Redistribute Motion 3:3  (slice5; segments: 3)
@@ -7896,7 +7899,7 @@ select c.*,a.*,ss1.q1,ss2.q1,ss3.* from
                                  ->  Seq Scan on public.int8_tbl c
                                        Output: c.q1, c.q2
  Optimizer: Postgres query optimizer
-(49 rows)
+(50 rows)
 
 -- check processing of postponed quals (bug #9041)
 explain (verbose, costs off)

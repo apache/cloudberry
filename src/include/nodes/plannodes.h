@@ -279,6 +279,7 @@ typedef struct Plan
 	/*
 	 * estimated execution costs for plan (see costsize.c for more info)
 	 */
+	int			disabled_nodes; /* count of disabled nodes */
 	Cost		startup_cost;	/* cost expended before fetching any tuples */
 	Cost		total_cost;		/* total cost (assuming all tuples fetched) */
 
@@ -1287,6 +1288,7 @@ typedef struct HashJoin
 	List	   *hashqualclauses;
 	bool	    batch0_barrier;
 	bool	    outer_motionhazard; /* CBDB_PARALLEL: for parallel aware join */
+	bool		anser_inplace_filter; /* Anser chose a segment-local Bloom filter */
 } HashJoin;
 
 #define SHARE_ID_NOT_SHARED (-1)

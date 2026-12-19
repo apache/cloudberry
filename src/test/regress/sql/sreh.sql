@@ -67,6 +67,29 @@ SELECT * FROM sreh_copy ORDER BY a,b,c;
 WITH error_log AS (SELECT gp_read_error_log('sreh_copy')) select count(*) from error_log;
 
 --
+-- HEADER MATCH mismatch is not a bad data row, so it is not skipped
+--
+CREATE TABLE sreh_header(id int, b int, a int) distributed by(id);
+-- wrong column names: error
+COPY sreh_header FROM STDIN WITH (FORMAT csv, HEADER MATCH) LOG ERRORS SEGMENT REJECT LIMIT 10 ROWS;
+id,a,b
+1,10,20
+\.
+-- wrong number of columns: error
+COPY sreh_header FROM STDIN WITH (FORMAT csv, HEADER MATCH) LOG ERRORS SEGMENT REJECT LIMIT 10 ROWS;
+id,b
+1,10,20
+\.
+-- matching header: bad data rows are still skipped
+COPY sreh_header FROM STDIN WITH (FORMAT csv, HEADER MATCH) LOG ERRORS SEGMENT REJECT LIMIT 10 ROWS;
+id,b,a
+1,10,20
+bad data
+\.
+SELECT id, a, b FROM sreh_header;
+DROP TABLE sreh_header;
+
+--
 -- constraint errors - data is rolled back (CHECK)
 --
 CREATE TABLE sreh_constr(a int check (a > 10));

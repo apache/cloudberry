@@ -421,19 +421,18 @@ t_hashdist,
 (select a from generate_series(1, 1000) a) x,
 (select a from generate_series(1, 1000) a) y
 where x.a + y.a > random();
-                             QUERY PLAN                              
----------------------------------------------------------------------
- Gather Motion 3:1  (slice1; segments: 3)
-   ->  Nested Loop
-         Join Filter: (((a.a + a_1.a))::double precision > random())
-         ->  Function Scan on generate_series a_1
-         ->  Materialize
-               ->  Nested Loop
-                     ->  Function Scan on generate_series a
-                     ->  Materialize
-                           ->  Seq Scan on t_hashdist
+                                QUERY PLAN                                 
+---------------------------------------------------------------------------
+ Nested Loop
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Seq Scan on t_hashdist
+   ->  Materialize
+         ->  Nested Loop
+               Join Filter: (((a.a + a_1.a))::double precision > random())
+               ->  Function Scan on generate_series a
+               ->  Function Scan on generate_series a_1
  Optimizer: Postgres query optimizer
-(10 rows)
+(9 rows)
 
 ---- sublink & subquery
 explain (costs off) select * from t_hashdist where a > All (select random() from generate_series(1, 10));
@@ -913,6 +912,216 @@ FROM t_out;
 (1 row)
 
 RESET optimizer_trace_fallback;
+--Split Update should be used when partition key is updated and expand is in progress
+select gp_debug_set_create_table_default_numsegments(2);
+ gp_debug_set_create_table_default_numsegments 
+-----------------------------------------------
+ 2
+(1 row)
+
+create table t_part (a int, b int, c int, d int)
+distributed by (a)
+partition by range (b)
+subpartition by list (c)
+subpartition template (
+    subpartition sp1 values (1),
+    subpartition sp2 values (2)
+)
+(start (0) end (20) every (10));
+insert into t_part select i, 5, 1, 1 from generate_series(1, 20) i;
+alter table t_part expand partition prepare;
+alter table t_part_1_prt_2_2_prt_sp2 set with (REORGANIZE = TRUE) distributed by (a);
+explain (costs off) update t_part set b = 15, c = 2;
+                              QUERY PLAN                               
+-----------------------------------------------------------------------
+ Update on t_part
+   Update on t_part_1_prt_1_2_prt_sp1 t_part_1
+   Update on t_part_1_prt_1_2_prt_sp2 t_part_2
+   Update on t_part_1_prt_2_2_prt_sp1 t_part_3
+   Update on t_part_1_prt_2_2_prt_sp2 t_part_4
+   ->  Explicit Redistribute Motion 3:3  (slice1; segments: 3)
+         ->  Split Update
+               ->  Append
+                     ->  Seq Scan on t_part_1_prt_1_2_prt_sp1 t_part_1
+                     ->  Seq Scan on t_part_1_prt_1_2_prt_sp2 t_part_2
+                     ->  Seq Scan on t_part_1_prt_2_2_prt_sp1 t_part_3
+                     ->  Seq Scan on t_part_1_prt_2_2_prt_sp2 t_part_4
+ Optimizer: Postgres query optimizer
+(13 rows)
+
+explain (costs off) update t_part set b = 15;
+                              QUERY PLAN                               
+-----------------------------------------------------------------------
+ Update on t_part
+   Update on t_part_1_prt_1_2_prt_sp1 t_part_1
+   Update on t_part_1_prt_1_2_prt_sp2 t_part_2
+   Update on t_part_1_prt_2_2_prt_sp1 t_part_3
+   Update on t_part_1_prt_2_2_prt_sp2 t_part_4
+   ->  Explicit Redistribute Motion 3:3  (slice1; segments: 3)
+         ->  Split Update
+               ->  Append
+                     ->  Seq Scan on t_part_1_prt_1_2_prt_sp1 t_part_1
+                     ->  Seq Scan on t_part_1_prt_1_2_prt_sp2 t_part_2
+                     ->  Seq Scan on t_part_1_prt_2_2_prt_sp1 t_part_3
+                     ->  Seq Scan on t_part_1_prt_2_2_prt_sp2 t_part_4
+ Optimizer: Postgres query optimizer
+(13 rows)
+
+explain (costs off) update t_part set c = 2;
+                              QUERY PLAN                               
+-----------------------------------------------------------------------
+ Update on t_part
+   Update on t_part_1_prt_1_2_prt_sp1 t_part_1
+   Update on t_part_1_prt_1_2_prt_sp2 t_part_2
+   Update on t_part_1_prt_2_2_prt_sp1 t_part_3
+   Update on t_part_1_prt_2_2_prt_sp2 t_part_4
+   ->  Explicit Redistribute Motion 3:3  (slice1; segments: 3)
+         ->  Split Update
+               ->  Append
+                     ->  Seq Scan on t_part_1_prt_1_2_prt_sp1 t_part_1
+                     ->  Seq Scan on t_part_1_prt_1_2_prt_sp2 t_part_2
+                     ->  Seq Scan on t_part_1_prt_2_2_prt_sp1 t_part_3
+                     ->  Seq Scan on t_part_1_prt_2_2_prt_sp2 t_part_4
+ Optimizer: Postgres query optimizer
+(13 rows)
+
+explain (costs off) update t_part set d = 2;
+                        QUERY PLAN                         
+-----------------------------------------------------------
+ Update on t_part
+   Update on t_part_1_prt_1_2_prt_sp1 t_part_1
+   Update on t_part_1_prt_1_2_prt_sp2 t_part_2
+   Update on t_part_1_prt_2_2_prt_sp1 t_part_3
+   Update on t_part_1_prt_2_2_prt_sp2 t_part_4
+   ->  Append
+         ->  Seq Scan on t_part_1_prt_1_2_prt_sp1 t_part_1
+         ->  Seq Scan on t_part_1_prt_1_2_prt_sp2 t_part_2
+         ->  Seq Scan on t_part_1_prt_2_2_prt_sp1 t_part_3
+         ->  Seq Scan on t_part_1_prt_2_2_prt_sp2 t_part_4
+ Optimizer: Postgres query optimizer
+(11 rows)
+
+update t_part set b = 15, c = 2;
+-- Expression-based partition key
+create table t_part_expr (a int, b int, c int)
+distributed by (a)
+partition by range ((b + 1));
+create table t_part_expr_p1 partition of t_part_expr for values from (0) to (10);
+NOTICE:  table has parent, setting distribution columns to match parent table
+create table t_part_expr_p2 partition of t_part_expr for values from (10) to (20);
+NOTICE:  table has parent, setting distribution columns to match parent table
+insert into t_part_expr select i, 5, 1 from generate_series(1, 20) i;
+alter table t_part_expr expand partition prepare;
+alter table t_part_expr_p2 set with (REORGANIZE = TRUE) distributed by (a);
+explain (costs off) update t_part_expr set c = 2;
+                      QUERY PLAN                      
+------------------------------------------------------
+ Update on t_part_expr
+   Update on t_part_expr_p1 t_part_expr_1
+   Update on t_part_expr_p2 t_part_expr_2
+   ->  Append
+         ->  Seq Scan on t_part_expr_p1 t_part_expr_1
+         ->  Seq Scan on t_part_expr_p2 t_part_expr_2
+ Optimizer: Postgres query optimizer
+(7 rows)
+
+explain (costs off) update t_part_expr set b = 15;
+                            QUERY PLAN                            
+------------------------------------------------------------------
+ Update on t_part_expr
+   Update on t_part_expr_p1 t_part_expr_1
+   Update on t_part_expr_p2 t_part_expr_2
+   ->  Explicit Redistribute Motion 3:3  (slice1; segments: 3)
+         ->  Split Update
+               ->  Append
+                     ->  Seq Scan on t_part_expr_p1 t_part_expr_1
+                     ->  Seq Scan on t_part_expr_p2 t_part_expr_2
+ Optimizer: Postgres query optimizer
+(9 rows)
+
+update t_part_expr set b = 15;
+-- Subpartition with different physical column order after ATTACH PARTITION
+create table t_part_attach (a int, b int, c int, d int)
+distributed by (a)
+partition by range (b);
+create table t_part_attach_p1 partition of t_part_attach for values from (0) to (10);
+NOTICE:  table has parent, setting distribution columns to match parent table
+create table t_part_attach_p2 (d int, c int, b int, a int)
+distributed by (a)
+partition by list (c);
+create table t_part_attach_p2_sp1 partition of t_part_attach_p2 for values in (1);
+NOTICE:  table has parent, setting distribution columns to match parent table
+create table t_part_attach_p2_sp2 partition of t_part_attach_p2 for values in (2);
+NOTICE:  table has parent, setting distribution columns to match parent table
+alter table t_part_attach attach partition t_part_attach_p2 for values from (10) to (20);
+insert into t_part_attach select i, 15, 1, 1 from generate_series(1, 20) i;
+alter table t_part_attach expand partition prepare;
+alter table t_part_attach_p2_sp2 set with (REORGANIZE = TRUE) distributed by (a);
+explain (costs off) update t_part_attach set c = 2;
+                                QUERY PLAN                                
+--------------------------------------------------------------------------
+ Update on t_part_attach
+   Update on t_part_attach_p1 t_part_attach_1
+   Update on t_part_attach_p2_sp1 t_part_attach_2
+   Update on t_part_attach_p2_sp2 t_part_attach_3
+   ->  Explicit Redistribute Motion 3:3  (slice1; segments: 3)
+         ->  Split Update
+               ->  Append
+                     ->  Seq Scan on t_part_attach_p1 t_part_attach_1
+                     ->  Seq Scan on t_part_attach_p2_sp1 t_part_attach_2
+                     ->  Seq Scan on t_part_attach_p2_sp2 t_part_attach_3
+ Optimizer: Postgres query optimizer
+(11 rows)
+
+explain (costs off) update t_part_attach set d = 2;
+                          QUERY PLAN                          
+--------------------------------------------------------------
+ Update on t_part_attach
+   Update on t_part_attach_p1 t_part_attach_1
+   Update on t_part_attach_p2_sp1 t_part_attach_2
+   Update on t_part_attach_p2_sp2 t_part_attach_3
+   ->  Append
+         ->  Seq Scan on t_part_attach_p1 t_part_attach_1
+         ->  Seq Scan on t_part_attach_p2_sp1 t_part_attach_2
+         ->  Seq Scan on t_part_attach_p2_sp2 t_part_attach_3
+ Optimizer: Postgres query optimizer
+(9 rows)
+
+update t_part_attach set c = 2;
+select gp_debug_set_create_table_default_numsegments(3);
+ gp_debug_set_create_table_default_numsegments 
+-----------------------------------------------
+ 3
+(1 row)
+
+create table t as select generate_series(1, 20) a distributed by (a);
+select count(*) from t_part_1_prt_2_2_prt_sp2 join t using (a);
+ count 
+-------
+    20
+(1 row)
+
+select count(*) from t_part_expr_p2 join t using (a);
+ count 
+-------
+    20
+(1 row)
+
+select count(*) from t_part_attach_p2_sp2 join t using (a);
+ count 
+-------
+    20
+(1 row)
+
+--cleanup
+select gp_debug_reset_create_table_default_numsegments();
+ gp_debug_reset_create_table_default_numsegments 
+-------------------------------------------------
+ 
+(1 row)
+
+drop extension gp_debug_numsegments;
+drop table t_part, t_part_expr, t_part_attach, t;
 -- start_ignore
 drop table if exists bfv_planner_x;
 drop table if exists testbadsql;

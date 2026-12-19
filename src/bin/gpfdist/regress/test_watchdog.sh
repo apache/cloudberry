@@ -3,6 +3,9 @@
 GPFDIST_PID=gpfdist.pid
 
 export GPFDIST_WATCHDOG_TIMER=5
+# The watchdog stops gpfdist with abort().  Don't leave a core file behind;
+# CI fails a job that does.
+ulimit -c 0
 gpfdist &
 PID=$!
 

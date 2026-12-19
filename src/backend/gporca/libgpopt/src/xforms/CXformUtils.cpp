@@ -2263,9 +2263,51 @@ CXformUtils::PexprAddCTEProducer(CMemoryPool *mp, ULONG ulCTEId,
 		mp, colref_mapping, true /*must_exist*/);
 	colref_mapping->Release();
 
-	CExpression *pexprProducer = GPOS_NEW(mp) CExpression(
-		mp, GPOS_NEW(mp) CLogicalCTEProducer(mp, ulCTEId, pdrgpcrProd),
-		pexprRemapped);
+	CLogicalCTEProducer *popProducer =
+		GPOS_NEW(mp) CLogicalCTEProducer(mp, ulCTEId, pdrgpcrProd);
+
+	// CTEs created here are not seen by CTranslatorDXLToExpr::PruneCTEs, so
+	// compute the producer's used mask the same way it does. The shared scan
+	// then emits only the columns some consumer needs, and columns that were
+	// already pruned below (e.g. from a pruned CTE consumer in pexpr, which
+	// still lists them in its output) are not required from the child.
+	const ULONG ulCols = colref_array->Size();
+	BOOL *umask = GPOS_NEW_ARRAY(mp, BOOL, ulCols);
+	ULONG ulUsed = 0;
+	for (ULONG ul = 0; ul < ulCols; ul++)
+	{
+		umask[ul] = (CColRef::EUsed == (*colref_array)[ul]->GetUsage(
+											   true /*check_system_col*/,
+											   true /*check_distribution_col*/));
+		ulUsed += umask[ul] ? 1 : 0;
+	}
+
+	// a shared scan without any column cannot be planned, so when no column is
+	// referenced (e.g. count(*) over FULL JOIN ... ON true) keep the columns the
+	// producer requires from its child anyway, see
+	// CPhysicalCTEProducer::PcrsRequired
+	if (0 == ulUsed)
+	{
+		for (ULONG ul = 0; ul < ulCols; ul++)
+		{
+			umask[ul] = (CColRef::EUsed == (*colref_array)[ul]->GetUsage());
+			ulUsed += umask[ul] ? 1 : 0;
+		}
+	}
+
+	if (0 == ulUsed || ulCols == ulUsed)
+	{
+		// no mask: the producer and every consumer keep all columns
+		GPOS_DELETE_ARRAY(umask);
+	}
+	else
+	{
+		// takes ownership of umask
+		popProducer->RecalOutputColumns(umask, ulCols);
+	}
+
+	CExpression *pexprProducer =
+		GPOS_NEW(mp) CExpression(mp, popProducer, pexprRemapped);
 
 	CCTEInfo *pcteinfo = COptCtxt::PoctxtFromTLS()->Pcteinfo();
 	pcteinfo->AddCTEProducer(pexprProducer);
