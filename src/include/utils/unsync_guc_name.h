@@ -84,7 +84,6 @@
 		"debug_dtm_action_target",
 		"debug_io_direct",
 		"debug_logical_replication_streaming",
-		"debug_parallel_query",
 		"debug_pretty_print",
 		"debug_print_full_dtm",
 		"debug_print_parse",

@@ -1397,7 +1397,8 @@ struct config_bool ConfigureNamesBool[] =
 	{
 		{"debug_print_ivm", PGC_USERSET, LOGGING_WHAT,
 			gettext_noop("Logs incremental matview execution steps."),
-			NULL
+			NULL,
+			GUC_NOT_IN_SAMPLE
 		},
 		&Debug_print_ivm,
 		false,
@@ -1406,7 +1407,8 @@ struct config_bool ConfigureNamesBool[] =
 	{
 		{"debug_print_aggref_in_explain", PGC_USERSET, LOGGING_WHAT,
 			gettext_noop("Logs the aggnos/aggtransno in explain."),
-			NULL
+			NULL,
+			GUC_NOT_IN_SAMPLE
 		},
 		&Debug_print_aggref_in_explain,
 		false,
@@ -1726,7 +1728,8 @@ struct config_bool ConfigureNamesBool[] =
 	{
 		{"logging_collector", PGC_POSTMASTER, LOGGING_WHERE,
 			gettext_noop("Start a subprocess to capture stderr, csvlog and/or jsonlog into log files."),
-			NULL
+			NULL,
+			GUC_NOT_IN_SAMPLE
 		},
 		&Logging_collector,
 		true,
@@ -2101,7 +2104,7 @@ struct config_bool ConfigureNamesBool[] =
 	},
 
 	{
-		{"allow_dml_directory_table", PGC_SUSET, DEVELOPER_OPTIONS},
+		{"allow_dml_directory_table", PGC_SUSET, DEVELOPER_OPTIONS, NULL, NULL, GUC_NOT_IN_SAMPLE},
 		&allow_dml_directory_table,
 		false,
 		NULL, NULL, NULL
@@ -2586,7 +2589,8 @@ struct config_int ConfigureNamesInt[] =
 	{
 		{"find_writer_proc_retry_time", PGC_USERSET, DEVELOPER_OPTIONS,
 			gettext_noop("Sets the retry time of find writer proc entry."),
-			NULL
+			NULL,
+			GUC_NOT_IN_SAMPLE
 		},
 		&find_writer_proc_retry_time,
 		5, 1, 5000,
@@ -3083,7 +3087,7 @@ struct config_int ConfigureNamesInt[] =
 		{"bgwriter_flush_after", PGC_SIGHUP, RESOURCES_BGWRITER,
 			gettext_noop("Number of pages after which previously performed writes are flushed to disk."),
 			NULL,
-			GUC_UNIT_BLOCKS
+			GUC_UNIT_BLOCKS | GUC_NOT_IN_SAMPLE
 		},
 		&bgwriter_flush_after,
 		DEFAULT_BGWRITER_FLUSH_AFTER, 0, WRITEBACK_MAX_PENDING_FLUSHES,
@@ -3783,7 +3787,8 @@ struct config_real ConfigureNamesReal[] =
 	{
 		{"geqo_seed", PGC_USERSET, DEFUNCT_OPTIONS,
 			gettext_noop("Unused. Syntax check only for PostgreSQL compatibility."),
-			NULL
+			NULL,
+			GUC_NOT_IN_SAMPLE
 		},
 		&defunct_double,
 		0.0, 0.0, 1.0,
