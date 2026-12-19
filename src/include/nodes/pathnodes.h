@@ -690,6 +690,12 @@ typedef struct CtePlanInfo
 	 * The subroot corresponding to the subplan.
 	 */
 	PlannerInfo *subroot;
+
+	/*
+	 * GPDB: the number of references shared because they have no quals to
+	 * push down (see set_cte_pathlist()).
+	 */
+	int			nrefs_shared_by_auto;
 } CtePlanInfo;
 
 /*
