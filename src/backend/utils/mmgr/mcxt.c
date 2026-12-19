@@ -68,10 +68,6 @@ static const MemoryContextMethods mcxt_methods[] = {
 	[MCTX_ASET_ID].get_chunk_space = AllocSetGetChunkSpace,
 	[MCTX_ASET_ID].is_empty = AllocSetIsEmpty,
 	[MCTX_ASET_ID].stats = AllocSetStats,
-	[MCTX_ASET_ID].declare_accounting_root = AllocSetDeclareAccountingRoot,
-	[MCTX_ASET_ID].get_current_usage = AllocSetGetCurrentUsage,
-	[MCTX_ASET_ID].get_peak_usage = AllocSetGetPeakUsage,
-	[MCTX_ASET_ID].set_peak_usage = AllocSetSetPeakUsage,
 #ifdef MEMORY_CONTEXT_CHECKING
 	[MCTX_ASET_ID].check = AllocSetCheck,
 #endif
@@ -182,6 +178,11 @@ static void MemoryContextStatsPrint(MemoryContext context, void *passthru,
 static pg_noinline void add_size_error(Size s1, Size s2) pg_attribute_noreturn();
 static pg_noinline void mul_size_error(Size s1, Size s2) pg_attribute_noreturn();
 
+static void rebindMemTrackers(MemoryContext cxt,
+							  MemoryContext new_parent);
+static Size bindToNewMemTrackerRecurse(MemoryContext context,
+									   MemCxtSubtreeAllocTracker *new_tracker);
+
 /*
  * You should not do memory allocations within a critical section, because
  * an out-of-memory error will be escalated to a PANIC. To enforce that
@@ -197,6 +198,23 @@ static pg_noinline void mul_size_error(Size s1, Size s2) pg_attribute_noreturn()
 #else
 #define AssertNotInCriticalSection(context)
 #endif
+
+#define IsCxtTrackerOwner(cxt) (cxt && cxt->memTracker ? cxt->memTracker->owner == cxt : false)
+
+#define MemoryContextIsValidTrackerOwner(context) \
+do { \
+	AssertArg(MemoryContextIsValid(context)); \
+	if (!IsCxtTrackerOwner(context)) \
+		ereport(ERROR, \
+				(errcode(ERRCODE_INTERNAL_ERROR), \
+				 errmsg("given context is not tracked with memory usage as root of subtree") \
+				 )); \
+} while (0)
+
+#define ContextSupportsMemTracking(cxt) \
+	IsA(cxt, AllocSetContext) || \
+	IsA(cxt, GenerationContext) || \
+	IsA(cxt, SlabContext)
 
 /*
  * Call the given function in the MemoryContextMethods for the memory context
@@ -434,8 +452,6 @@ MemoryContextResetChildren(MemoryContext context)
 void
 MemoryContextDeleteImpl(MemoryContext context, const char* sfile, const char *func, int sline)
 {
-	MemoryContext parent;
-
 	Assert(MemoryContextIsValid(context));
 	/* We had better not be deleting TopMemoryContext ... */
 	Assert(context != TopMemoryContext);
@@ -464,7 +480,6 @@ MemoryContextDeleteImpl(MemoryContext context, const char* sfile, const char *fu
 	 * there's an error we won't have deleted/busted contexts still attached
 	 * to the context tree.  Better a leak than a crash.
 	 */
-	parent = MemoryContextGetParent(context);
 	MemoryContextSetParent(context, NULL);
 
 	/*
@@ -474,7 +489,14 @@ MemoryContextDeleteImpl(MemoryContext context, const char* sfile, const char *fu
 	 */
 	context->ident = NULL;
 
-	context->methods->delete_context(context, parent);
+	Assert(context->firstchild == NULL);
+	if (ContextSupportsMemTracking(context))
+		DecMemAllocForTracker(context, context->mem_allocated);
+	if (IsCxtTrackerOwner(context))
+		pfree(context->memTracker);
+	context->memTracker = NULL;
+
+	context->methods->delete_context(context);
 
 	VALGRIND_DESTROY_MEMPOOL(context);
 }
@@ -592,8 +614,7 @@ MemoryContextSetParent(MemoryContext context, MemoryContext new_parent)
 	if (new_parent == context->parent)
 		return;
 
-	/* update memory accounting */
-	AllocSetTransferAccounting(context, new_parent);
+	rebindMemTrackers(context, new_parent);
 
 	/* Delink from existing parent, if any */
 	if (context->parent)
@@ -773,63 +794,6 @@ MemoryContextError(int errorcode, MemoryContext context,
 	abort();
 }                               /* MemoryContextError */
 
-
-void
-MemoryContextDeclareAccountingRoot(MemoryContext context)
-{
-	AssertArg(MemoryContextIsValid(context));
-
-	return (*context->methods->declare_accounting_root) (context);
-}
-
-/*
- * MemoryContextGetCurrentSpace
- *		Return the number of bytes currently occupied by the memory context.
- *
- * This is the amount of space obtained from the lower-level source of the
- * memory (e.g. malloc) and not yet released back to that source.  Includes
- * overhead and free space held and managed within this context by the
- * context-type-specific memory manager.
- */
-Size
-MemoryContextGetCurrentSpace(MemoryContext context)
-{
-	AssertArg(MemoryContextIsValid(context));
-
-	return (*context->methods->get_current_usage) (context);
-}                               /* MemoryContextGetCurrentSpace */
-
-/*
- * MemoryContextGetPeakSpace
- *		Return the peak number of bytes occupied by the memory context.
- *
- * This is the maximum value reached by MemoryContextGetCurrentSpace() since
- * the context was created, or since reset by MemoryContextSetPeakSpace().
- */
-Size
-MemoryContextGetPeakSpace(MemoryContext context)
-{
-	AssertArg(MemoryContextIsValid(context));
-
-	return (*context->methods->get_peak_usage) (context);
-}                               /* MemoryContextGetPeakSpace */
-
-/*
- * MemoryContextSetPeakSpace
- *		Resets the peak space statistic to the space currently occupied or
- *      the specified value, whichever is greater.  Returns the former peak
- *      space value.
- *
- * Can be used to observe local maximum usage over an interval and then to
- * restore the overall maximum.
- */
-Size
-MemoryContextSetPeakSpace(MemoryContext context, Size nbytes)
-{
-	AssertArg(MemoryContextIsValid(context));
-
-	return (*context->methods->set_peak_usage) (context, nbytes);
-}                               /* MemoryContextSetPeakSpace */
 
 /*
  * Find the memory allocated to blocks for this memory context. If recurse is
@@ -1241,6 +1205,7 @@ MemoryContextCreate(MemoryContext node,
 	node->name = name;
 	node->ident = NULL;
 	node->reset_cbs = NULL;
+	node->memTracker = NULL;
 
 	/* OK to link node into context tree */
 	if (parent)
@@ -1251,6 +1216,7 @@ MemoryContextCreate(MemoryContext node,
 		parent->firstchild = node;
 		/* inherit allowInCritSection flag from parent */
 		node->allowInCritSection = parent->allowInCritSection;
+		node->memTracker = parent->memTracker;
 	}
 	else
 	{
@@ -2078,4 +2044,124 @@ pchomp(const char *in)
 	while (n > 0 && in[n - 1] == '\n')
 		n--;
 	return pnstrdup(in, n);
+}
+
+/*
+ * MemoryContextDeclareAccountingRoot
+ *		Initialize the memory allocator tracker for given context (idempotent).
+ */
+void
+MemoryContextDeclareAccountingRoot(MemoryContext context)
+{
+	MemCxtSubtreeAllocTracker *tracker = NULL;
+	Size alreadyAllocSz;
+
+	AssertArg(MemoryContextIsValid(context));
+
+	/* preserve idempotence of call */
+	if (IsCxtTrackerOwner(context))
+		return;
+
+	tracker = MemoryContextAllocZero(TopMemoryContext, sizeof(MemCxtSubtreeAllocTracker));
+	tracker->parent = context->memTracker;
+	alreadyAllocSz = bindToNewMemTrackerRecurse(context, tracker);
+	tracker->currentUsage = tracker->peakUsage = alreadyAllocSz;
+	tracker->owner = context;
+}
+
+/*
+ * MemoryContextGetPeakSpace
+ *      Return peak number of bytes occupied by context and all its descendants.
+ *      Context has to own tracker
+ */
+Size
+MemoryContextGetPeakSpace(MemoryContext context)
+{
+	MemoryContextIsValidTrackerOwner(context);
+
+	return context->memTracker->peakUsage;
+}
+
+/*
+ * MemoryContextSetPeakSpace
+ *		Resets the peak usage statistic to the memory currently occupied or
+ *		the specified value, whichever is greater.  Returns the former peak
+ *		space value.
+ *
+ * Can be used to observe local maximum usage over an interval and then to
+ * restore the overall maximum.
+ */
+Size
+MemoryContextSetPeakSpace(MemoryContext context, Size nbytes)
+{
+	Size oldPeak = 0;
+
+	MemoryContextIsValidTrackerOwner(context);
+
+	oldPeak = context->memTracker->peakUsage;
+	context->memTracker->peakUsage = Max(context->memTracker->currentUsage, nbytes);
+	/* TODO FIXME: should we propagate the diff oldPeak with new peak value to parents? */
+
+	return oldPeak;
+}
+
+/*
+ * MemoryContextGetCurrentSpace
+ *      Return current number of bytes occupied by context and all its descendants.
+ *      Context has to own tracker
+ */
+Size
+MemoryContextGetCurrentSpace(MemoryContext context)
+{
+	MemoryContextIsValidTrackerOwner(context);
+
+	return context->memTracker->currentUsage;
+}
+
+/*
+ * rebindMemTrackers
+ *		Performs reparenting of memory tracker to a new parent. It's done for
+ *		correct calculation for memory and peak usage and also to keep valid
+ *		references to holding tracker within contexts.
+ */
+void
+rebindMemTrackers(MemoryContext cxt, MemoryContext new_parent)
+{
+	MemoryContext old_parent = cxt->parent;
+	Size		totalAllocSz;
+
+	AssertArg(MemoryContextIsValid(cxt));
+
+	/*
+	 * both contexts track their memory consumption in the same memtracker
+	 * object or both track nothing (nulls too)
+	 */
+	if (new_parent && cxt->memTracker == new_parent->memTracker)
+		return;
+
+	totalAllocSz =
+		bindToNewMemTrackerRecurse(cxt, new_parent ? new_parent->memTracker : NULL);
+	if (old_parent)
+		DecMemAllocForTracker(old_parent, totalAllocSz);
+	if (new_parent)
+		IncMemAllocForTracker(new_parent, totalAllocSz);
+}
+
+static Size
+bindToNewMemTrackerRecurse(MemoryContext context, MemCxtSubtreeAllocTracker *new_tracker)
+{
+	Size		total;
+
+	if (IsCxtTrackerOwner(context))
+	{
+		context->memTracker->parent = new_tracker;
+		return context->memTracker->currentUsage;
+	}
+
+	context->memTracker = new_tracker;
+	total = ContextSupportsMemTracking(context) ? context->mem_allocated : 0;
+	for (MemoryContext child = context->firstchild; child != NULL; child = child->nextchild)
+		total += bindToNewMemTrackerRecurse(child, new_tracker);
+
+	return total;
 }
