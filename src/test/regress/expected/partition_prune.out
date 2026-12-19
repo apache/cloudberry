@@ -1932,7 +1932,6 @@ where asptab.id > ss.b::int;
 
 --end_ignore
 drop table asptab;
-
 --
 -- Test Partition pruning for HASH partitioning
 --
