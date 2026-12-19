@@ -81,6 +81,9 @@ private:
 	// mappings DXL ColId -> CColRef used to process scalar expressions
 	UlongToColRefMap *m_phmulcr;
 
+	// Maps a synthesized CTE output column to its source.
+	UlongToColRefMap *m_cte_alias_sources = nullptr;
+
 	// mappings CTE Id (in DXL) -> CTE Id (in expr)
 	UlongToUlongMap *m_phmululCTE;
 
@@ -381,9 +384,8 @@ private:
 	// the column is not found
 	CColRef *LookupColRef(ULONG colid, BOOL mark_used = true);
 	
-	// after the colref in CTE consumer marked used, the producer should marked 
-	// the relatived colref as used.
-	void MarkCTEConsumerColAsUsed(UlongToColRefMap *mcidcrCTE, ULONG colid);
+	void MarkCTEColumnAsUsed(CColRef *colref,
+							 const UlongToColRefMap *consumer_mapping);
 
 public:
 	// ctor
