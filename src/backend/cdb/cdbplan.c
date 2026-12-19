@@ -340,6 +340,17 @@ plan_tree_mutator(Node *node,
 
 				FLATCOPY(newcscan, cscan, CustomScan);
 				SCANMUTATE(newcscan, cscan);
+
+				/* Same fields as plan_tree_walker() visits. */
+				MUTATE(newcscan->custom_plans, cscan->custom_plans, List *);
+				MUTATE(newcscan->custom_exprs, cscan->custom_exprs, List *);
+				MUTATE(newcscan->custom_scan_tlist, cscan->custom_scan_tlist, List *);
+
+				/*
+				 * Don't mutate custom_private, it's private to the provider.
+				 * Must make a copy of it, though.
+				 */
+				newcscan->custom_private = copyObject(cscan->custom_private);
 				return (Node *) newcscan;
 			}
 			break;

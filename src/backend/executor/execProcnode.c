@@ -1287,6 +1287,30 @@ planstate_walk_kids(PlanState *planstate,
 			Assert(!planstate->lefttree && !planstate->righttree);
 			break;
 
+		case T_CustomScanState:
+			{
+				CustomScanState *css = (CustomScanState *) planstate;
+				ListCell   *lc;
+
+				/*
+				 * A custom scan provider may keep its children in lefttree/
+				 * righttree, in custom_ps, or both.  Visit them all, in the
+				 * same order as planstate_tree_walker(), so that a Motion
+				 * below a custom scan is found as the root of its slice and
+				 * its subtree's EXPLAIN ANALYZE statistics are collected.
+				 */
+				v = planstate_walk_node_extended(planstate->lefttree, walker, context, flags);
+				if (v == CdbVisit_Walk)
+					v = planstate_walk_node_extended(planstate->righttree, walker, context, flags);
+				foreach(lc, css->custom_ps)
+				{
+					if (v != CdbVisit_Walk)
+						break;
+					v = planstate_walk_node_extended((PlanState *) lfirst(lc), walker, context, flags);
+				}
+				break;
+			}
+
 		default:
 			/* Left subtree */
 			v = planstate_walk_node_extended(planstate->lefttree, walker, context, flags);

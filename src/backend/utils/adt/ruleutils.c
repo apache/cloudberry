@@ -4935,6 +4935,13 @@ set_deparse_plan(deparse_namespace *dpns, Plan *plan)
 		dpns->outer_plan = list_nth(((Sequence *) plan)->subplans, 1);
 	else if (IsA(plan, MergeAppend))
 		dpns->outer_plan = linitial(((MergeAppend *) plan)->mergeplans);
+	/*
+	 * A custom scan that keeps its children in custom_plans rather than in
+	 * lefttree/righttree: its first child is the OUTER referent.
+	 */
+	else if (IsA(plan, CustomScan) && outerPlan(plan) == NULL &&
+			 ((CustomScan *) plan)->custom_plans != NIL)
+		dpns->outer_plan = linitial(((CustomScan *) plan)->custom_plans);
 	else
 		dpns->outer_plan = outerPlan(plan);
 
@@ -4975,6 +4982,10 @@ set_deparse_plan(deparse_namespace *dpns, Plan *plan)
 	/* Pretend subplan is INNER referent. See logics in function replace_shareinput_targetlists */
 	else if (IsA(plan, ShareInputScan))
 		dpns->inner_plan = outerPlan(plan);
+	/* Likewise, the second child in custom_plans is the INNER referent. */
+	else if (IsA(plan, CustomScan) && innerPlan(plan) == NULL &&
+			 list_length(((CustomScan *) plan)->custom_plans) >= 2)
+		dpns->inner_plan = lsecond(((CustomScan *) plan)->custom_plans);
 	else
 		dpns->inner_plan = innerPlan(plan);
 

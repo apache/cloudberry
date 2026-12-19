@@ -37,6 +37,7 @@ SUBDIRS = \
 
 # GPDB subdirs
 SUBDIRS += test_planner
+SUBDIRS += test_custom_scan
 ifeq ($(with_ssl),openssl)
 SUBDIRS += ssl_passphrase_callback
 else
