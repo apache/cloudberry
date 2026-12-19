@@ -13,7 +13,11 @@
 
 #include <locale.h>
 
+#include <string>
+
 #include "gpos/base.h"
+#include "gpos/common/CStackObject.h"
+#include "gpos/common/clibwrapper.h"
 #include "gpos/error/CAutoTrace.h"
 #include "gpos/memory/CAutoMemoryPool.h"
 #include "gpos/string/CWStringConst.h"
@@ -22,6 +26,39 @@
 #include "gpos/test/CUnittest.h"
 
 using namespace gpos;
+
+#ifndef GPOS_Darwin
+namespace
+{
+class CAutoLocale : public CStackObject
+{
+private:
+	INT m_category;
+	std::string m_old_locale;
+
+public:
+	CAutoLocale(const CAutoLocale &) = delete;
+	CAutoLocale &operator=(const CAutoLocale &) = delete;
+
+	explicit CAutoLocale(INT category) : m_category(category)
+	{
+		const CHAR *current_locale = setlocale(m_category, nullptr);
+		if (nullptr != current_locale)
+		{
+			m_old_locale = current_locale;
+		}
+	}
+
+	~CAutoLocale()
+	{
+		if (!m_old_locale.empty())
+		{
+			setlocale(m_category, m_old_locale.c_str());
+		}
+	}
+};
+}  // namespace
+#endif
 
 //---------------------------------------------------------------------------
 //	@function:
@@ -45,6 +82,8 @@ CWStringTest::EresUnittest()
 #ifndef GPOS_Darwin
 		GPOS_UNITTEST_FUNC(
 			CWStringTest::EresUnittest_AppendFormatInvalidLocale),
+		GPOS_UNITTEST_FUNC(
+			CWStringTest::EresUnittest_AppendFormatInvalidLocaleRestoresLocale),
 #endif
 	};
 
@@ -177,22 +216,54 @@ CWStringTest::EresUnittest_AppendFormatInvalidLocale()
 	CWStringDynamic *expected =
 		GPOS_NEW(mp) CWStringDynamic(mp, GPOS_WSZ_LIT("UNKNOWN"));
 
-	CHAR *oldLocale = setlocale(LC_CTYPE, nullptr);
 	CWStringDynamic *pstr1 = GPOS_NEW(mp) CWStringDynamic(mp);
 
 	GPOS_RESULT eres = GPOS_OK;
 
+	CAutoLocale auto_locale(LC_CTYPE);
 	setlocale(LC_CTYPE, "C");
 	pstr1->AppendFormat(GPOS_WSZ_LIT("%s"), (CHAR *) "ÃË", 123);
 
 	pstr1->Equals(expected);
 
 	// cleanup
-	setlocale(LC_CTYPE, oldLocale);
 	GPOS_DELETE(pstr1);
 	GPOS_DELETE(expected);
 
 	return eres;
+}
+
+GPOS_RESULT
+CWStringTest::EresUnittest_AppendFormatInvalidLocaleRestoresLocale()
+{
+	CAutoLocale auto_locale(LC_CTYPE);
+
+	const CHAR *candidates[] = {"", "C.UTF-8", "C.utf8", "en_US.UTF-8",
+								"en_US.utf8"};
+	std::string expected_locale;
+	for (ULONG i = 0; i < GPOS_ARRAY_SIZE(candidates); i++)
+	{
+		const CHAR *applied = setlocale(LC_CTYPE, candidates[i]);
+		if (nullptr != applied && 0 != clib::Strcmp(applied, "C") &&
+			0 != clib::Strcmp(applied, "POSIX"))
+		{
+			expected_locale = applied;
+			break;
+		}
+	}
+
+	if (expected_locale.empty())
+	{
+		return GPOS_OK;
+	}
+
+	GPOS_UNITTEST_ASSERT(GPOS_OK == EresUnittest_AppendFormatInvalidLocale());
+
+	const CHAR *restored_locale = setlocale(LC_CTYPE, nullptr);
+	GPOS_UNITTEST_ASSERT(nullptr != restored_locale);
+	GPOS_UNITTEST_ASSERT(expected_locale == restored_locale);
+
+	return GPOS_OK;
 }
 #endif
 
