@@ -331,7 +331,7 @@ MergeMatchedSplitUpdate(TupleTableSlot *slot, SplitMerge *plannode,
 
 			case CMD_DELETE:
 				BuildSplitMergeTuple(node, node->ps.ps_ResultTupleSlot,
-									 slot, NULL, (int) DML_DELETE, old_segid);
+									 slot, NULL, (int) DML_MERGE_DELETE, old_segid);
 				return node->ps.ps_ResultTupleSlot;
 
 			case CMD_NOTHING:

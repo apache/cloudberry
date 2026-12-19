@@ -1850,8 +1850,12 @@ ldelete:
 												   resultRelInfo->ri_RangeTableIndex,
 												   inputslot);
 							if (TupIsNull(epqslot))
+							{
 								/* Tuple not passing quals anymore, exiting... */
+								if (tmresult && !epqreturnslot)
+									*tmresult = TM_Ok;
 								return NULL;
+							}
 
 							/*
 							 * If requested, skip delete and pass back the
@@ -1883,10 +1887,14 @@ ldelete:
 										(errcode(ERRCODE_TRIGGERED_DATA_CHANGE_VIOLATION),
 										 errmsg("tuple to be deleted was already modified by an operation triggered by the current command"),
 										 errhint("Consider using an AFTER trigger instead of a BEFORE trigger to propagate changes to other rows.")));
+							if (tmresult && !epqreturnslot)
+								*tmresult = TM_SelfModified;
 							return NULL;
 
 						case TM_Deleted:
 							/* tuple already deleted; nothing to do */
+							if (tmresult && !epqreturnslot)
+								*tmresult = TM_Deleted;
 							return NULL;
 
 						default:
@@ -4493,14 +4501,37 @@ ExecModifyTable(PlanState *pstate)
 				else if (action == (int) DML_DELETE)
 				{
 					/*
-					 * Split merge DELETE: delete the old tuple on this segment.
+					 * Split merge UPDATE delete half: do not set canSetTag
+					 * because the paired DML_INSERT counts the updated row.
 					 */
+					slot = ExecDelete(&context, resultRelInfo, tupleid, oldtuple, segid,
+									  false,	/* processReturning */
+									  true,	/* changingPart */
+									  false,	/* canSetTag */
+									  NULL, NULL, NULL,
+									  true	/* splitUpdate */);
+				}
+				else if (action == (int) DML_MERGE_DELETE)
+				{
+					TM_Result	result = TM_Ok;
+
 					slot = ExecDelete(&context, resultRelInfo, tupleid, oldtuple, segid,
 									  false,	/* processReturning */
 									  false,	/* changingPart */
 									  node->canSetTag,
-									  NULL, NULL, NULL,
-									  true	/* splitUpdate */);
+									  &result, NULL, NULL,
+									  false	/* splitUpdate */);
+					if (result == TM_SelfModified)
+						ereport(ERROR,
+								(errcode(ERRCODE_CARDINALITY_VIOLATION),
+						/* translator: %s is a SQL command name */
+								 errmsg("%s command cannot affect row a second time",
+										"MERGE"),
+								 errhint("Ensure that not more than one source row matches any one target row.")));
+					else if (result == TM_Updated)
+						ereport(ERROR,
+								(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
+								 errmsg("could not serialize access due to concurrent update")));
 				}
 				else
 				{
