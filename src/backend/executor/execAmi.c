@@ -156,6 +156,13 @@ ExecReScan(PlanState *node)
 			UpdateChangedParamSet(node->lefttree, node->chgParam);
 		if (node->righttree != NULL)
 			UpdateChangedParamSet(node->righttree, node->chgParam);
+
+		/* And for the children of a custom scan kept in custom_ps. */
+		if (IsA(node, CustomScanState))
+		{
+			foreach(l, ((CustomScanState *) node)->custom_ps)
+				UpdateChangedParamSet((PlanState *) lfirst(l), node->chgParam);
+		}
 	}
 
 	/* Call expression callbacks */
@@ -841,8 +848,20 @@ ExecSquelchNode(PlanState *node, bool force)
 		case T_GatherState:
 		case T_GatherMergeState:
 		case T_NamedTuplestoreScanState:
+			node->squelched = true;
+			break;
+
+			/*
+			 * A custom scan's children may be in lefttree/righttree and in
+			 * custom_ps.  A receiving Motion below it must be squelched too,
+			 * or its senders can block forever.
+			 */
 		case T_CustomScanState:
 			node->squelched = true;
+			ExecSquelchNode(outerPlanState(node), force);
+			ExecSquelchNode(innerPlanState(node), force);
+			foreach(lc, ((CustomScanState *) node)->custom_ps)
+				ExecSquelchNode((PlanState *) lfirst(lc), force);
 			break;
 
 			/*
