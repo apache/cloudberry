@@ -60,6 +60,11 @@ sub check_log_pattern
 }
 
 # Set up node with logging collector
+#
+# Cloudberry: the logging collector always writes the main log, in CSV
+# format by default (gp_log_format), which current_logfiles reports as
+# "stderr".  Of the other destinations only jsonlog is supported; csvlog is
+# accepted but ignored, so there is no csvlog entry.
 my $node = PostgreSQL::Test::Cluster->new('primary');
 $node->init();
 $node->append_conf(
@@ -72,6 +77,13 @@ lc_messages = 'C'
 ));
 
 $node->start();
+
+# Cloudberry: csvlog is ignored, and the postmaster says so at startup, before
+# the logging collector takes over, so the message is in the pg_ctl log file.
+like(
+	slurp_file($node->logfile),
+	qr/values other than "+stderr"+ and "+jsonlog"+ are ignored/,
+	'ignored log_destination values are reported');
 
 # Verify that log output gets to the file
 
@@ -95,14 +107,24 @@ note "current_logfiles = $current_logfiles";
 
 like(
 	$current_logfiles,
-	qr|^stderr log/gpdb-.*log
-csvlog log/gpdb-.*csv
+	qr|^stderr log/gpdb-.*csv
 jsonlog log/gpdb-.*json$|,
 	'current_logfiles is sane');
 
 check_log_pattern('stderr', $current_logfiles, 'division by zero', $node);
-check_log_pattern('csvlog', $current_logfiles, 'division by zero', $node);
 check_log_pattern('jsonlog', $current_logfiles, 'division by zero', $node);
+
+# Cloudberry: the JSON copies must not end up in the main CSV log, which the
+# gp_toolkit log views parse, and they carry the MPP fields of the CSV log.
+my $main_log = slurp_file(
+	$node->data_dir . '/' . fetch_file_name($current_logfiles, 'stderr'));
+unlike($main_log, qr/^\{"timestamp"/m, 'no JSON lines in the main log');
+my $json_log = slurp_file(
+	$node->data_dir . '/' . fetch_file_name($current_logfiles, 'jsonlog'));
+like(
+	$json_log,
+	qr/"message":"division by zero".*"gp_session_id":-?\d+,"gp_command_count":-?\d+,"gp_segment_id":-?\d+,"slice_id":-?\d+/,
+	'JSON log has the Cloudberry fields');
 
 # Sleep 2 seconds and ask for log rotation; this should result in
 # output into a different log file name.
@@ -123,8 +145,7 @@ note "now current_logfiles = $new_current_logfiles";
 
 like(
 	$new_current_logfiles,
-	qr|^stderr log/gpdb-.*log
-csvlog log/gpdb-.*csv
+	qr|^stderr log/gpdb-.*csv
 jsonlog log/gpdb-.*json$|,
 	'new current_logfiles is sane');
 
@@ -132,7 +153,6 @@ jsonlog log/gpdb-.*json$|,
 $node->psql('postgres', 'fee fi fo fum');
 
 check_log_pattern('stderr', $new_current_logfiles, 'syntax error', $node);
-check_log_pattern('csvlog', $new_current_logfiles, 'syntax error', $node);
 check_log_pattern('jsonlog', $new_current_logfiles, 'syntax error', $node);
 
 $node->stop();

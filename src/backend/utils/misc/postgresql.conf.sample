@@ -478,6 +478,10 @@ optimizer_analyze_root_partition = on # stats collection on root partitions
 
 # - Where to Log -
 
+#log_destination = 'stderr'		# the main server log is always
+					# written; add jsonlog to also write
+					# each message in JSON to a .json file
+					# (needs logging_collector)
 #log_file_mode = 0600			# creation mode for log files,
 					# begin with 0 to use octal notation
 #log_rotation_age = 1d			# Automatic rotation of logfiles will
