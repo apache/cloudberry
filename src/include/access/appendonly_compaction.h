@@ -13,8 +13,8 @@
 #ifndef APPENDONLY_COMPACTION_H
 #define APPENDONLY_COMPACTION_H
 
-#include "pgstat.h"
 #include "datatype/timestamp.h"
+#include "pgstat.h"
 #include "nodes/pg_list.h"
 #include "access/appendonly_visimap.h"
 #include "utils/rel.h"
@@ -23,9 +23,10 @@
 
 #define APPENDONLY_COMPACTION_SEGNO_INVALID (-1)
 
-/* Optional resource counters for VACUUM VERBOSE. */
+/* Optional resource counters for VACUUM VERBOSE and extensions. */
 typedef struct AOVacuumExtStats
 {
+	PgStat_CommonCounts phase;
 	PgStat_CommonCounts indexes;
 	PgStat_CommonCounts index_inserts;
 } AOVacuumExtStats;
@@ -42,11 +43,19 @@ typedef struct AOVacuumRelStats
 	int		num_index_vacuumed; /* current # of indexes been vacuumed */
 	int64		live_tuples;
 	int64		dead_tuples;
+	int64		pages_scanned;
+	int64		total_file_segs;
+	int64		compacted_segments;
+	int64		tuples_moved;
 
 	/* the relation these stats were started for */
 	Oid			relid;
-	/* Index resources are excluded from each phase's VERBOSE report. */
-	AOVacuumExtStats *extstats; /* allocated only for VERBOSE */
+	/*
+	 * Resource usage for set_report_vacuum_hook, reset at each phase's start
+	 * and published at its end. Index work is reported separately and
+	 * subtracted from the table's phase report.
+	 */
+	AOVacuumExtStats *extstats; /* allocated for VERBOSE or an installed hook */
 } AOVacuumRelStats;
 
 extern void ao_vacuum_insert_index_tuples(struct ResultRelInfo *resultRelInfo,

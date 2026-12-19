@@ -850,6 +850,9 @@ parallel_vacuum_process_one_index(ParallelVacuumState *pvs, Relation indrel,
 	instr_time	istarttime;
 	instr_time	elapsed;
 	double		startdelaytime = VacuumDelayTime;
+	double		prev_tuples_removed = 0;
+	BlockNumber prev_pages_newly_deleted = 0;
+
 
 	INSTR_TIME_SET_CURRENT(istarttime);
 
@@ -859,6 +862,16 @@ parallel_vacuum_process_one_index(ParallelVacuumState *pvs, Relation indrel,
 	 */
 	if (indstats->istat_updated)
 		istat = &(indstats->istat);
+
+	/*
+	 * Snapshot the running bulkdelete totals: an index may be processed
+	 * several times per vacuum, and the report below covers this pass only.
+	 */
+	if (istat != NULL)
+	{
+		prev_tuples_removed = istat->tuples_removed;
+		prev_pages_newly_deleted = istat->pages_newly_deleted;
+	}
 
 	extVacCounters = extvac_stats_start(indrel, pvs->shared->elevel == INFO);
 	ivinfo.index = indrel;
@@ -898,8 +911,14 @@ parallel_vacuum_process_one_index(ParallelVacuumState *pvs, Relation indrel,
 							  indstats->status == PARALLEL_INDVAC_STATUS_NEED_CLEANUP ?
 							  _("index cleanup") : _("index bulk delete"),
 							  &extVacReport->common);
+		extVacReport->type = PGSTAT_EXTVAC_INDEX;
+		pgstat_report_vacuum_ext(indrel, extVacReport);
 		pfree(extVacCounters);
 	}
+
+	vacuum_report_index_stats(indrel, istat_res, prev_tuples_removed,
+							  prev_pages_newly_deleted,
+							  indstats->status == PARALLEL_INDVAC_STATUS_NEED_CLEANUP);
 
 	/*
 	 * Accumulate this pass into the index's cumulative vacuum times.  Use the

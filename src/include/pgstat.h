@@ -65,6 +65,31 @@ typedef enum SessionEndType
  */
 typedef int64 PgStat_Counter;
 
+/*
+ * Work measured by VACUUM, stored in ordinary cumulative statistics.
+ * dead_tuples and total_file_segs are samples from the last completed run;
+ * all other fields accumulate across runs. Database totals omit snapshots
+ * and index reports, whose work is already part of the table vacuum.
+ */
+typedef struct PgStat_VacuumStats
+{
+	PgStat_Counter	tuples_deleted;
+	PgStat_Counter	dead_tuples;
+	PgStat_Counter	pages_deleted;
+	PgStat_Counter	dead_pages;
+	PgStat_Counter	freeze_age_vacuum_count;
+	PgStat_Counter	tuples_frozen;
+	PgStat_Counter	recently_dead_tuples;
+	PgStat_Counter	missed_dead_tuples;
+	PgStat_Counter	pages_scanned;
+	PgStat_Counter	pages_removed;
+	PgStat_Counter	missed_dead_pages;
+	PgStat_Counter	total_file_segs;
+	PgStat_Counter	compacted_segments;
+	PgStat_Counter	tuples_moved;
+} PgStat_VacuumStats;
+
+
 
 /* ------------------------------------------------------------
  * Structures kept in backend local memory while accumulating counts
@@ -88,6 +113,18 @@ typedef struct PgStat_FunctionCounts
 	instr_time	self_time;
 } PgStat_FunctionCounts;
 
+/*
+ * Extended vacuum statistics - passed to extensions via set_report_vacuum_hook.
+ * Type of entry: table (heap), index, or database aggregate.
+ */
+typedef enum ExtVacReportType
+{
+	PGSTAT_EXTVAC_INVALID = 0,
+	PGSTAT_EXTVAC_TABLE = 1,
+	PGSTAT_EXTVAC_INDEX = 2,
+	PGSTAT_EXTVAC_DB = 3,		/* database-only aggregate, no relation entry */
+}			ExtVacReportType;
+
 /* Resource measurements collected during VACUUM. */
 typedef struct PgStat_CommonCounts
 {
@@ -107,6 +144,7 @@ typedef struct PgStat_CommonCounts
 typedef struct PgStat_VacuumRelationCounts
 {
 	PgStat_CommonCounts common;
+	ExtVacReportType type;
 }			PgStat_VacuumRelationCounts;
 
 /*
@@ -241,7 +279,7 @@ typedef struct PgStat_TableXactStatus
  * ------------------------------------------------------------
  */
 
-#define PGSTAT_FILE_FORMAT_ID	0x01A5BCC1
+#define PGSTAT_FILE_FORMAT_ID	0x01A5BCD2
 
 typedef struct PgStat_ArchiverStats
 {
@@ -378,6 +416,8 @@ typedef struct PgStat_StatDBEntry
 	PgStat_Counter vacuum_interrupt_count;
 
 	TimestampTz stat_reset_timestamp;
+	PgStat_VacuumStats vacuum_stats;
+	TimestampTz vacuum_stat_reset_timestamp;
 } PgStat_StatDBEntry;
 
 typedef struct PgStat_StatFuncEntry
@@ -471,6 +511,7 @@ typedef struct PgStat_StatTabEntry
 	 * failsafe mode (see vacuum_failsafe_age).
 	 */
 	PgStat_Counter vacuum_failsafe_count;
+	PgStat_VacuumStats vacuum_stats;
 	/* Cumulative work of completed heap vacuums, not current VM sizes. */
 	PgStat_Counter pages_frozen;
 	PgStat_Counter pages_all_visible;
@@ -587,6 +628,7 @@ extern void pgstat_force_next_flush(void);
 extern void pgstat_reset_counters(void);
 extern void pgstat_reset(PgStat_Kind kind, Oid dboid, Oid objoid);
 extern void pgstat_reset_of_kind(PgStat_Kind kind);
+extern void pgstat_reset_vacuum_counters(Oid dboid, Oid relid);
 
 /* stats accessors */
 extern void pgstat_clear_snapshot(void);
@@ -702,6 +744,11 @@ extern void pgstat_report_vacuum_elapsed(Oid tableoid, bool shared,
 										 PgStat_Counter elapsedtime, PgStat_Counter delaytime,
 										 bool failsafe, PgStat_Counter pages_frozen,
 										 PgStat_Counter pages_all_visible, bool is_complete);
+extern void pgstat_report_vacuum_stats_phase(Relation rel,
+											  const PgStat_VacuumStats *stats,
+											  bool final_sample);
+extern void pgstat_report_vacuum_stats(Relation rel,
+										 const PgStat_VacuumStats *stats);
 extern void pgstat_report_vacuum(Oid tableoid, bool shared,
 								 PgStat_Counter livetuples, PgStat_Counter deadtuples,
 								 instr_time starttime, PgStat_Counter delaytime,
@@ -712,6 +759,15 @@ extern void pgstat_report_index_vacuum_time(Relation rel,
 											PgStat_Counter delaytime,
 											bool is_autovacuum);
 extern void pgstat_count_vacuum_error(bool shared);
+
+extern void pgstat_report_vacuum_ext(Relation rel,
+									 PgStat_VacuumRelationCounts *extstats);
+
+/* Hook for extensions to receive extended vacuum statistics */
+typedef void (*set_report_vacuum_hook_type) (Oid tableoid, bool shared,
+											 PgStat_VacuumRelationCounts * params);
+extern PGDLLIMPORT set_report_vacuum_hook_type set_report_vacuum_hook;
+
 extern void pgstat_report_analyze(Relation rel,
 								  PgStat_Counter livetuples, PgStat_Counter deadtuples,
 								  bool resetcounter, instr_time starttime);
