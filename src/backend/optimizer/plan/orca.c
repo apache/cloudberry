@@ -1134,8 +1134,8 @@ grouped_window_mutator(Node *node, void *context)
 			new_tle->resname = pstrdup(tle->resname);
 		}
 		new_tle->ressortgroupref = tle->ressortgroupref;
-		new_tle->resorigtbl = InvalidOid;
-		new_tle->resorigcol = 0;
+		new_tle->resorigtbl = tle->resorigtbl;
+		new_tle->resorigcol = tle->resorigcol;
 		new_tle->resjunk = tle->resjunk;
 
 		/*
