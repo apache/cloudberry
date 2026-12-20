@@ -41,9 +41,6 @@
 #include "gpopt/base/COptCtxt.h"
 #include "gpopt/base/CUtils.h"
 #include "gpopt/operators/CExpressionHandle.h"
-#include "gpopt/operators/CPhysicalParallelAppendTableScan.h"
-#include "gpopt/operators/CPhysicalParallelTableScan.h"
-#include "gpopt/search/CGroupProxy.h"
 
 using namespace gpopt;
 
@@ -93,94 +90,6 @@ CPhysicalParallelHashJoin::~CPhysicalParallelHashJoin()
 
 //---------------------------------------------------------------------------
 //	@function:
-//		CPhysicalParallelHashJoin::UlExtractWorkersFromGroupInternal
-//
-//	@doc:
-//		Internal recursive function to extract worker count from a child group
-//		Uses visited set to avoid infinite loops from circular references
-//
-//---------------------------------------------------------------------------
-ULONG
-CPhysicalParallelHashJoin::UlExtractWorkersFromGroupInternal(
-	CGroup *pgroup, CBitSet *visited_groups) const
-{
-	if (nullptr == pgroup || visited_groups->Get(pgroup->Id()))
-	{
-		return 0;  // Already visited or null - avoid infinite recursion
-	}
-
-	// Mark this group as visited
-	visited_groups->ExchangeSet(pgroup->Id());
-
-	// Scan through all physical expressions in the child group
-	CGroupProxy gpChild(pgroup);
-	CGroupExpression *pgexprChild = gpChild.PgexprFirst();
-
-	while (nullptr != pgexprChild)
-	{
-		COperator *popChild = pgexprChild->Pop();
-
-		// Check for parallel table scan - this is the source of worker count
-		if (COperator::EopPhysicalParallelTableScan == popChild->Eopid())
-		{
-			CPhysicalParallelTableScan *popScan =
-				CPhysicalParallelTableScan::PopConvert(popChild);
-			return popScan->UlParallelWorkers();
-		}
-
-		if (COperator::EopPhysicalParallelAppendTableScan == popChild->Eopid())
-		{
-			CPhysicalParallelAppendTableScan *popScan =
-				CPhysicalParallelAppendTableScan::PopConvert(popChild);
-			return popScan->UlParallelWorkers();
-		}
-
-		// Recursively check all children (Motion nodes, joins, etc.)
-		for (ULONG ul = 0; ul < pgexprChild->Arity(); ul++)
-		{
-			ULONG ulChildWorkers = UlExtractWorkersFromGroupInternal(
-				(*pgexprChild)[ul], visited_groups);
-			if (ulChildWorkers > 0)
-			{
-				return ulChildWorkers;
-			}
-		}
-
-		pgexprChild = gpChild.PgexprNext(pgexprChild);
-	}
-
-	return 0;  // No parallel operators found
-}
-
-//---------------------------------------------------------------------------
-//	@function:
-//		CPhysicalParallelHashJoin::UlExtractWorkersFromGroup
-//
-//	@doc:
-//		Extract worker count from a child group by scanning for parallel operators
-//		This handles cases where Motion nodes hide parallel scans
-//
-//---------------------------------------------------------------------------
-ULONG
-CPhysicalParallelHashJoin::UlExtractWorkersFromGroup(CGroup *pgroup) const
-{
-	if (nullptr == pgroup)
-	{
-		return 0;
-	}
-
-	// Create visited set to track groups and avoid infinite recursion
-	CMemoryPool *mp = COptCtxt::PoctxtFromTLS()->Pmp();
-	CBitSet *visited = GPOS_NEW(mp) CBitSet(mp);
-	ULONG ulWorkers = UlExtractWorkersFromGroupInternal(pgroup, visited);
-	visited->Release();
-
-	return ulWorkers;
-}
-
-
-//---------------------------------------------------------------------------
-//	@function:
 //		CPhysicalParallelHashJoin::UlExtractRequestedWorkers
 //
 //	@doc:
@@ -206,7 +115,8 @@ CPhysicalParallelHashJoin::UlExtractRequestedWorkers(
 		CGroup *pgroupChild = (*pgexpr)[child_index];
 		if (nullptr != pgroupChild)
 		{
-			ulWorkers = UlExtractWorkersFromGroup(pgroupChild);
+			ulWorkers = CUtils::UlExtractWorkersFromGroup(pgroupChild,
+													   true /*fStopAtMotion*/);
 			if (ulWorkers > 0)
 			{
 				return ulWorkers;
@@ -243,10 +153,12 @@ CPhysicalParallelHashJoin::ExtractWorkersIfNeeded(
 		"ExtractWorkersIfNeeded requires group expression to access child groups");
 
 	CGroup *pgroupOuter = exprhdl.Pgexpr()->Pdrgpgroup()->operator[](0);
-	m_ulProbeWorkers = UlExtractWorkersFromGroup(pgroupOuter);
+	m_ulProbeWorkers = CUtils::UlExtractWorkersFromGroup(
+		pgroupOuter, true /*fStopAtMotion*/);
 
 	CGroup *pgroupInner = exprhdl.Pgexpr()->Pdrgpgroup()->operator[](1);
-	m_ulBuildWorkers = UlExtractWorkersFromGroup(pgroupInner);
+	m_ulBuildWorkers = CUtils::UlExtractWorkersFromGroup(
+		pgroupInner, true /*fStopAtMotion*/);
 }
 
 //---------------------------------------------------------------------------
@@ -778,8 +690,10 @@ CPhysicalParallelHashJoin::FValidContext(
 
 				if (nullptr != pgroupOuter && nullptr != pgroupInner)
 				{
-					m_ulProbeWorkers = UlExtractWorkersFromGroup(pgroupOuter);
-					m_ulBuildWorkers = UlExtractWorkersFromGroup(pgroupInner);
+					m_ulProbeWorkers = CUtils::UlExtractWorkersFromGroup(
+						pgroupOuter, true /*fStopAtMotion*/);
+					m_ulBuildWorkers = CUtils::UlExtractWorkersFromGroup(
+						pgroupInner, true /*fStopAtMotion*/);
 				}
 			}
 		}
