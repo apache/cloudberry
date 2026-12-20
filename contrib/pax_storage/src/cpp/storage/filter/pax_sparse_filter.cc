@@ -876,12 +876,11 @@ bool PaxSparseFilter::ExecOpNode(PaxSparseExecContext *exec_ctx,
     // if not match (ex. 11 > 42), current should return true
     // if match (ex. 11 < 42), current should return true
     return DatumGetBool(matches);
-  } else {  // should not more case
-    Assert(false);
+  } else {
+    // Sparse statistics cannot evaluate comparisons with unsupported
+    // expression results. Leave those rows for the executor to check.
+    return true;
   }
-
-  // should not be here
-  return true;
 }
 
 bool PaxSparseFilter::ExecConstNode(PaxSparseExecContext *exec_ctx,
