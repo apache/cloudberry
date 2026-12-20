@@ -4331,13 +4331,16 @@ checkCanOptSelectLockingClause(SelectStmt *stmt)
 static bool
 queryNodeSearch(Node *node, void *context)
 {
-	if (IsA(node, Query))
+	if (node == NULL)
+		return false;
+
+	if (IsA(node, Query) || IsA(node, SubLink))
 	{
 		((QueryNodeSearchContext *)context)->found = true;
-		return false;
+		return true;
 	}
 
-	return true;
+	return raw_expression_tree_walker(node, queryNodeSearch, context);
 }
 
 static void
