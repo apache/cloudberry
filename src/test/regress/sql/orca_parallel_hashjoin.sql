@@ -4,7 +4,8 @@
 -- ORCA can implement inner and left outer joins as a parallel-aware hash
 -- join whose workers share one hash table. The alternative is gated by
 -- optimizer_enable_parallel_hashjoin, and like every other hash join also
--- by optimizer_enable_hashjoin.
+-- by optimizer_enable_hashjoin, optimizer_penalize_skew and
+-- optimizer_discard_redistribute_hashjoin.
 --
 -- All GUCs are set locally in this file; the plans must stay stable with
 -- 3 segments and max_parallel_workers_per_gather = 2.
@@ -22,6 +23,16 @@ insert into phj_small select i, i + 1 from generate_series(1, 1000) i;
 insert into phj_large select i, i + 2 from generate_series(1, 20000) i;
 analyze phj_small;
 analyze phj_large;
+
+-- join key with only two values
+create table phj_skew_outer (id int, k int)
+with (parallel_workers = 2) distributed by (id);
+create table phj_skew_inner (id int, k int)
+with (parallel_workers = 2) distributed by (id);
+insert into phj_skew_outer select i, i % 2 from generate_series(1, 20000) i;
+insert into phj_skew_inner select i, i % 2 from generate_series(1, 1000) i;
+analyze phj_skew_outer;
+analyze phj_skew_inner;
 
 set enable_parallel = on;
 set max_parallel_workers_per_gather = 2;
@@ -51,6 +62,27 @@ explain (costs off)
 select count(*), count(s.b) from phj_large l left join phj_small s on l.c = s.a;
 select count(*), count(s.b) from phj_large l left join phj_small s on l.c = s.a;
 reset optimizer_enable_hashjoin;
+
+--
+-- like the serial hash join, a parallel hash join penalizes a redistribute
+-- child that is skewed on the join key, and is discarded with a redistribute
+-- child when optimizer_discard_redistribute_hashjoin is on; either way the
+-- inner side is broadcast instead
+--
+set optimizer_penalize_skew = off;
+explain (costs off)
+select count(*) from phj_skew_outer o join phj_skew_inner i on o.k = i.k;
+set optimizer_penalize_skew = on;
+explain (costs off)
+select count(*) from phj_skew_outer o join phj_skew_inner i on o.k = i.k;
+select count(*) from phj_skew_outer o join phj_skew_inner i on o.k = i.k;
+set optimizer_penalize_skew = off;
+set optimizer_discard_redistribute_hashjoin = on;
+explain (costs off)
+select count(*) from phj_skew_outer o join phj_skew_inner i on o.k = i.k;
+select count(*) from phj_skew_outer o join phj_skew_inner i on o.k = i.k;
+reset optimizer_discard_redistribute_hashjoin;
+reset optimizer_penalize_skew;
 
 --
 -- optimizer_enable_parallel_hashjoin = off leaves the serial hash joins
