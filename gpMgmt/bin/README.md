@@ -150,22 +150,27 @@ util/ssh_session.py  - SSH and RSYNC related utility functions brought in from g
 
 ## Testing Management Scripts (unit tests)
 
-This directory contains the unit tests for the management scripts. These tests
-require the following Python modules to be installed: mock and pygresql.
-These modules can be installed by running "git submodule update --init --recursive"
-if they are not already installed on your machine.
+This directory contains the unit tests for the management scripts. They require
+`mock` and PyGreSQL to be available to Python. Install the development test
+requirements from the repository root with:
 
-If you installed the dependencies using the above git command, you can run the tests with
-make, using the following commands in the current directory:
+```
+python3 -m pip install -r gpMgmt/requirements-dev.txt
+```
 
-"make check" will run all of the unit tests, some of which require a GPDB cluster to
+PyGreSQL is built into `gpMgmt/bin/ext` by the gpMgmt build (or by running
+`make pygresql` from this directory). The Makefile targets use the installed
+`mock` package; they do not download or install a separate copy. The gpMgmt
+source-archive downloads are checked against the SHA-256 digests published by PyPI.
+
+Run the tests with make, from this directory:
+
+"make check" will run all of the unit tests, some of which require a Cloudberry cluster to
 be installed and currently running.
 
 "make unitdevel" will run only the unit tests that do not require a running cluster.
 
-
-If you did not install the dependencies using the git submodule, use the following commands in
-place of the above make commands, still in the current directory:
+To run unittest directly, use the following commands, still in the current directory:
 
 "python -m unittest discover --verbose -s gppylib -p 'test_unit*.py' -p 'test_cluster*.py'" will
 run all of the unit tests.
