@@ -48,13 +48,6 @@ private:
 	mutable ULONG m_ulProbeWorkers;
 	mutable ULONG m_ulBuildWorkers;
 
-	// Extract worker count from a child group by scanning for parallel operators
-	// This handles cases where Motion nodes hide WorkerRandom distributions
-	ULONG UlExtractWorkersFromGroup(CGroup *pgroup) const;
-
-	// Internal recursive function with visited set to avoid infinite loops
-	ULONG UlExtractWorkersFromGroupInternal(CGroup *pgroup, CBitSet *visited_groups) const;
-
 	// Extract requested worker count for distribution requirement
 	// Used when requesting WorkerRandom for first child before optimization
 	ULONG UlExtractRequestedWorkers(CExpressionHandle &exprhdl, ULONG child_index) const;
