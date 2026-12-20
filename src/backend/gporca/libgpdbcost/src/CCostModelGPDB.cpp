@@ -16,6 +16,7 @@
 #include <cmath>
 
 #include "gpopt/base/CColRefSetIter.h"
+#include "gpopt/base/CDistributionSpecWorkerRandom.h"
 #include "gpopt/base/COptCtxt.h"
 #include "gpopt/base/COrderSpec.h"
 #include "gpopt/base/CWindowFrame.h"
@@ -1190,6 +1191,40 @@ CCostModelGPDB::CostHashJoin(CMemoryPool *mp, CExpressionHandle &exprhdl,
 
 //---------------------------------------------------------------------------
 //	@function:
+//		PdsRedistributeHashed
+//
+//	@doc:
+//		Return the segment-level hashed distribution a redistribute motion
+//		sends its rows by, or nullptr if the operator is not a redistribute
+//		motion. A HashDistributeWorkers motion picks the target segment by
+//		its base hashed distribution, just like a HashDistribute motion.
+//
+//---------------------------------------------------------------------------
+static CDistributionSpec *
+PdsRedistributeHashed(COperator *pop)
+{
+	if (nullptr == pop)
+	{
+		return nullptr;
+	}
+
+	switch (pop->Eopid())
+	{
+		case COperator::EopPhysicalMotionHashDistribute:
+			return CPhysicalMotion::PopConvert(pop)->Pds();
+
+		case COperator::EopPhysicalMotionHashDistributeWorkers:
+			return CDistributionSpecWorkerRandom::PdsConvert(
+					   CPhysicalMotion::PopConvert(pop)->Pds())
+				->PdsSegmentBase();
+
+		default:
+			return nullptr;
+	}
+}
+
+//---------------------------------------------------------------------------
+//	@function:
 //		CCostModelGPDB::CostParallelHashJoin
 //
 //	@doc:
@@ -1339,9 +1374,7 @@ CCostModelGPDB::CostParallelHashJoin(CMemoryPool *mp, CExpressionHandle &exprhdl
 	{
 		for (ULONG ul = 0; ul < arity - 1; ul++)
 		{
-			COperator *popChild = exprhdl.Pop(ul);
-			if (nullptr != popChild &&
-				COperator::EopPhysicalMotionHashDistribute == popChild->Eopid())
+			if (nullptr != PdsRedistributeHashed(exprhdl.Pop(ul)))
 			{
 				return CCost(GPOS_FP_ABS_MAX);
 			}
@@ -1353,15 +1386,13 @@ CCostModelGPDB::CostParallelHashJoin(CMemoryPool *mp, CExpressionHandle &exprhdl
 	{
 		for (ULONG ul = 0; ul < arity - 1; ++ul)
 		{
-			COperator *popChild = exprhdl.Pop(ul);
-			if (nullptr == popChild ||
-				COperator::EopPhysicalMotionHashDistribute != popChild->Eopid())
+			CDistributionSpec *pds = PdsRedistributeHashed(exprhdl.Pop(ul));
+			if (nullptr == pds)
 			{
 				continue;
 			}
 
-			CPhysicalMotion *motion = CPhysicalMotion::PopConvert(popChild);
-			CColRefSet *columns = motion->Pds()->PcrsUsed(mp);
+			CColRefSet *columns = pds->PcrsUsed(mp);
 			GPOS_ASSERT(columns->Size() > 0);
 
 			CDouble ndv = 1.0;
@@ -1394,7 +1425,7 @@ CCostModelGPDB::CostParallelHashJoin(CMemoryPool *mp, CExpressionHandle &exprhdl
 				IStatistics *pcstats = pci->Pcstats(ul)->Pstats();
 				skew_factor = pow(1.0307, (skew_factor - 1));
 				CDouble sk1 =
-					skew_factor * CPhysical::GetSkew(pcstats, motion->Pds());
+					skew_factor * CPhysical::GetSkew(pcstats, pds);
 				skew_ratio = CDouble(std::max(sk1.Get(), skew_ratio.Get()));
 			}
 			else
