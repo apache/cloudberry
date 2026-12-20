@@ -98,6 +98,7 @@ CParseHandlerFactory::Init(CMemoryPool *mp)
 		 &CreateDynBitmapTableScanParseHandler},
 		{EdxltokenPhysicalForeignScan, &CreateForeignScanParseHandler},
 		{EdxltokenPhysicalHashJoin, &CreateHashJoinParseHandler},
+		{EdxltokenPhysicalParallelHashJoin, &CreateHashJoinParseHandler},
 		{EdxltokenPhysicalNLJoin, &CreateNLJoinParseHandler},
 		{EdxltokenPhysicalMergeJoin, &CreateMergeJoinParseHandler},
 		{EdxltokenPhysicalGatherMotion, &CreateGatherMotionParseHandler},

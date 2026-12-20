@@ -145,6 +145,10 @@ public:
 	static CDXLPhysical *MakeDXLHashJoin(CDXLMemoryManager *dxl_memory_manager,
 										 const Attributes &attrs);
 
+	// create a parallel hashjoin operator
+	static CDXLPhysical *MakeDXLParallelHashJoin(
+		CDXLMemoryManager *dxl_memory_manager, const Attributes &attrs);
+
 	// create a nested loop join operator
 	static CDXLPhysical *MakeDXLNLJoin(CDXLMemoryManager *dxl_memory_manager,
 									   const Attributes &attrs);

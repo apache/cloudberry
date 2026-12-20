@@ -32,6 +32,7 @@
 #include "naucrates/dxl/operators/CDXLPhysicalAgg.h"
 #include "naucrates/dxl/operators/CDXLPhysicalAppend.h"
 #include "naucrates/dxl/operators/CDXLPhysicalParallelAppend.h"
+#include "naucrates/dxl/operators/CDXLPhysicalParallelHashJoin.h"
 #include "naucrates/dxl/operators/CDXLPhysicalBroadcastMotion.h"
 #include "naucrates/dxl/operators/CDXLPhysicalBroadcastWorkersMotion.h"
 #include "naucrates/dxl/operators/CDXLPhysicalGatherMotion.h"
@@ -162,6 +163,39 @@ CDXLOperatorFactory::MakeDXLHashJoin(CDXLMemoryManager *dxl_memory_manager,
 		join_type_xml, CDXLTokens::GetDXLTokenStr(EdxltokenPhysicalHashJoin));
 
 	return GPOS_NEW(mp) CDXLPhysicalHashJoin(mp, join_type);
+}
+
+//---------------------------------------------------------------------------
+//	@function:
+//		CDXLOperatorFactory::MakeDXLParallelHashJoin
+//
+//	@doc:
+//		Construct a parallel hashjoin operator
+//
+//---------------------------------------------------------------------------
+CDXLPhysical *
+CDXLOperatorFactory::MakeDXLParallelHashJoin(
+	CDXLMemoryManager *dxl_memory_manager, const Attributes &attrs)
+{
+	// get the memory pool from the memory manager
+	CMemoryPool *mp = dxl_memory_manager->Pmp();
+
+	const XMLCh *join_type_xml = ExtractAttrValue(
+		attrs, EdxltokenJoinType, EdxltokenPhysicalParallelHashJoin);
+
+	EdxlJoinType join_type = ParseJoinType(
+		join_type_xml,
+		CDXLTokens::GetDXLTokenStr(EdxltokenPhysicalParallelHashJoin));
+
+	ULONG probe_workers = ExtractConvertAttrValueToUlong(
+		dxl_memory_manager, attrs, EdxltokenParallelProbeWorkers,
+		EdxltokenPhysicalParallelHashJoin);
+	ULONG build_workers = ExtractConvertAttrValueToUlong(
+		dxl_memory_manager, attrs, EdxltokenParallelBuildWorkers,
+		EdxltokenPhysicalParallelHashJoin);
+
+	return GPOS_NEW(mp) CDXLPhysicalParallelHashJoin(
+		mp, join_type, probe_workers, build_workers);
 }
 
 //---------------------------------------------------------------------------
