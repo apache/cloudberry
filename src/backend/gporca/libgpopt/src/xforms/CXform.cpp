@@ -217,6 +217,8 @@ CXform::PbsHashJoinXforms(CMemoryPool *mp)
 			ExfLeftJoin2RightJoin));  // Right joins are only used with hash joins, so disable this too
 	(void) pbs->ExchangeSet(
 		GPOPT_DISABLE_XFORM_TF(CXform::ExfInnerJoin2ParallelHashJoin));
+	(void) pbs->ExchangeSet(
+		GPOPT_DISABLE_XFORM_TF(CXform::ExfLeftOuterJoin2ParallelHashJoin));
 	return pbs;
 }
 
