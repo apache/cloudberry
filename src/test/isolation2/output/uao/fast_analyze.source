@@ -53,7 +53,9 @@ COMMIT
 ALTER TABLE fast_analyze_@amname@_1 ADD COLUMN newcol int;
 ALTER
 
-SELECT gp_inject_fault_infinite('returned_sample_row', 'skip', dbid) FROM gp_segment_configuration WHERE content != -1 AND role = 'p';
+-- Restrict this global fault to the isolation session; other ANALYZE commands may
+-- return sample rows on these segments while the fault is active.
+SELECT gp_inject_fault('returned_sample_row', 'skip', '', '', '', 1, -1, 0, dbid, current_setting('gp_session_id')::int) AS gp_inject_fault_infinite FROM gp_segment_configuration WHERE content != -1 AND role = 'p';
  gp_inject_fault_infinite 
 --------------------------
  Success:                 
@@ -89,7 +91,7 @@ SELECT gp_inject_fault('returned_sample_row', 'reset', dbid) FROM gp_segment_con
 CREATE INDEX ON fast_analyze_@amname@_1(i);
 CREATE
 
-SELECT gp_inject_fault_infinite('returned_sample_row', 'skip', dbid) FROM gp_segment_configuration WHERE content != -1 AND role = 'p';
+SELECT gp_inject_fault('returned_sample_row', 'skip', '', '', '', 1, -1, 0, dbid, current_setting('gp_session_id')::int) AS gp_inject_fault_infinite FROM gp_segment_configuration WHERE content != -1 AND role = 'p';
  gp_inject_fault_infinite 
 --------------------------
  Success:                 
@@ -157,7 +159,7 @@ COMMIT
 ALTER TABLE fast_analyze_@amname@_2 ADD COLUMN newcol int;
 ALTER
 
-SELECT gp_inject_fault_infinite('returned_sample_row', 'skip', dbid) FROM gp_segment_configuration WHERE content != -1 AND role = 'p';
+SELECT gp_inject_fault('returned_sample_row', 'skip', '', '', '', 1, -1, 0, dbid, current_setting('gp_session_id')::int) AS gp_inject_fault_infinite FROM gp_segment_configuration WHERE content != -1 AND role = 'p';
  gp_inject_fault_infinite 
 --------------------------
  Success:                 
@@ -193,7 +195,7 @@ SELECT gp_inject_fault('returned_sample_row', 'reset', dbid) FROM gp_segment_con
 CREATE INDEX ON fast_analyze_@amname@_2(i);
 CREATE
 
-SELECT gp_inject_fault_infinite('returned_sample_row', 'skip', dbid) FROM gp_segment_configuration WHERE content != -1 AND role = 'p';
+SELECT gp_inject_fault('returned_sample_row', 'skip', '', '', '', 1, -1, 0, dbid, current_setting('gp_session_id')::int) AS gp_inject_fault_infinite FROM gp_segment_configuration WHERE content != -1 AND role = 'p';
  gp_inject_fault_infinite 
 --------------------------
  Success:                 
@@ -259,7 +261,7 @@ ABORT
 ALTER TABLE fast_analyze_@amname@_3 ADD COLUMN newcol int;
 ALTER
 
-SELECT gp_inject_fault_infinite('returned_sample_row', 'skip', dbid) FROM gp_segment_configuration WHERE content != -1 AND role = 'p';
+SELECT gp_inject_fault('returned_sample_row', 'skip', '', '', '', 1, -1, 0, dbid, current_setting('gp_session_id')::int) AS gp_inject_fault_infinite FROM gp_segment_configuration WHERE content != -1 AND role = 'p';
  gp_inject_fault_infinite 
 --------------------------
  Success:                 
@@ -295,7 +297,7 @@ SELECT gp_inject_fault('returned_sample_row', 'reset', dbid) FROM gp_segment_con
 CREATE INDEX ON fast_analyze_@amname@_3(i);
 CREATE
 
-SELECT gp_inject_fault_infinite('returned_sample_row', 'skip', dbid) FROM gp_segment_configuration WHERE content != -1 AND role = 'p';
+SELECT gp_inject_fault('returned_sample_row', 'skip', '', '', '', 1, -1, 0, dbid, current_setting('gp_session_id')::int) AS gp_inject_fault_infinite FROM gp_segment_configuration WHERE content != -1 AND role = 'p';
  gp_inject_fault_infinite 
 --------------------------
  Success:                 
@@ -359,7 +361,7 @@ COMMIT
 -- Delete all rows.
 DELETE FROM fast_analyze_@amname@_4;
 DELETE 30
-SELECT gp_inject_fault_infinite('returned_sample_row', 'skip', dbid) FROM gp_segment_configuration WHERE content != -1 AND role = 'p';
+SELECT gp_inject_fault('returned_sample_row', 'skip', '', '', '', 1, -1, 0, dbid, current_setting('gp_session_id')::int) AS gp_inject_fault_infinite FROM gp_segment_configuration WHERE content != -1 AND role = 'p';
  gp_inject_fault_infinite 
 --------------------------
  Success:                 
@@ -399,7 +401,7 @@ SELECT gp_inject_fault('returned_sample_row', 'reset', dbid) FROM gp_segment_con
 CREATE INDEX ON fast_analyze_@amname@_4(i);
 CREATE
 
-SELECT gp_inject_fault_infinite('returned_sample_row', 'skip', dbid) FROM gp_segment_configuration WHERE content != -1 AND role = 'p';
+SELECT gp_inject_fault('returned_sample_row', 'skip', '', '', '', 1, -1, 0, dbid, current_setting('gp_session_id')::int) AS gp_inject_fault_infinite FROM gp_segment_configuration WHERE content != -1 AND role = 'p';
  gp_inject_fault_infinite 
 --------------------------
  Success:                 
