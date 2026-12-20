@@ -37,7 +37,8 @@ CParseHandlerHashJoin::CParseHandlerHashJoin(
 	CMemoryPool *mp, CParseHandlerManager *parse_handler_mgr,
 	CParseHandlerBase *parse_handler_root)
 	: CParseHandlerPhysicalOp(mp, parse_handler_mgr, parse_handler_root),
-	  m_dxl_op(nullptr)
+	  m_dxl_op(nullptr),
+	  m_dxl_token(EdxltokenSentinel)
 {
 }
 
@@ -55,19 +56,33 @@ CParseHandlerHashJoin::StartElement(const XMLCh *const,	 // element_uri,
 									const XMLCh *const,	 // element_qname
 									const Attributes &attrs)
 {
-	if (0 != XMLString::compareString(
+	// parse and create Hash join operator
+	if (0 == XMLString::compareString(
 				 CDXLTokens::XmlstrToken(EdxltokenPhysicalHashJoin),
 				 element_local_name))
+	{
+		m_dxl_token = EdxltokenPhysicalHashJoin;
+		m_dxl_op =
+			(CDXLPhysicalHashJoin *) CDXLOperatorFactory::MakeDXLHashJoin(
+				m_parse_handler_mgr->GetDXLMemoryManager(), attrs);
+	}
+	else if (0 == XMLString::compareString(
+					  CDXLTokens::XmlstrToken(EdxltokenPhysicalParallelHashJoin),
+					  element_local_name))
+	{
+		// a parallel hash join has the same children as a hash join
+		m_dxl_token = EdxltokenPhysicalParallelHashJoin;
+		m_dxl_op = (CDXLPhysicalHashJoin *)
+			CDXLOperatorFactory::MakeDXLParallelHashJoin(
+				m_parse_handler_mgr->GetDXLMemoryManager(), attrs);
+	}
+	else
 	{
 		CWStringDynamic *str = CDXLUtils::CreateDynamicStringFromXMLChArray(
 			m_parse_handler_mgr->GetDXLMemoryManager(), element_local_name);
 		GPOS_RAISE(gpdxl::ExmaDXL, gpdxl::ExmiDXLUnexpectedTag,
 				   str->GetBuffer());
 	}
-
-	// parse and create Hash join operator
-	m_dxl_op = (CDXLPhysicalHashJoin *) CDXLOperatorFactory::MakeDXLHashJoin(
-		m_parse_handler_mgr->GetDXLMemoryManager(), attrs);
 
 	// create and activate the parse handler for the children nodes in reverse
 	// order of their expected appearance
@@ -145,9 +160,8 @@ CParseHandlerHashJoin::EndElement(const XMLCh *const,  // element_uri,
 								  const XMLCh *const  // element_qname
 )
 {
-	if (0 != XMLString::compareString(
-				 CDXLTokens::XmlstrToken(EdxltokenPhysicalHashJoin),
-				 element_local_name))
+	if (0 != XMLString::compareString(CDXLTokens::XmlstrToken(m_dxl_token),
+									  element_local_name))
 	{
 		CWStringDynamic *str = CDXLUtils::CreateDynamicStringFromXMLChArray(
 			m_parse_handler_mgr->GetDXLMemoryManager(), element_local_name);
