@@ -43,7 +43,6 @@ typedef struct CdbExplain_StatInst
 	double		workmemused;	/* work_mem actually used (bytes) */
 	double		workmemwanted;	/* work_mem to avoid workfile i/o (bytes) */
 	bool		workfileCreated;	/* workfile created in this node */
-	instr_time	firststart;		/* Start time of first iteration of node */
 	int			numPartScanned; /* Number of part tables scanned */
 
 	TuplesortInstrumentation sortstats; /* Sort stats, if this is a Sort node */
