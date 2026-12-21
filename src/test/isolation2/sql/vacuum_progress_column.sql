@@ -27,10 +27,10 @@ CREATE INDEX on vacuum_progress_ao_column(j);
 -- Abort so that segno 1 has logical EOF = 0.
 1: ABORT;
 
--- Wait on the coordinator for the statistics of both aborted inserts, since
--- the following pg_stat_all_tables query also runs there. Read before DELETE
--- so its statistics cannot race with this check.
--1U: SELECT wait_until_dead_tup_change_to('vacuum_progress_ao_column'::regclass::oid, 200000);
+-- Force both aborted inserts' statistics to the coordinator before checking
+-- them. Session 1 stays connected for the later VACUUM steps, so waiting for
+-- its periodic statistics report is not deterministic.
+1: SELECT gp_stat_force_next_flush();
 SELECT n_live_tup, n_dead_tup, last_vacuum, vacuum_count FROM pg_stat_all_tables WHERE relname = 'vacuum_progress_ao_column';
 
 -- Also delete half of the tuples evenly before the EOF of segno 2.

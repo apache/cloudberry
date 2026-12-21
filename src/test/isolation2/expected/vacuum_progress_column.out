@@ -41,13 +41,13 @@ ABORT
 1: ABORT;
 ABORT
 
--- Wait on the coordinator for the statistics of both aborted inserts, since
--- the following pg_stat_all_tables query also runs there. Read before DELETE
--- so its statistics cannot race with this check.
--1U: SELECT wait_until_dead_tup_change_to('vacuum_progress_ao_column'::regclass::oid, 200000);
- wait_until_dead_tup_change_to 
--------------------------------
- OK                            
+-- Force both aborted inserts' statistics to the coordinator before checking
+-- them. Session 1 stays connected for the later VACUUM steps, so waiting for
+-- its periodic statistics report is not deterministic.
+1: SELECT gp_stat_force_next_flush();
+ gp_stat_force_next_flush 
+--------------------------
+                          
 (1 row)
 SELECT n_live_tup, n_dead_tup, last_vacuum, vacuum_count FROM pg_stat_all_tables WHERE relname = 'vacuum_progress_ao_column';
  n_live_tup | n_dead_tup | last_vacuum | vacuum_count 
