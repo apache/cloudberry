@@ -43,6 +43,16 @@ private:
 	// Number of predicate not applicable on the index
 	ULONG m_ulUnindexedPredColCount;
 
+	// whether the rows come out in the order of the index: the index orders
+	// the rows of each partition, but the scan reads the partitions one after
+	// the other
+	BOOL
+	FOrdered() const
+	{
+		IMdIdArray *partition_mdids = GetPartitionMdids();
+		return nullptr == partition_mdids || 1 >= partition_mdids->Size();
+	}
+
 public:
 	CPhysicalDynamicIndexScan(const CPhysicalDynamicIndexScan &) = delete;
 
@@ -100,10 +110,15 @@ public:
 
 	// derive sort order
 	COrderSpec *
-	PosDerive(CMemoryPool *,	   //mp
+	PosDerive(CMemoryPool *mp,
 			  CExpressionHandle &  //exprhdl
 	) const override
 	{
+		if (!FOrdered())
+		{
+			return GPOS_NEW(mp) COrderSpec(mp);
+		}
+
 		m_pos->AddRef();
 		return m_pos;
 	}
@@ -115,6 +130,11 @@ public:
 	// return order property enforcing type for this operator
 	CEnfdProp::EPropEnforcingType EpetOrder(
 		CExpressionHandle &exprhdl, const CEnfdOrder *peo) const override;
+
+	// return rewindability property enforcing type for this operator
+	CEnfdProp::EPropEnforcingType EpetRewindability(
+		CExpressionHandle &exprhdl,
+		const CEnfdRewindability *per) const override;
 
 	// conversion function
 	static CPhysicalDynamicIndexScan *

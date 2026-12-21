@@ -632,6 +632,30 @@ EXPLAIN (COSTS OFF, TIMING OFF, SUMMARY OFF, ANALYZE) DELETE FROM delete_from_pt
 
 SELECT * FROM delete_from_pt order by a;
 
+-- A Dynamic Index Scan reads the partitions one after the other, so its rows
+-- are in index order only when it reads a single partition.  It also cannot
+-- mark and restore positions, which a merge join needs on its inner side.
+-- ORCA took the rows of every partition to be in index order, and in debug
+-- builds a full join failed an assertion ("Cost context carries an invalid
+-- plan") and fell back to the planner.  With Sort disabled, ORCA returned
+-- the rows of an ORDER BY out of order; now it falls back.
+CREATE TABLE fj_outer (x int, y int) DISTRIBUTED BY (y);
+CREATE TABLE fj_part (k int, v int) DISTRIBUTED BY (k)
+  PARTITION BY RANGE (v) (START (0) END (40) EVERY (10));
+CREATE INDEX fj_part_k ON fj_part (k);
+INSERT INTO fj_outer SELECT i % 500, i FROM generate_series(1, 5000) i;
+INSERT INTO fj_part SELECT i, i % 40 FROM generate_series(1, 20000) i;
+ANALYZE fj_outer;
+ANALYZE fj_part;
+EXPLAIN (COSTS OFF)
+SELECT count(*), sum(coalesce(o.y, p.v)) FROM fj_outer o
+  FULL JOIN (SELECT * FROM fj_part WHERE k <= 200) p ON o.x = p.k;
+SELECT count(*), sum(coalesce(o.y, p.v)) FROM fj_outer o
+  FULL JOIN (SELECT * FROM fj_part WHERE k <= 200) p ON o.x = p.k;
+SET optimizer_enable_sort = off;
+SELECT k FROM fj_part WHERE k <= 50 AND k % 5 = 0 ORDER BY k;
+RESET optimizer_enable_sort;
+
 RESET optimizer_trace_fallback;
 
 -- CLEANUP

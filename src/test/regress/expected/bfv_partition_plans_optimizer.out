@@ -1352,6 +1352,67 @@ SELECT * FROM delete_from_pt order by a;
  10 | 4
 (8 rows)
 
+-- A Dynamic Index Scan reads the partitions one after the other, so its rows
+-- are in index order only when it reads a single partition.  It also cannot
+-- mark and restore positions, which a merge join needs on its inner side.
+-- ORCA took the rows of every partition to be in index order, and in debug
+-- builds a full join failed an assertion ("Cost context carries an invalid
+-- plan") and fell back to the planner.  With Sort disabled, ORCA returned
+-- the rows of an ORDER BY out of order; now it falls back.
+CREATE TABLE fj_outer (x int, y int) DISTRIBUTED BY (y);
+CREATE TABLE fj_part (k int, v int) DISTRIBUTED BY (k)
+  PARTITION BY RANGE (v) (START (0) END (40) EVERY (10));
+CREATE INDEX fj_part_k ON fj_part (k);
+INSERT INTO fj_outer SELECT i % 500, i FROM generate_series(1, 5000) i;
+INSERT INTO fj_part SELECT i, i % 40 FROM generate_series(1, 20000) i;
+ANALYZE fj_outer;
+ANALYZE fj_part;
+EXPLAIN (COSTS OFF)
+SELECT count(*), sum(coalesce(o.y, p.v)) FROM fj_outer o
+  FULL JOIN (SELECT * FROM fj_part WHERE k <= 200) p ON o.x = p.k;
+                                 QUERY PLAN                                 
+----------------------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Partial Aggregate
+               ->  Hash Full Join
+                     Hash Cond: (o.x = fj_part.k)
+                     ->  Redistribute Motion 3:3  (slice2; segments: 3)
+                           Hash Key: o.x
+                           ->  Seq Scan on fj_outer o
+                     ->  Hash
+                           ->  Dynamic Index Scan on fj_part_k on fj_part
+                                 Index Cond: (k <= 200)
+                                 Number of partitions to scan: 4 (out of 4)
+ Optimizer: GPORCA
+(13 rows)
+
+SELECT count(*), sum(coalesce(o.y, p.v)) FROM fj_outer o
+  FULL JOIN (SELECT * FROM fj_part WHERE k <= 200) p ON o.x = p.k;
+ count |   sum    
+-------+----------
+  5000 | 12502500
+(1 row)
+
+SET optimizer_enable_sort = off;
+SELECT k FROM fj_part WHERE k <= 50 AND k % 5 = 0 ORDER BY k;
+INFO:  GPORCA failed to produce a plan, falling back to Postgres-based planner
+DETAIL:  Falling back to Postgres-based planner because no plan has been computed for required properties in GPORCA
+ k  
+----
+  5
+ 10
+ 15
+ 20
+ 25
+ 30
+ 35
+ 40
+ 45
+ 50
+(10 rows)
+
+RESET optimizer_enable_sort;
 RESET optimizer_trace_fallback;
 -- CLEANUP
 -- start_ignore
