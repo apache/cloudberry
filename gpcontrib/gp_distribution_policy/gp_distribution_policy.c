@@ -28,6 +28,7 @@
 #include "fmgr.h"
 #include "funcapi.h"
 #include "access/table.h"
+#include "catalog/gp_distribution_policy.h"
 #include "utils/builtins.h"
 #include "utils/snapmgr.h"
 #include "cdb/cdbhash.h"
@@ -68,6 +69,18 @@ gp_distribution_policy_table_check(PG_FUNCTION_ARGS)
 		ereport(ERROR,
 				(errcode(ERRCODE_INTERNAL_ERROR),
 				 errmsg("input relation is not a table")));
+	}
+
+	/*
+	 * Randomly distributed and replicated tables have no distribution key:
+	 * any row may live on any segment (random), or every segment holds a
+	 * full copy (replicated). There is no hash target to compare against,
+	 * so the placement of every row is correct by definition.
+	 */
+	if (GpPolicyIsRandomPartitioned(policy) || GpPolicyIsReplicated(policy))
+	{
+		table_close(rel, AccessShareLock);
+		PG_RETURN_BOOL(true);
 	}
 
 	slot = table_slot_create(rel, NULL);

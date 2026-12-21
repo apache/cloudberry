@@ -1,7 +1,7 @@
 MODULE_big = gp_distribution_policy
 
 EXTENSION = gp_distribution_policy
-DATA = gp_distribution_policy--1.0.sql
+DATA = gp_distribution_policy--1.0.sql gp_distribution_policy--1.0--1.1.sql
 
 OBJS       = gp_distribution_policy.o
 PG_CPPFLAGS = -I$(libpq_srcdir)
