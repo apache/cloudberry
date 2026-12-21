@@ -381,7 +381,6 @@ enum Edxltoken
 
 	EdxltokenParamId,
 	EdxltokenParallelWorkers,
-	EdxltokenParallelProbeWorkers,
 	EdxltokenParallelBuildWorkers,
 
 	EdxltokenCtidColName,
