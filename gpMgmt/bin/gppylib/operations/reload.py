@@ -186,6 +186,19 @@ class GpReload:
 
         return self.parent_partition_map
 
+    def get_partition_ancestors(self, schema_name, table_name):
+        with closing(dbconn.connect(dbconn.DbURL(dbname=self.database, port=self.port))) as conn:
+            res = dbconn.query(conn,
+                               """SELECT ns.nspname, c.relname
+                                  FROM pg_catalog.pg_partition_ancestors('%s.%s') WITH ORDINALITY AS a(relid, ord)
+                                  JOIN pg_catalog.pg_class AS c
+                                  ON c.oid = a.relid
+                                  JOIN pg_catalog.pg_namespace AS ns
+                                  ON c.relnamespace = ns.oid
+                                  WHERE a.ord > 1
+                                  ORDER BY a.ord DESC""" % (schema_name, table_name))
+            return [(r[0], r[1]) for r in res.fetchall()]
+
     def reload_tables(self):
         conn =  dbconn.connect(dbconn.DbURL(dbname=self.database, port=self.port))
         try:
@@ -199,8 +212,22 @@ class GpReload:
                 if not self.check_indexes(schema_name, table_name):
                     logger.info('Skipping reload for {schema}.{table}'.format(schema=schema_name, table=table_name))
                     continue
+                parent_schema_name, parent_table_name = self.parent_partition_map[(schema_name, table_name)]
+                ancestors = []
+                if (parent_schema_name, parent_table_name) != (schema_name, table_name):
+                    ancestors = self.get_partition_ancestors(schema_name, table_name) or [(parent_schema_name, parent_table_name)]
                 start = time.time()
                 dbconn.execSQL(conn, 'BEGIN')
+                if ancestors:
+                    # Lock ancestors top-down before the leaf because INSERT writes
+                    # through the root; SHARE UPDATE EXCLUSIVE on ONLY ancestors
+                    # leaves sibling reads unblocked and serializes leaf reloads.
+                    ancestor_list = ', '.join('ONLY {schema}.{table}'.format(schema=anc_schema, table=anc_table)
+                                              for anc_schema, anc_table in ancestors)
+                    dbconn.execSQL(conn, 'LOCK TABLE {ancestors} IN SHARE UPDATE EXCLUSIVE MODE'
+                                         .format(ancestors=ancestor_list))
+                dbconn.execSQL(conn, 'LOCK TABLE {schema}.{table} IN ACCESS EXCLUSIVE MODE'
+                                     .format(schema=schema_name, table=table_name))
                 dbconn.execSQL(conn, """CREATE TEMP TABLE temp_{table} ON COMMIT DROP AS SELECT * FROM {schema}.{table}"""
                                      .format(schema=schema_name, table=table_name))
                 temp_row_count = dbconn.querySingleton(conn, """SELECT count(*) FROM temp_{table}""".format(table=table_name))
@@ -210,7 +237,6 @@ class GpReload:
                     raise Exception('Row count for temp table(%s) does not match(%s)' % (temp_row_count, table_row_count))
                 dbconn.execSQL(conn, 'TRUNCATE TABLE {schema}.{table}'.format(schema=schema_name, table=table_name))
                 sort_order = ['%s %s' % (c[0], c[1]) for c in sort_column_list]
-                parent_schema_name, parent_table_name = self.parent_partition_map[(schema_name, table_name)]
                 dbconn.execSQL(conn, """INSERT INTO {parent_schema}.{parent_table} SELECT * FROM temp_{table} ORDER BY {column_list}"""
                                      .format(parent_schema=parent_schema_name, parent_table=parent_table_name, 
                                              table=table_name, column_list=','.join(sort_order)))

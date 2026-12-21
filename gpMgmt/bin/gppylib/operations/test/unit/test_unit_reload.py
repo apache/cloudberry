@@ -246,7 +246,22 @@ class GpReloadTestCase(unittest.TestCase):
         self.reload.table_list = [('public', 't1', 'a b c d'), ('public', 't2', 'd e f g')]
         self.assertEqual(expected, self.reload.get_parent_partitions())
 
+    @patch('gppylib.operations.reload.dbconn.connect')
+    def test_get_partition_ancestors(self, mock_connect):
+        self.reload.port = 5432
+        mock_cursor = Mock()
+        mock_cursor.fetchall.return_value = [('public', 'p'), ('public', 'p_mid')]
+        with patch('gppylib.operations.reload.dbconn.query', return_value=mock_cursor) as mock_query:
+            self.assertEqual([('public', 'p'), ('public', 'p_mid')],
+                             self.reload.get_partition_ancestors('public', 'p_mid_1'))
+            query_sql = mock_query.call_args[0][1]
+            self.assertIn("pg_catalog.pg_partition_ancestors('public.p_mid_1')", query_sql)
+            self.assertIn('WITH ORDINALITY', query_sql)
+            self.assertIn('WHERE a.ord > 1', query_sql)
+            self.assertIn('ORDER BY a.ord DESC', query_sql)
+
     @patch('gppylib.operations.reload.logger')
+    @patch.object(GpReload, 'get_partition_ancestors')
     @patch.object(GpReload, 'check_indexes', return_value=True)
     @patch.object(GpReload, 'get_table_size', return_value='8192 bytes')
     @patch.object(GpReload, 'get_row_count', return_value=2)
@@ -256,7 +271,7 @@ class GpReloadTestCase(unittest.TestCase):
     def test_reload_tables_commits_and_drops_temp_table(self, mock_connect, mock_exec_sql,
                                                         mock_query_singleton, mock_row_count,
                                                         mock_table_size, mock_check_indexes,
-                                                        mock_logger):
+                                                        mock_ancestors, mock_logger):
         mock_conn = Mock()
         mock_connect.return_value = mock_conn
         self.reload.port = 5432
@@ -273,17 +288,94 @@ class GpReloadTestCase(unittest.TestCase):
 
         expected_calls = [
             call(mock_conn, 'BEGIN'),
+            call(mock_conn, 'LOCK TABLE a.t IN ACCESS EXCLUSIVE MODE'),
             call(mock_conn, 'CREATE TEMP TABLE temp_t ON COMMIT DROP AS SELECT * FROM a.t'),
             call(mock_conn, 'TRUNCATE TABLE a.t'),
             call(mock_conn, 'INSERT INTO a.t SELECT * FROM temp_t ORDER BY id asc'),
             call(mock_conn, 'COMMIT'),
             call(mock_conn, 'BEGIN'),
+            call(mock_conn, 'LOCK TABLE b.t IN ACCESS EXCLUSIVE MODE'),
             call(mock_conn, 'CREATE TEMP TABLE temp_t ON COMMIT DROP AS SELECT * FROM b.t'),
             call(mock_conn, 'TRUNCATE TABLE b.t'),
             call(mock_conn, 'INSERT INTO b.t SELECT * FROM temp_t ORDER BY id desc'),
             call(mock_conn, 'COMMIT'),
         ]
         self.assertEqual(expected_calls, mock_exec_sql.call_args_list)
+        mock_ancestors.assert_not_called()
+        mock_conn.commit.assert_called_once_with()
+        mock_conn.close.assert_called_once_with()
+
+    @patch('gppylib.operations.reload.logger')
+    @patch.object(GpReload, 'check_indexes', return_value=True)
+    @patch.object(GpReload, 'get_table_size', return_value='8192 bytes')
+    @patch.object(GpReload, 'get_row_count', return_value=2)
+    @patch('gppylib.operations.reload.dbconn.querySingleton', return_value=2)
+    @patch('gppylib.operations.reload.dbconn.execSQL')
+    @patch('gppylib.operations.reload.dbconn.connect')
+    def test_reload_tables_leaf_partition_locks_ancestors_before_leaf(self, mock_connect, mock_exec_sql,
+                                                                      mock_query_singleton, mock_row_count,
+                                                                      mock_table_size, mock_check_indexes,
+                                                                      mock_logger):
+        mock_conn = Mock()
+        mock_connect.return_value = mock_conn
+        self.reload.port = 5432
+        self.reload.table_list = [
+            ('public', 'p_1', [('id', 'asc')]),
+            ('public', 'p_mid_1', [('id', 'desc')]),
+            ('public', 'p_detached', [('id', 'asc')]),
+        ]
+        self.reload.parent_partition_map = {
+            ('public', 'p_1'): ('public', 'p'),
+            ('public', 'p_mid_1'): ('public', 'p'),
+            ('public', 'p_detached'): ('public', 'p'),
+        }
+
+        events = []
+        ancestor_results = iter([
+            [('public', 'p')],
+            [('public', 'p'), ('public', 'p_mid')],
+            [],
+        ])
+
+        def record_ancestors(schema_name, table_name):
+            events.append(('ancestors', schema_name, table_name))
+            return next(ancestor_results)
+
+        def record_exec_sql(conn, sql):
+            events.append(('sql', sql))
+
+        mock_exec_sql.side_effect = record_exec_sql
+
+        with patch.object(GpReload, 'get_partition_ancestors', side_effect=record_ancestors):
+            self.reload.reload_tables()
+
+        expected_events = [
+            ('ancestors', 'public', 'p_1'),
+            ('sql', 'BEGIN'),
+            ('sql', 'LOCK TABLE ONLY public.p IN SHARE UPDATE EXCLUSIVE MODE'),
+            ('sql', 'LOCK TABLE public.p_1 IN ACCESS EXCLUSIVE MODE'),
+            ('sql', 'CREATE TEMP TABLE temp_p_1 ON COMMIT DROP AS SELECT * FROM public.p_1'),
+            ('sql', 'TRUNCATE TABLE public.p_1'),
+            ('sql', 'INSERT INTO public.p SELECT * FROM temp_p_1 ORDER BY id asc'),
+            ('sql', 'COMMIT'),
+            ('ancestors', 'public', 'p_mid_1'),
+            ('sql', 'BEGIN'),
+            ('sql', 'LOCK TABLE ONLY public.p, ONLY public.p_mid IN SHARE UPDATE EXCLUSIVE MODE'),
+            ('sql', 'LOCK TABLE public.p_mid_1 IN ACCESS EXCLUSIVE MODE'),
+            ('sql', 'CREATE TEMP TABLE temp_p_mid_1 ON COMMIT DROP AS SELECT * FROM public.p_mid_1'),
+            ('sql', 'TRUNCATE TABLE public.p_mid_1'),
+            ('sql', 'INSERT INTO public.p SELECT * FROM temp_p_mid_1 ORDER BY id desc'),
+            ('sql', 'COMMIT'),
+            ('ancestors', 'public', 'p_detached'),
+            ('sql', 'BEGIN'),
+            ('sql', 'LOCK TABLE ONLY public.p IN SHARE UPDATE EXCLUSIVE MODE'),
+            ('sql', 'LOCK TABLE public.p_detached IN ACCESS EXCLUSIVE MODE'),
+            ('sql', 'CREATE TEMP TABLE temp_p_detached ON COMMIT DROP AS SELECT * FROM public.p_detached'),
+            ('sql', 'TRUNCATE TABLE public.p_detached'),
+            ('sql', 'INSERT INTO public.p SELECT * FROM temp_p_detached ORDER BY id asc'),
+            ('sql', 'COMMIT'),
+        ]
+        self.assertEqual(expected_events, events)
         mock_conn.commit.assert_called_once_with()
         mock_conn.close.assert_called_once_with()
 
@@ -309,6 +401,7 @@ class GpReloadTestCase(unittest.TestCase):
 
         expected_calls = [
             call(mock_conn, 'BEGIN'),
+            call(mock_conn, 'LOCK TABLE a.t IN ACCESS EXCLUSIVE MODE'),
             call(mock_conn, 'CREATE TEMP TABLE temp_t ON COMMIT DROP AS SELECT * FROM a.t'),
         ]
         self.assertEqual(expected_calls, mock_exec_sql.call_args_list)
