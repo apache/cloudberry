@@ -187,15 +187,12 @@ CDXLOperatorFactory::MakeDXLParallelHashJoin(
 		join_type_xml,
 		CDXLTokens::GetDXLTokenStr(EdxltokenPhysicalParallelHashJoin));
 
-	ULONG probe_workers = ExtractConvertAttrValueToUlong(
-		dxl_memory_manager, attrs, EdxltokenParallelProbeWorkers,
-		EdxltokenPhysicalParallelHashJoin);
 	ULONG build_workers = ExtractConvertAttrValueToUlong(
 		dxl_memory_manager, attrs, EdxltokenParallelBuildWorkers,
 		EdxltokenPhysicalParallelHashJoin);
 
-	return GPOS_NEW(mp) CDXLPhysicalParallelHashJoin(
-		mp, join_type, probe_workers, build_workers);
+	return GPOS_NEW(mp)
+		CDXLPhysicalParallelHashJoin(mp, join_type, build_workers);
 }
 
 //---------------------------------------------------------------------------

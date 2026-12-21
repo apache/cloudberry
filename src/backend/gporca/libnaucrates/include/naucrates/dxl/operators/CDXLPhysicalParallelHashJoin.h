@@ -45,8 +45,7 @@ namespace gpdxl
 class CDXLPhysicalParallelHashJoin : public CDXLPhysicalHashJoin
 {
 private:
-	// per-side workers
-	ULONG m_probe_workers;
+	// workers per segment that build the shared hash table
 	ULONG m_build_workers;
 
 public:
@@ -54,17 +53,13 @@ public:
 
 	// ctor
 	CDXLPhysicalParallelHashJoin(CMemoryPool *mp, EdxlJoinType join_type,
-								 ULONG probe_workers, ULONG build_workers);
+								 ULONG build_workers);
 
 	// accessors
 	Edxlopid GetDXLOperator() const override;
 	const CWStringConst *GetOpNameStr() const override;
 
-	// per-side workers accessors
-	ULONG ProbeWorkers() const {
-		GPOS_ASSERT(m_probe_workers > 0);
-		return m_probe_workers;
-	}
+	// workers accessor
 	ULONG BuildWorkers() const {
 		GPOS_ASSERT(m_build_workers > 0);
 		return m_build_workers;
