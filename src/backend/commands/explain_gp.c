@@ -1856,7 +1856,7 @@ cdbexplain_showExecStatsEnd(struct PlannedStmt *stmt,
 			long mem_wanted;
 
 			mem_wanted = (long) PolicyAutoStatementMemForNoSpill(stmt,
-							(uint64) showstatctx->workmemwanted_max);
+							(uint64) showstatctx->workmemwanted_max, estate->es_top_eflags);
 
 			/*
 			 * Round up to a kilobyte in case we end up requiring less than

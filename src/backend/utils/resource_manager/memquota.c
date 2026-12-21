@@ -19,7 +19,10 @@
 #include "cdb/cdbllize.h"
 #include "storage/lwlock.h"
 #include "utils/relcache.h"
+#include "utils/hsearch.h"
+#include "executor/executor.h"
 #include "executor/execdesc.h"
+#include "nodes/nodeFuncs.h"
 #include "utils/resource_manager.h"
 #include "access/heapam.h"
 #include "miscadmin.h"
@@ -47,8 +50,9 @@ typedef struct PolicyAutoContext
 	plan_tree_base_prefix base; /* Required prefix for plan_tree_walker/mutator */
 	uint64 numNonMemIntensiveOperators; /* number of non-blocking operators */
 	uint64 numMemIntensiveOperators; /* number of blocking operators */
+	uint64 numRetainedMemIntensiveOperators; /* still live after branch EOF */
 	uint64 queryMemKB;
-	PlannedStmt *plannedStmt; /* pointer to the planned statement */
+	HTAB *operatorMemory;
 } PolicyAutoContext;
 
 /**
@@ -110,6 +114,32 @@ typedef struct PolicyEagerFreeContext
 	uint64 queryMemKB; /* the query memory limit */
 	PlannedStmt *plannedStmt; /* pointer to the planned statement */
 } PolicyEagerFreeContext;
+
+/*
+ * Runtime flags are not stored in Plan.  Record whether a branch's quota
+ * consumers will have released their storage when that branch returns EOF.
+ * A pointer key also works for plans which have not been assigned node IDs.
+ */
+typedef struct OperatorMemoryInfo
+{
+	Plan	   *plan;
+	bool		memoryIntensive;
+	bool		releasesMemory;
+	bool		releasesSubtreeMemory;
+	bool		retainsSubtreeMemory;
+} OperatorMemoryInfo;
+
+typedef struct OperatorMemoryContext
+{
+	plan_tree_base_prefix base;
+	PlannedStmt *stmt;
+	HTAB	   *operators;
+	Plan	   *parent;
+	int			eflags;
+	int			topEflags;
+	bool		fullyConsumed;
+	bool		releasesMemory;
+} OperatorMemoryContext;
 
 /*
  * Does the expression contain any ordered or DISTINCT aggregates?
@@ -269,15 +299,375 @@ IsMemoryIntensiveOperator(Node *node, PlannedStmt *stmt)
 	}
 }
 
+/* Follow the executor's propagation of the flags that keep buffers alive. */
+static int
+OperatorMemoryFlags(Plan *plan, OperatorMemoryContext *context)
+{
+	Plan	   *parent = context->parent;
+	int			eflags = context->eflags;
+	const int	retentionFlags = EXEC_FLAG_REWIND | EXEC_FLAG_BACKWARD | EXEC_FLAG_MARK;
+
+	if (parent != NULL)
+	{
+		switch (nodeTag(parent))
+		{
+			case T_Sort:
+			case T_Material:
+				eflags &= ~(EXEC_FLAG_BACKWARD | EXEC_FLAG_MARK);
+				if (parent->allParam == NULL || parent->extParam == NULL)
+					eflags &= ~EXEC_FLAG_REWIND;
+				break;
+			case T_Agg:
+				if (((Agg *) parent)->aggstrategy == AGG_HASHED)
+					eflags &= ~EXEC_FLAG_REWIND;
+				break;
+			case T_NestLoop:
+				/* ExecInitNestLoop passes the modified flags to both inputs. */
+				if (((NestLoop *) parent)->nestParams == NIL)
+					eflags |= EXEC_FLAG_REWIND;
+				else
+					eflags &= ~EXEC_FLAG_REWIND;
+				break;
+			case T_MergeJoin:
+				if (plan == innerPlan(parent))
+				{
+					MergeJoin  *join = (MergeJoin *) parent;
+
+					if (join->join.prefetch_inner)
+						eflags |= EXEC_FLAG_REWIND;
+					if (!join->skip_mark_restore)
+						eflags |= EXEC_FLAG_MARK;
+				}
+				break;
+			case T_RecursiveUnion:
+				if (plan == innerPlan(parent))
+					eflags |= EXEC_FLAG_REWIND;
+				break;
+			case T_SetOp:
+				if (((SetOp *) parent)->strategy == SETOP_HASHED)
+					eflags &= ~EXEC_FLAG_REWIND;
+				break;
+			case T_ShareInputScan:
+				eflags &= ~(EXEC_FLAG_BACKWARD | EXEC_FLAG_MARK);
+				break;
+			case T_Motion:
+
+				/*
+				 * A pruned sender slice starts at Motion with top-level
+				 * flags.
+				 */
+				eflags |= context->topEflags;
+				break;
+			case T_Append:
+			case T_MergeAppend:
+			case T_Result:
+			case T_ProjectSet:
+			case T_SubqueryScan:
+			case T_Unique:
+			case T_Hash:
+			case T_HashJoin:
+			case T_WindowAgg:
+			case T_IncrementalSort:
+			case T_Limit:
+			case T_Gather:
+			case T_GatherMerge:
+			case T_Sequence:
+			case T_BitmapHeapScan:
+			case T_BitmapAnd:
+			case T_BitmapOr:
+			case T_Memoize:
+				break;
+			default:
+
+				/*
+				 * Do not assume how an unhandled executor node uses its
+				 * input.
+				 */
+				eflags |= retentionFlags;
+				break;
+		}
+	}
+
+	if (IsA(plan, Material) &&
+		(((Material *) plan)->cdb_strict ||
+		 ((Material *) plan)->cdb_shield_child_from_rescans ||
+		 (outerPlan(plan) != NULL && IsA(outerPlan(plan), Motion))))
+		eflags |= EXEC_FLAG_REWIND;
+
+	return eflags;
+}
+
+/* Does completion of the containing branch imply EOF of this input? */
+static bool
+OperatorInputIsConsumed(Plan *plan, OperatorMemoryContext *context)
+{
+	Plan	   *parent = context->parent;
+
+	if (parent == NULL)
+		return context->fullyConsumed;
+
+	switch (nodeTag(parent))
+	{
+		case T_Append:
+			/* An unfinished Append can leave its active branch unfinished too. */
+			return context->fullyConsumed;
+		case T_Sort:
+		case T_Hash:
+
+			/*
+			 * Building either buffer consumes the input before returning
+			 * rows.
+			 */
+			return true;
+		case T_Motion:
+			/*
+			 * Analyze reuse within the sender independently.  At the Motion
+			 * boundary its whole footprint is retained for the receiver.
+			 */
+			return true;
+		case T_Material:
+			return ((Material *) parent)->cdb_strict || context->fullyConsumed;
+		case T_Agg:
+			return IsAggBlockingOperator((Agg *) parent) || context->fullyConsumed;
+		case T_Result:
+		case T_ProjectSet:
+		case T_SubqueryScan:
+		case T_Unique:
+		case T_MergeAppend:
+			return context->fullyConsumed;
+		case T_WindowAgg:
+			return context->fullyConsumed && ((WindowAgg *) parent)->runCondition == NIL;
+		default:
+
+			/*
+			 * In particular, Limit and joins can stop without exhausting
+			 * inputs.
+			 */
+			return false;
+	}
+}
+
+static bool
+OperatorReleasesMemory(Plan *plan, int eflags, bool fullyConsumed,
+					   OperatorMemoryContext *context)
+{
+	Plan	   *parent = context->parent;
+
+	switch (nodeTag(plan))
+	{
+		case T_Sort:
+			return fullyConsumed &&
+				(eflags & (EXEC_FLAG_REWIND | EXEC_FLAG_BACKWARD | EXEC_FLAG_MARK)) == 0 &&
+				!(outerPlan(plan) != NULL && IsA(outerPlan(plan), Motion));
+		case T_Hash:
+
+			/*
+			 * HashJoin owns the table and decides whether it can be
+			 * destroyed.
+			 */
+			return parent != NULL && IsA(parent, HashJoin) &&
+				plan == innerPlan(parent) && context->fullyConsumed &&
+				(eflags & EXEC_FLAG_REWIND) == 0 && !parent->parallel_aware &&
+				!plan->parallel_aware && parent->allParam == NULL &&
+				parent->extParam == NULL &&
+				outerPlan(parent) != NULL && outerPlan(parent)->allParam == NULL &&
+				outerPlan(parent)->extParam == NULL;
+		case T_BitmapIndexScan:
+			/* The bitmap is released by its consumer, not by the index scan. */
+			return parent != NULL && IsA(parent, BitmapHeapScan) &&
+				context->fullyConsumed && !parent->parallel_aware;
+		case T_WindowAgg:
+			return fullyConsumed && ((WindowAgg *) plan)->runCondition == NIL;
+		default:
+			return false;
+	}
+}
+
+static bool
+OperatorMemoryWalker(Node *node, void *ctx)
+{
+	OperatorMemoryContext *context = ctx;
+	OperatorMemoryContext childContext;
+	OperatorMemoryInfo *info;
+	Plan	   *plan;
+	bool		found;
+	bool		memoryIntensive;
+	bool		releasesOwnMemory;
+	bool		releasesMemory;
+	bool		retainsSubtreeMemory;
+	int			eflags;
+	bool		fullyConsumed;
+
+	if (node == NULL)
+		return false;
+
+	check_stack_depth();
+
+	if (IsA(node, SubPlan))
+	{
+		/* InitPlan initializes every SubPlan with REWIND, independently. */
+		childContext = *context;
+		childContext.parent = NULL;
+		childContext.eflags = (context->eflags & ~(EXEC_FLAG_BACKWARD | EXEC_FLAG_MARK)) |
+			EXEC_FLAG_REWIND;
+		childContext.fullyConsumed = false;
+		childContext.releasesMemory = true;
+		plan_tree_walker(node, OperatorMemoryWalker, &childContext, true);
+		context->releasesMemory &= childContext.releasesMemory;
+		return false;
+	}
+
+	if (!is_plan_node(node))
+		return plan_tree_walker(node, OperatorMemoryWalker, context, true);
+
+	plan = (Plan *) node;
+	eflags = OperatorMemoryFlags(plan, context);
+	fullyConsumed = OperatorInputIsConsumed(plan, context);
+	memoryIntensive = IsMemoryIntensiveOperator(node, context->stmt);
+
+	childContext = *context;
+	childContext.parent = plan;
+	childContext.eflags = eflags;
+	childContext.fullyConsumed = fullyConsumed;
+	childContext.releasesMemory = true;
+	plan_tree_walker(node, OperatorMemoryWalker, &childContext, true);
+
+	releasesOwnMemory = !memoryIntensive ||
+		OperatorReleasesMemory(plan, eflags, fullyConsumed, context);
+	releasesMemory = childContext.releasesMemory && releasesOwnMemory;
+	/*
+	 * An enclosing Limit can leave the active Append branch unfinished, and
+	 * sender slices need not execute in the receiver Append's branch order.
+	 */
+	retainsSubtreeMemory = (IsA(plan, Append) && !fullyConsumed) || IsA(plan, Motion);
+	if (retainsSubtreeMemory)
+		releasesMemory = false;
+
+	info = hash_search(context->operators, &plan, HASH_ENTER, &found);
+	if (!found)
+	{
+		info->memoryIntensive = memoryIntensive;
+		info->releasesMemory = releasesOwnMemory;
+		info->releasesSubtreeMemory = releasesMemory;
+		info->retainsSubtreeMemory = retainsSubtreeMemory;
+
+	}
+	else
+	{
+		/* A shared SubPlan must be safe in every context that references it. */
+		info->memoryIntensive |= memoryIntensive;
+		info->releasesMemory &= releasesOwnMemory;
+		info->releasesSubtreeMemory &= releasesMemory;
+		info->retainsSubtreeMemory |= retainsSubtreeMemory;
+	}
+	context->releasesMemory &= info->releasesSubtreeMemory;
+	return false;
+}
+
+static HTAB *
+BuildOperatorMemoryInfo(PlannedStmt *stmt, int eflags)
+{
+	OperatorMemoryContext context = {0};
+	HASHCTL		ctl = {0};
+
+	ctl.keysize = sizeof(Plan *);
+	ctl.entrysize = sizeof(OperatorMemoryInfo);
+	/* Quota assignment can ERROR before reaching hash_destroy(). */
+	ctl.hcxt = CurrentMemoryContext;
+	context.operators = hash_create("operator memory lifetimes", 128, &ctl,
+									HASH_ELEM | HASH_BLOBS | HASH_CONTEXT);
+	exec_init_plan_tree_base(&context.base, stmt);
+	context.stmt = stmt;
+	context.eflags = eflags;
+	context.topEflags = eflags;
+	context.fullyConsumed = true;
+	context.releasesMemory = true;
+	OperatorMemoryWalker((Node *) stmt->planTree, &context);
+	return context.operators;
+}
+
+static OperatorMemoryInfo *
+GetOperatorMemoryInfo(Node *node, HTAB *operators)
+{
+	Plan	   *plan = (Plan *) node;
+	OperatorMemoryInfo *info = hash_search(operators, &plan, HASH_FIND, NULL);
+
+	Assert(info != NULL);
+	return info;
+}
+
+#ifdef USE_ASSERT_CHECKING
+/*
+ * Check the flag-based predictions against initialized executor states.  A
+ * new retention flag in ExecInit* must not silently make quota reuse unsafe.
+ * Some initialized SubPlans need not be referenced by this slice's plan tree;
+ * check only nodes for which the quota walk made a prediction.
+ */
+static bool
+AssertOperatorMemoryState(PlanState *planstate, void *context)
+{
+	HTAB	   *operators = context;
+	OperatorMemoryInfo *info;
+	Plan	   *plan;
+
+	if (planstate == NULL)
+		return false;
+
+	plan = planstate->plan;
+	info = hash_search(operators, &plan, HASH_FIND, NULL);
+	if (info != NULL)
+	{
+		if (IsA(planstate, SortState) && info->releasesMemory)
+		{
+			SortState  *sort = (SortState *) planstate;
+
+			Assert(!sort->delayEagerFree);
+			Assert(!sort->randomAccess);
+		}
+		else if (IsA(planstate, HashJoinState) && innerPlanState(planstate) != NULL)
+		{
+			HashJoinState *join = (HashJoinState *) planstate;
+			Plan	   *hash = innerPlanState(planstate)->plan;
+			OperatorMemoryInfo *hashInfo = hash_search(operators, &hash, HASH_FIND, NULL);
+
+			if (hashInfo != NULL && hashInfo->releasesMemory)
+			{
+				Assert(IsA(innerPlanState(planstate), HashState));
+				Assert(!join->delayEagerFree);
+				Assert(!join->reuse_hashtable);
+				Assert(outerPlanState(planstate) != NULL);
+				Assert(outerPlanState(planstate)->chgParam == NULL);
+			}
+		}
+	}
+
+	return planstate_tree_walker(planstate, AssertOperatorMemoryState, context);
+}
+
+void
+AssertOperatorMemoryLifetimes(QueryDesc *queryDesc)
+{
+	EState	   *estate = queryDesc->estate;
+	HTAB	   *operators = BuildOperatorMemoryInfo(queryDesc->plannedstmt,
+													 estate->es_top_eflags);
+	ListCell   *lc;
+
+	AssertOperatorMemoryState(queryDesc->planstate, operators);
+	foreach(lc, estate->es_subplanstates)
+		AssertOperatorMemoryState(lfirst(lc), operators);
+	hash_destroy(operators);
+}
+#endif
+
 /*
  * RunsBranchesOneAtATime
  *    Return true if the given node runs its branches one after another.
  *
  * Reserve fixed memory for non-memory-intensive operators in only the largest
  * branch.  Otherwise a table with hundreds of partitions needs tens of
- * megabytes just to start a query.  Memory-intensive operators must still be
- * counted across all branches: for example, a HashAggregate can retain its
- * hash table after its branch has finished producing tuples.
+ * megabytes just to start a query.  Count all memory-intensive states retained
+ * after EOF, plus the largest reusable footprint of any branch.  A retained
+ * HashAggregate does not prevent reuse of a sibling branch's freed Sort buffer.
  *
  * This holds for an Append.  Asynchronous branches run together, and a
  * MergeAppend reads all branches at once, so those do not count.
@@ -321,6 +711,11 @@ static bool PolicyEagerFreeAssignWalker_adapter(Node *node, void *context);
 
 static bool PolicyAutoPrelimWalker(Node *node, PolicyAutoContext *context)
 {
+	uint64		baseMemIntense = context->numMemIntensiveOperators;
+	uint64		baseRetainedMemIntense = context->numRetainedMemIntensiveOperators;
+	OperatorMemoryInfo *info = NULL;
+	bool		result;
+
 	if (node == NULL)
 	{
 		return false;
@@ -329,52 +724,83 @@ static bool PolicyAutoPrelimWalker(Node *node, PolicyAutoContext *context)
 	Assert(context);
 	if (is_plan_node(node))
 	{
-		if (IsMemoryIntensiveOperator(node, context->plannedStmt))
+		info = GetOperatorMemoryInfo(node, context->operatorMemory);
+		if (info->memoryIntensive)
 		{
 			context->numMemIntensiveOperators++;
+			if (!info->releasesMemory)
+				context->numRetainedMemIntensiveOperators++;
 		}
 		else
 		{
 			context->numNonMemIntensiveOperators++;
 		}
-
-		if (RunsBranchesOneAtATime(node))
-		{
-			return PolicyAutoPrelimBranches((Append *) node, context);
-		}
 	}
-	return plan_tree_walker(node, PolicyAutoPrelimWalker_adapter, context, true);
+
+	if (RunsBranchesOneAtATime(node))
+		result = PolicyAutoPrelimBranches((Append *) node, context);
+	else
+		result = plan_tree_walker(node, PolicyAutoPrelimWalker_adapter, context, true);
+
+	if (info != NULL && info->retainsSubtreeMemory)
+		context->numRetainedMemIntensiveOperators = baseRetainedMemIntense +
+			context->numMemIntensiveOperators - baseMemIntense;
+
+	return result;
 }
 
 /*
  * PolicyAutoPrelimBranches
- *    Sum memory-intensive operators across Append branches, but take only the
- *    largest non-memory-intensive operator count.
+ *    Sum retained states, and take the maximum of the reusable states within
+ *    each branch.  Splitting the states, rather than classifying whole branches,
+ *    also permits reuse in mixed branches such as Sort over HashAggregate.
+ *    This is an order-independent upper bound, not an exact execution schedule.
+ *    Continue to reserve fixed memory for only the largest branch.
  *    See RunsBranchesOneAtATime().
  */
 static bool
 PolicyAutoPrelimBranches(Append *append, PolicyAutoContext *context)
 {
+	uint64		baseMemIntense;
+	uint64		baseRetainedMemIntense;
 	uint64		baseNonMemIntense;
+	uint64		retainedMemIntense = 0;
+	uint64		maxReleasedMemIntense = 0;
 	uint64		maxNonMemIntense = 0;
 	ListCell   *lc;
 
 	if (walk_plan_node_fields((Plan *) append, PolicyAutoPrelimWalker_adapter, context))
 		return true;
 
+	baseMemIntense = context->numMemIntensiveOperators;
+	baseRetainedMemIntense = context->numRetainedMemIntensiveOperators;
 	baseNonMemIntense = context->numNonMemIntensiveOperators;
 
 	foreach(lc, append->appendplans)
 	{
+		Node	   *branch = lfirst(lc);
+		uint64		branchMemIntense;
+		uint64		branchRetainedMemIntense;
+
+		context->numMemIntensiveOperators = baseMemIntense;
+		context->numRetainedMemIntensiveOperators = baseRetainedMemIntense;
 		context->numNonMemIntensiveOperators = baseNonMemIntense;
 
-		if (PolicyAutoPrelimWalker((Node *) lfirst(lc), context))
+		if (PolicyAutoPrelimWalker(branch, context))
 			return true;
 
+		branchMemIntense = context->numMemIntensiveOperators - baseMemIntense;
+		branchRetainedMemIntense = context->numRetainedMemIntensiveOperators - baseRetainedMemIntense;
+		Assert(branchRetainedMemIntense <= branchMemIntense);
+		retainedMemIntense += branchRetainedMemIntense;
+		maxReleasedMemIntense = Max(maxReleasedMemIntense,
+									branchMemIntense - branchRetainedMemIntense);
 		maxNonMemIntense = Max(maxNonMemIntense,
 							   context->numNonMemIntensiveOperators - baseNonMemIntense);
 	}
 
+	context->numMemIntensiveOperators = baseMemIntense + retainedMemIntense + maxReleasedMemIntense;
+	context->numRetainedMemIntensiveOperators = baseRetainedMemIntense + retainedMemIntense;
 	context->numNonMemIntensiveOperators = baseNonMemIntense + maxNonMemIntense;
 
 	return false;
@@ -403,7 +829,7 @@ static bool PolicyAutoAssignWalker(Node *node, PolicyAutoContext *context)
 		/**
 		 * If the operator is not a memory intensive operator, give it fixed amount of memory.
 		 */
-		if (!IsMemoryIntensiveOperator(node, context->plannedStmt))
+		if (!GetOperatorMemoryInfo(node, context->operatorMemory)->memoryIntensive)
 		{
 			planNode->operatorMemKB = nonMemIntenseOpMemKB;
 		}
@@ -429,14 +855,15 @@ static bool PolicyAutoAssignWalker(Node *node, PolicyAutoContext *context)
  * there are in a plan. It walks the plan again and allocates a fixed amount to every non-memory intensive operators.
  * It distributes the rest of the memory available to other operators.
  */
-void PolicyAutoAssignOperatorMemoryKB(PlannedStmt *stmt, uint64 memAvailableBytes)
+void PolicyAutoAssignOperatorMemoryKB(PlannedStmt *stmt, uint64 memAvailableBytes, int eflags)
 {
 	PolicyAutoContext ctx;
 	exec_init_plan_tree_base(&ctx.base, stmt);
 	ctx.queryMemKB = (uint64) (memAvailableBytes / 1024);
 	ctx.numMemIntensiveOperators = 0;
+	ctx.numRetainedMemIntensiveOperators = 0;
 	ctx.numNonMemIntensiveOperators = 0;
-	ctx.plannedStmt = stmt;
+	ctx.operatorMemory = BuildOperatorMemoryInfo(stmt, eflags);
 
 #ifdef USE_ASSERT_CHECKING
 	bool result =
@@ -457,6 +884,7 @@ void PolicyAutoAssignOperatorMemoryKB(PlannedStmt *stmt, uint64 memAvailableByte
 			 PolicyAutoAssignWalker((Node *) stmt->planTree, &ctx);
 
 	Assert(!result);
+	hash_destroy(ctx.operatorMemory);
 }
 
 /*
@@ -464,7 +892,7 @@ void PolicyAutoAssignOperatorMemoryKB(PlannedStmt *stmt, uint64 memAvailableByte
  * minimum amount of memory.  Return value is in bytes.
  */
 uint64
-PolicyAutoStatementMemForNoSpill(PlannedStmt *stmt, uint64 minOperatorMem)
+PolicyAutoStatementMemForNoSpill(PlannedStmt *stmt, uint64 minOperatorMem, int eflags)
 {
 	Assert(stmt);
 	Assert(minOperatorMem > 0);
@@ -475,8 +903,9 @@ PolicyAutoStatementMemForNoSpill(PlannedStmt *stmt, uint64 minOperatorMem)
 	exec_init_plan_tree_base(&ctx.base, stmt);
 	ctx.queryMemKB = (uint64) (stmt->query_mem / 1024);
 	ctx.numMemIntensiveOperators = 0;
+	ctx.numRetainedMemIntensiveOperators = 0;
 	ctx.numNonMemIntensiveOperators = 0;
-	ctx.plannedStmt = stmt;
+	ctx.operatorMemory = BuildOperatorMemoryInfo(stmt, eflags);
 
 #ifdef USE_ASSERT_CHECKING
 	bool result =
@@ -493,6 +922,7 @@ PolicyAutoStatementMemForNoSpill(PlannedStmt *stmt, uint64 minOperatorMem)
 	uint64 requiredStatementMem = ctx.numNonMemIntensiveOperators * nonMemIntenseOpMem
 									+ ctx.numMemIntensiveOperators * minOperatorMem;
 
+	hash_destroy(ctx.operatorMemory);
 	return requiredStatementMem;
 }
 

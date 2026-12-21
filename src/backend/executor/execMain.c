@@ -285,7 +285,7 @@ standard_ExecutorStart(QueryDesc *queryDesc, int eflags)
 				{
 					case RESMANAGER_MEMORY_POLICY_AUTO:
 						PolicyAutoAssignOperatorMemoryKB(queryDesc->plannedstmt,
-														 queryDesc->plannedstmt->query_mem);
+														 queryDesc->plannedstmt->query_mem, eflags);
 						break;
 					case RESMANAGER_MEMORY_POLICY_EAGER_FREE:
 						PolicyEagerFreeAssignOperatorMemoryKB(queryDesc->plannedstmt,
@@ -586,6 +586,9 @@ standard_ExecutorStart(QueryDesc *queryDesc, int eflags)
 		Assert(queryDesc->planstate);
 
 #ifdef USE_ASSERT_CHECKING
+		if (queryDesc->plannedstmt->query_mem > 0 &&
+			(IsResManagerMemoryPolicyAuto() || IsResManagerMemoryPolicyEagerFree()))
+			AssertOperatorMemoryLifetimes(queryDesc);
 		AssertSliceTableIsValid(estate->es_sliceTable);
 #endif
 
