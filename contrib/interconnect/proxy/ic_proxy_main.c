@@ -40,7 +40,7 @@ static uv_timer_t	ic_proxy_server_timer;
 static uv_tcp_t		ic_proxy_peer_listener;
 static bool			ic_proxy_peer_listening;
 static bool			ic_proxy_peer_relistening;
-/* flag (in SHM) for incidaing if peer listener bind/listen failed */
+/* flag (in SHM) for indicating if peer listener bind/listen failed */
 pg_atomic_uint32 	*ic_proxy_peer_listener_failed;
 
 static uv_pipe_t	ic_proxy_client_listener;
