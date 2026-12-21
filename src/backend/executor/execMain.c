@@ -289,7 +289,7 @@ standard_ExecutorStart(QueryDesc *queryDesc, int eflags)
 						break;
 					case RESMANAGER_MEMORY_POLICY_EAGER_FREE:
 						PolicyEagerFreeAssignOperatorMemoryKB(queryDesc->plannedstmt,
-															  queryDesc->plannedstmt->query_mem);
+															  queryDesc->plannedstmt->query_mem, eflags);
 						break;
 					default:
 						Assert(IsResManagerMemoryPolicyNone());

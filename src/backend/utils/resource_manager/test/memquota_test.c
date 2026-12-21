@@ -162,7 +162,7 @@ check_append_agg_memory(bool nested, ResManagerMemoryPolicy policy)
 		 * contains the Append(s), Sort and all three aggregate roots.  The root
 		 * quotas are limited by this group, not their larger child-group quotas.
 		 */
-		PolicyEagerFreeAssignOperatorMemoryKB(stmt, 6000 * 1024);
+		PolicyEagerFreeAssignOperatorMemoryKB(stmt, 6000 * 1024, 0);
 		expectedMemKB = nested ? 1450 : 1475;
 	}
 	assert_int_equal(sort->plan.operatorMemKB, expectedMemKB);
@@ -207,7 +207,7 @@ check_scan_memory(Plan *input, uint64 expectedSortMemKB)
 
 	PolicyAutoAssignOperatorMemoryKB(stmt, 2048 * 1024, 0);
 	assert_int_equal(sort->plan.operatorMemKB, expectedSortMemKB);
-	PolicyEagerFreeAssignOperatorMemoryKB(stmt, 2048 * 1024);
+	PolicyEagerFreeAssignOperatorMemoryKB(stmt, 2048 * 1024, 0);
 	assert_int_equal(sort->plan.operatorMemKB, expectedSortMemKB);
 }
 
@@ -242,7 +242,7 @@ test__concurrent_branches(void **state)
 }
 
 /*
- * Check the AUTO quotas against the independent branch-lifetime model.
+ * Check the final quotas, including the branch operators' parent-group limits.
  * These fixtures have one outer Sort and three memory-intensive branch nodes.
  * The expected values below are derived from a 6000 kB budget and 100 kB fixed
  * allowances; they do not depend on the counters computed by the walkers.
@@ -262,7 +262,7 @@ make_append_stmt(List *branches)
 
 static void
 check_operator_quotas_flags(PlannedStmt *stmt, List *operators,
-							uint64 autoMemKB, int eflags)
+							uint64 autoMemKB, uint64 eagerMemKB, int eflags)
 {
 	ListCell   *lc;
 
@@ -272,13 +272,17 @@ check_operator_quotas_flags(PlannedStmt *stmt, List *operators,
 	foreach(lc, operators)
 		assert_int_equal(((Plan *) lfirst(lc))->operatorMemKB, autoMemKB);
 
+	PolicyEagerFreeAssignOperatorMemoryKB(stmt, 6000 * 1024, eflags);
+	assert_int_equal(stmt->planTree->operatorMemKB, eagerMemKB);
+	foreach(lc, operators)
+		assert_int_equal(((Plan *) lfirst(lc))->operatorMemKB, eagerMemKB);
 }
 
 static void
 check_operator_quotas(PlannedStmt *stmt, List *operators,
-					  uint64 autoMemKB)
+					  uint64 autoMemKB, uint64 eagerMemKB)
 {
-	check_operator_quotas_flags(stmt, operators, autoMemKB, 0);
+	check_operator_quotas_flags(stmt, operators, autoMemKB, eagerMemKB, 0);
 }
 
 /* Make unary branch nodes with one fixed-memory scan below each of them. */
@@ -350,7 +354,8 @@ test__append_blocking_nodes(void **state)
 		}
 		/* Sort releases its storage; strict Material keeps a rewind buffer. */
 		check_operator_quotas(make_append_stmt(branches), branches,
-							 tags[i] == T_Sort ? 2900 : 1450);
+							 tags[i] == T_Sort ? 2900 : 1450,
+							 tags[i] == T_Sort ? 2950 : 1475);
 	}
 }
 
@@ -370,6 +375,7 @@ test__append_nonblocking_nodes(void **state)
 			branches = lappend(branches, make_unary_branch(tags[i]));
 		/* WindowAgg releases its partition buffer after fully consuming input. */
 		check_operator_quotas(make_append_stmt(branches), branches,
+							 tags[i] == T_WindowAgg ? 2900 : 1450,
 							 tags[i] == T_WindowAgg ? 2900 : 1450);
 	}
 }
@@ -382,7 +388,7 @@ test__append_function_scans(void **state)
 									  makeNode(FunctionScan));
 
 	/* FunctionScan is a leaf: Append is the only fixed-memory operator. */
-	check_operator_quotas(make_append_stmt(branches), branches, 1475);
+	check_operator_quotas(make_append_stmt(branches), branches, 1475, 1475);
 }
 
 static void
@@ -424,7 +430,7 @@ test__append_aggregate_variants(void **state)
 		}
 		/* Only the plain aggregate starts an eager-free child group here. */
 		check_operator_quotas(make_append_stmt(branches), branches,
-							 1450);
+							 1450, variant == 4 ? 1475 : 1450);
 	}
 }
 
@@ -450,6 +456,7 @@ test__append_parameterized_nodes(void **state)
 		}
 		/* extParam prevents a child group, but alone does not delay Sort EOF cleanup. */
 		check_operator_quotas(make_append_stmt(branches), branches,
+							 tags[i] == T_Sort ? 2900 : 1450,
 							 tags[i] == T_Sort ? 2900 : 1450);
 	}
 }
@@ -473,7 +480,7 @@ test__append_hash_joins(void **state)
 		hashes = lappend(hashes, hash);
 	}
 	/* Count Hash, not HashJoin. The build-side scan is in a child group. */
-	check_operator_quotas(make_append_stmt(branches), hashes, 2800);
+	check_operator_quotas(make_append_stmt(branches), hashes, 2800, 2850);
 }
 
 static void
@@ -493,7 +500,7 @@ test__append_bitmap_scans(void **state)
 		bitmaps = lappend(bitmaps, bitmap);
 	}
 	/* The heap scan frees its bitmap before Append advances. */
-	check_operator_quotas(make_append_stmt(branches), bitmaps, 2900);
+	check_operator_quotas(make_append_stmt(branches), bitmaps, 2900, 2900);
 }
 
 static void
@@ -516,7 +523,7 @@ test__mixed_append_branches(void **state)
 	operators = list_make2(window1, window2);
 
 	/* Existing Material classification remains a conservative upper bound. */
-	check_operator_quotas(make_append_stmt(branches), operators, 1900);
+	check_operator_quotas(make_append_stmt(branches), operators, 1900, 1900);
 	assert_int_equal(material->plan.operatorMemKB, 1900);
 }
 
@@ -551,7 +558,7 @@ test__append_common_subplans(void **state)
 
 		/* Five heavy nodes; 3 fixed nodes in AUTO, 1 in the parent group. */
 		check_operator_quotas(stmt, lappend(list_copy(branches), subsort),
-							 1140);
+							 1140, 1180);
 	}
 }
 
@@ -577,7 +584,7 @@ test__append_branch_subplans(void **state)
 	stmt->subplans = aggregates;
 
 	/* Include every heavy SubPlan, even though its containing scan is light. */
-	check_operator_quotas(stmt, aggregates, 1425);
+	check_operator_quotas(stmt, aggregates, 1425, 1450);
 }
 
 static void
@@ -605,7 +612,7 @@ test__concurrent_heavy_branches(void **state)
 			((Append *) outerPlan(stmt->planTree))->nasyncplans = 1;
 
 		/* Concurrent branches still reserve all three scans in AUTO. */
-		check_operator_quotas(stmt, branches, 1400);
+		check_operator_quotas(stmt, branches, 1400, 1475);
 	}
 }
 
@@ -640,7 +647,7 @@ test__append_unbuffered_material(void **state)
 	ListCell   *lc;
 
 	/* Legacy classification reserves for all three Material states, even unbuffered. */
-	check_operator_quotas(stmt, NIL, 1450);
+	check_operator_quotas(stmt, NIL, 1450, 1450);
 	foreach(lc, branches)
 	{
 		Material   *material = lfirst(lc);
@@ -649,7 +656,7 @@ test__append_unbuffered_material(void **state)
 		material->cdb_shield_child_from_rescans = true;
 	}
 	/* Shielding requires a buffer even without incoming executor flags. */
-	check_operator_quotas(stmt, branches, 1450);
+	check_operator_quotas(stmt, branches, 1450, 1450);
 }
 
 static void
@@ -673,6 +680,10 @@ test__append_sort_executor_flags(void **state)
 		foreach(lc, branches)
 			assert_int_equal(((Plan *) lfirst(lc))->operatorMemKB,
 							 flags[i] == 0 ? 5800 : 1933);
+		PolicyEagerFreeAssignOperatorMemoryKB(stmt, 6000 * 1024, flags[i]);
+		foreach(lc, branches)
+			assert_int_equal(((Plan *) lfirst(lc))->operatorMemKB,
+							 flags[i] == 0 ? 5900 : 1966);
 	}
 }
 
@@ -686,7 +697,7 @@ test__append_sort_shields_rewind(void **state)
 	uint64		budget;
 
 	/* An unparameterized outer Sort shields its input from all three flags. */
-	check_operator_quotas_flags(stmt, branches, 2900,
+	check_operator_quotas_flags(stmt, branches, 2900, 2950,
 								EXEC_FLAG_REWIND | EXEC_FLAG_BACKWARD | EXEC_FLAG_MARK);
 	budget = PolicyAutoStatementMemForNoSpill(stmt, 1500 * 1024, EXEC_FLAG_REWIND);
 	assert_int_equal(budget, 3200 * 1024);
@@ -696,7 +707,7 @@ test__append_sort_shields_rewind(void **state)
 	/* With parameters it passes REWIND down, so all three buffers survive. */
 	stmt->planTree->allParam = bms_make_singleton(0);
 	stmt->planTree->extParam = bms_make_singleton(0);
-	check_operator_quotas_flags(stmt, branches, 1450, EXEC_FLAG_REWIND);
+	check_operator_quotas_flags(stmt, branches, 1450, 1475, EXEC_FLAG_REWIND);
 	budget = PolicyAutoStatementMemForNoSpill(stmt, 1500 * 1024, EXEC_FLAG_REWIND);
 	assert_int_equal(budget, 6200 * 1024);
 }
@@ -717,7 +728,7 @@ test__append_sort_motion(void **state)
 		branches = lappend(branches, sort);
 	}
 	/* A direct Motion input delays Sort cleanup independently of eflags. */
-	check_operator_quotas(make_append_stmt(branches), branches, 1425);
+	check_operator_quotas(make_append_stmt(branches), branches, 1425, 1475);
 }
 
 static void
@@ -729,9 +740,9 @@ test__append_mixed_retained_branches(void **state)
 	List	   *branches = list_make3(sort1, agg, sort2);
 
 	/* Reserve the aggregate plus one branch Sort, alongside the outer Sort. */
-	check_operator_quotas(make_append_stmt(branches), branches, 1933);
+	check_operator_quotas(make_append_stmt(branches), branches, 1933, 1966);
 	branches = list_make3(agg, sort1, sort2);
-	check_operator_quotas(make_append_stmt(branches), branches, 1933);
+	check_operator_quotas(make_append_stmt(branches), branches, 1933, 1966);
 }
 
 static void
@@ -756,6 +767,15 @@ test__append_retained_below_sort(void **state)
 	assert_int_equal(stmt->planTree->operatorMemKB, 1160);
 	foreach(lc, branches)
 		assert_int_equal(outerPlan((Plan *) lfirst(lc))->operatorMemKB, 1160);
+	PolicyEagerFreeAssignOperatorMemoryKB(stmt, 6000 * 1024, 0);
+	assert_int_equal(stmt->planTree->operatorMemKB, 1180);
+	foreach(lc, branches)
+	{
+		Plan	   *sort = lfirst(lc);
+
+		assert_int_equal(sort->operatorMemKB, 1180);
+		assert_int_equal(outerPlan(sort)->operatorMemKB, 1180);
+	}
 }
 
 /*
@@ -811,10 +831,10 @@ test__append_mixed_state_lifetimes(void **state)
 			}
 		}
 		stmt = make_append_stmt(branches);
-		check_operator_quotas(stmt, operators, 5800 / peak);
+		check_operator_quotas(stmt, operators, 5800 / peak, 5900 / peak);
 		/* The common quota fits the peak, and one more kB would not fit. */
-		assert_true(stmt->planTree->operatorMemKB * peak + 200 <= 6000);
-		assert_true((stmt->planTree->operatorMemKB + 1) * peak + 200 > 6000);
+		assert_true(stmt->planTree->operatorMemKB * peak + 100 <= 6000);
+		assert_true((stmt->planTree->operatorMemKB + 1) * peak + 100 > 6000);
 		assert_int_equal(PolicyAutoStatementMemForNoSpill(stmt, 1500 * 1024, 0),
 						 (peak * 1500 + 200) * 1024);
 	}
@@ -842,9 +862,9 @@ test__nested_append_mixed_states(void **state)
 	inner->appendplans = list_make2(linitial(branches), lsecond(branches));
 	branches = list_make2(inner, lthird(branches));
 	/* Three retained Aggs and only one reusable Sort across both levels. */
-	check_operator_quotas(make_append_stmt(branches), operators, 1140);
+	check_operator_quotas(make_append_stmt(branches), operators, 1140, 1160);
 	foreach(lc, operators)
-		assert_int_equal(((Plan *) lfirst(lc))->operatorMemKB, 1140);
+		assert_int_equal(((Plan *) lfirst(lc))->operatorMemKB, 1160);
 }
 
 static void
@@ -867,7 +887,7 @@ test__append_mixed_motion_boundary(void **state)
 		operators = lappend(operators, agg);
 	}
 	/* Different senders may overlap: retain both states across the Motion. */
-	check_operator_quotas(make_append_stmt(branches), operators, 814);
+	check_operator_quotas(make_append_stmt(branches), operators, 814, 828);
 }
 
 static void
@@ -891,7 +911,7 @@ test__append_unfinished_nested_input(void **state)
 		sorts = lappend(sorts, sort2);
 	}
 	/* Unknown completion of the nested Append cannot prove buffer release. */
-	check_operator_quotas(make_append_stmt(branches), sorts, 800);
+	check_operator_quotas(make_append_stmt(branches), sorts, 800, 814);
 }
 
 static void
@@ -904,7 +924,7 @@ test__nested_append_released_sorts(void **state)
 
 	inner->appendplans = list_make2(sort1, sort2);
 	check_operator_quotas(make_append_stmt(list_make2(inner, sort3)),
-						  list_make3(sort1, sort2, sort3), 2850);
+						  list_make3(sort1, sort2, sort3), 2850, 2900);
 }
 
 static void
@@ -924,7 +944,7 @@ test__append_unfinished_inputs(void **state)
 		sorts = lappend(sorts, sort);
 	}
 	/* EOF of Limit does not establish that its input reached EOF. */
-	check_operator_quotas(make_append_stmt(branches), sorts, 1425);
+	check_operator_quotas(make_append_stmt(branches), sorts, 1425, 1450);
 }
 
 static void
@@ -948,7 +968,7 @@ test__append_sort_subplans(void **state)
 	stmt = make_append_stmt(branches);
 	stmt->subplans = sorts;
 	/* SubPlans get REWIND even when their referencing plans have no flags. */
-	check_operator_quotas(stmt, sorts, 1425);
+	check_operator_quotas(stmt, sorts, 1425, 1450);
 }
 
 static void
@@ -985,12 +1005,29 @@ test__append_retained_hash_joins(void **state)
 			stmt->planTree->extParam = bms_make_singleton(0);
 		}
 		/* Rewind, changed outer params, or parallel ownership prevent reuse. */
-		check_operator_quotas_flags(stmt, hashes, 1400,
+		check_operator_quotas_flags(stmt, hashes, 1400, 1425,
 									variant == 0 ? EXEC_FLAG_REWIND : 0);
 	}
 }
 
+static void
+test__append_many_sort_groups(void **state)
+{
+	List	   *branches = NIL;
+	ListCell   *lc;
+	PlannedStmt *stmt;
+	int			i;
 
+	for (i = 0; i < 200; i++)
+		branches = lappend(branches, make_unary_branch(T_Sort));
+	stmt = make_append_stmt(branches);
+	*gp_resmanager_memory_policy_auto_fixed_mem = 100;
+	/* All 200 child groups reuse one budget; do not sum their fixed scans. */
+	PolicyEagerFreeAssignOperatorMemoryKB(stmt, 2048 * 1024, 0);
+	assert_int_equal(stmt->planTree->operatorMemKB, 974);
+	foreach(lc, branches)
+		assert_int_equal(((Plan *) lfirst(lc))->operatorMemKB, 974);
+}
 
 static void
 test__append_sender_flags(void **state)
@@ -1003,9 +1040,9 @@ test__append_sender_flags(void **state)
 
 	outerPlan(motion) = outerPlan(stmt->planTree);
 	outerPlan(stmt->planTree) = (Plan *) motion;
-	check_operator_quotas(stmt, branches, 2850);
+	check_operator_quotas(stmt, branches, 2850, 2900);
 	/* A sender can start at Motion without visiting the shielding outer Sort. */
-	check_operator_quotas_flags(stmt, branches, 1425, EXEC_FLAG_REWIND);
+	check_operator_quotas_flags(stmt, branches, 1425, 1450, EXEC_FLAG_REWIND);
 }
 
 static void
@@ -1022,7 +1059,7 @@ test__append_window_run_condition(void **state)
 		branches = lappend(branches, window);
 	}
 	/* A run condition can return EOF before release_partition is reached. */
-	check_operator_quotas(make_append_stmt(branches), branches, 1450);
+	check_operator_quotas(make_append_stmt(branches), branches, 1450, 1450);
 }
 
 static void
@@ -1031,53 +1068,71 @@ mark_memory_context_released(void *arg)
 	*((bool *) arg) = true;
 }
 
-/* Check quota ERROR cleanup without relying on process-wide memory totals. */
+/* Check each quota ERROR path without relying on process-wide memory totals. */
 static void
 test__operator_memory_error_cleanup(void **state)
 {
-	MemoryContext queryContext = AllocSetContextCreate(CurrentMemoryContext,
-														 "quota error test", ALLOCSET_SMALL_SIZES);
-	MemoryContext oldContext = MemoryContextSwitchTo(queryContext);
-	MemoryContext lifetimeContext;
-	MemoryContextCallback callback;
-	ErrorData  *volatile error = NULL;
-	bool		released = false;
-	PlannedStmt *stmt;
+	int			variant;
 
-	stmt = make_append_stmt(list_make1(makeNode(SeqScan)));
+	for (variant = 0; variant < 3; variant++)
+	{
+		MemoryContext queryContext = AllocSetContextCreate(CurrentMemoryContext,
+															 "quota error test", ALLOCSET_SMALL_SIZES);
+		MemoryContext oldContext = MemoryContextSwitchTo(queryContext);
+		MemoryContext lifetimeContext;
+		MemoryContextCallback callback;
+		ErrorData  *volatile error = NULL;
+		bool		released = false;
+		PlannedStmt *stmt;
 
-	*gp_resmanager_memory_policy_auto_fixed_mem = 100;
-	PG_TRY();
-	{
-		PolicyAutoAssignOperatorMemoryKB(stmt, 128 * 1024, 0);
-	}
-	PG_CATCH();
-	{
+		if (variant == 2)
+		{
+			Plan	   *sort = make_unary_branch(T_Sort);
+			Result	   *result = makeNode(Result);
+
+			outerPlan(result) = outerPlan(sort);
+			outerPlan(sort) = (Plan *) result;
+			stmt = make_append_stmt(list_make1(sort));
+		}
+		else
+			stmt = make_append_stmt(list_make1(makeNode(SeqScan)));
+
+		*gp_resmanager_memory_policy_auto_fixed_mem = 100;
+		PG_TRY();
+		{
+			if (variant == 0)
+				PolicyAutoAssignOperatorMemoryKB(stmt, 128 * 1024, 0);
+			else
+				PolicyEagerFreeAssignOperatorMemoryKB(stmt, 128 * 1024, 0);
+		}
+		PG_CATCH();
+		{
+			MemoryContextSwitchTo(oldContext);
+			error = CopyErrorData();
+			FlushErrorState();
+		}
+		PG_END_TRY();
 		MemoryContextSwitchTo(oldContext);
-		error = CopyErrorData();
-		FlushErrorState();
-	}
-	PG_END_TRY();
-	MemoryContextSwitchTo(oldContext);
 
-	assert_true(error != NULL);
-	assert_int_equal(error->elevel, ERROR);
-	assert_string_equal(error->message, ERRMSG_GP_INSUFFICIENT_STATEMENT_MEMORY);
-	FreeErrorData(error);
-	for (lifetimeContext = queryContext->firstchild;
-		 lifetimeContext != NULL; lifetimeContext = lifetimeContext->nextchild)
-	{
-		if (lifetimeContext->ident != NULL &&
-			strcmp(lifetimeContext->ident, "operator memory lifetimes") == 0)
-			break;
+		assert_true(error != NULL);
+		assert_int_equal(error->elevel, ERROR);
+		assert_string_equal(error->message, ERRMSG_GP_INSUFFICIENT_STATEMENT_MEMORY);
+		FreeErrorData(error);
+		for (lifetimeContext = queryContext->firstchild;
+			 lifetimeContext != NULL; lifetimeContext = lifetimeContext->nextchild)
+		{
+			if (lifetimeContext->ident != NULL &&
+				strcmp(lifetimeContext->ident, "operator memory lifetimes") == 0)
+				break;
+		}
+		assert_true(lifetimeContext != NULL);
+		assert_true(MemoryContextGetParent(lifetimeContext) == queryContext);
+		callback.func = mark_memory_context_released;
+		callback.arg = &released;
+		MemoryContextRegisterResetCallback(lifetimeContext, &callback);
+		MemoryContextDelete(queryContext);
+		assert_true(released);
 	}
-	assert_true(lifetimeContext != NULL);
-	assert_true(MemoryContextGetParent(lifetimeContext) == queryContext);
-	callback.func = mark_memory_context_released;
-	callback.arg = &released;
-	MemoryContextRegisterResetCallback(lifetimeContext, &callback);
-	MemoryContextDelete(queryContext);
-	assert_true(released);
 }
 
 #ifdef USE_ASSERT_CHECKING
@@ -1264,6 +1319,7 @@ main(int argc, char* argv[])
 		unit_test(test__append_unfinished_inputs),
 		unit_test(test__append_sort_subplans),
 		unit_test(test__append_retained_hash_joins),
+		unit_test(test__append_many_sort_groups),
 		unit_test(test__append_sender_flags),
 		unit_test(test__append_window_run_condition),
 		unit_test(test__operator_memory_error_cleanup),

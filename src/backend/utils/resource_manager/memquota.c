@@ -81,6 +81,7 @@ typedef struct OperatorGroupNode
 	 */
 	uint64 numNonMemIntenseOps;
 	uint64 numMemIntenseOps;
+	uint64 numRetainedMemIntenseOps;
 
 	/*
 	 * The maximal number of non-memory-intensive and memory-intensive
@@ -89,6 +90,7 @@ typedef struct OperatorGroupNode
 	 */
 	uint64 maxNumConcNonMemIntenseOps;
 	uint64 maxNumConcMemIntenseOps;
+	uint64 maxNumConcRetainedMemIntenseOps;
 
 	/* The list of child groups */
 	List *childGroups;
@@ -112,7 +114,7 @@ typedef struct PolicyEagerFreeContext
 	OperatorGroupNode *groupNode; /* the current group node in the group tree */
 	uint32 nextGroupId; /* the group id for a new group node */
 	uint64 queryMemKB; /* the query memory limit */
-	PlannedStmt *plannedStmt; /* pointer to the planned statement */
+	HTAB *operatorMemory;
 } PolicyEagerFreeContext;
 
 /*
@@ -127,6 +129,7 @@ typedef struct OperatorMemoryInfo
 	bool		releasesMemory;
 	bool		releasesSubtreeMemory;
 	bool		retainsSubtreeMemory;
+	bool		canStartGroup;
 } OperatorMemoryInfo;
 
 typedef struct OperatorMemoryContext
@@ -139,6 +142,8 @@ typedef struct OperatorMemoryContext
 	int			topEflags;
 	bool		fullyConsumed;
 	bool		releasesMemory;
+	bool		hasMemory;
+	bool		insideAppend;
 } OperatorMemoryContext;
 
 /*
@@ -512,8 +517,10 @@ OperatorMemoryWalker(Node *node, void *ctx)
 			EXEC_FLAG_REWIND;
 		childContext.fullyConsumed = false;
 		childContext.releasesMemory = true;
+		childContext.hasMemory = false;
 		plan_tree_walker(node, OperatorMemoryWalker, &childContext, true);
 		context->releasesMemory &= childContext.releasesMemory;
+		context->hasMemory |= childContext.hasMemory;
 		return false;
 	}
 
@@ -530,6 +537,8 @@ OperatorMemoryWalker(Node *node, void *ctx)
 	childContext.eflags = eflags;
 	childContext.fullyConsumed = fullyConsumed;
 	childContext.releasesMemory = true;
+	childContext.hasMemory = false;
+	childContext.insideAppend |= IsA(plan, Append) || IsA(plan, MergeAppend);
 	plan_tree_walker(node, OperatorMemoryWalker, &childContext, true);
 
 	releasesOwnMemory = !memoryIntensive ||
@@ -550,7 +559,13 @@ OperatorMemoryWalker(Node *node, void *ctx)
 		info->releasesMemory = releasesOwnMemory;
 		info->releasesSubtreeMemory = releasesMemory;
 		info->retainsSubtreeMemory = retainsSubtreeMemory;
-
+		/*
+		 * An enclosing Append can revisit the parent's build phase while
+		 * previous branches and the parent still hold memory.  Keep every
+		 * heavy state in those branches in one group; only a frontier root
+		 * with no heavy descendants can start a separate leaf group.
+		 */
+		info->canStartGroup = !context->insideAppend || !childContext.hasMemory;
 	}
 	else
 	{
@@ -559,8 +574,10 @@ OperatorMemoryWalker(Node *node, void *ctx)
 		info->releasesMemory &= releasesOwnMemory;
 		info->releasesSubtreeMemory &= releasesMemory;
 		info->retainsSubtreeMemory |= retainsSubtreeMemory;
+		info->canStartGroup &= !context->insideAppend || !childContext.hasMemory;
 	}
 	context->releasesMemory &= info->releasesSubtreeMemory;
+	context->hasMemory |= memoryIntensive || childContext.hasMemory;
 	return false;
 }
 
@@ -687,11 +704,16 @@ RunsBranchesOneAtATime(Node *node)
  * (1) a Plan node.
  * (2) a Blocking operator.
  * (3) not rescan required (no external parameters).
+ *
+ * Inside Append, do not split off further heavy descendants: their build
+ * phases can overlap the buffers accumulated by earlier Append branches.
  */
 static bool
-IsRootOperatorInGroup(Node *node)
+IsRootOperatorInGroup(Node *node, HTAB *operators)
 {
-	return (is_plan_node(node) && IsBlockingOperator(node) && ((Plan *)(node))->extParam == NULL);
+	return (is_plan_node(node) && IsBlockingOperator(node) &&
+			((Plan *)(node))->extParam == NULL &&
+			GetOperatorMemoryInfo(node, operators)->canStartGroup);
 }
 
 /**
@@ -946,14 +968,16 @@ CreateOperatorGroupNode(uint32 groupId, OperatorGroupNode *parentGroup)
  * on the type of the operator.
  */
 static void
-IncrementOperatorCount(Node *node, OperatorGroupNode *groupNode, PlannedStmt *stmt)
+IncrementOperatorCount(Node *node, OperatorGroupNode *groupNode, HTAB *operators)
 {
 	Assert(node != NULL);
 	Assert(groupNode != NULL);
 
-	if (IsMemoryIntensiveOperator(node, stmt))
+	if (GetOperatorMemoryInfo(node, operators)->memoryIntensive)
 	{
 		groupNode->numMemIntenseOps++;
+		if (!GetOperatorMemoryInfo(node, operators)->releasesMemory)
+			groupNode->numRetainedMemIntenseOps++;
 	}
 	else
 	{
@@ -1005,7 +1029,7 @@ CreateOperatorGroupForOperator(Node *node,
 	 * the current group ends, and a new group starts. we create a new operator
 	 * group.
 	 */
-	else if (IsRootOperatorInGroup(node))
+	else if (IsRootOperatorInGroup(node, context->operatorMemory))
 	{
 		Assert(groupNode != NULL);
 
@@ -1050,7 +1074,7 @@ FindOperatorGroupForOperator(Node *node,
 	 * the current group ends, and a new group start. We find the group that
 	 * has this node as its root.
 	 */
-	else if (IsRootOperatorInGroup(node))
+	else if (IsRootOperatorInGroup(node, context->operatorMemory))
 	{
 		Assert(context->groupNode != NULL);
 
@@ -1105,8 +1129,9 @@ ComputeMemLimitForChildGroups(OperatorGroupNode *parentGroupNode)
 {
 	Assert(parentGroupNode != NULL);
 
-	uint64 totalNumMemIntenseOps = 0;
-	uint64 totalNumNonMemIntenseOps = 0;
+	/* These counts already account for sequential Append child groups. */
+	uint64 totalNumMemIntenseOps = parentGroupNode->maxNumConcMemIntenseOps;
+	uint64 totalNumNonMemIntenseOps = parentGroupNode->maxNumConcNonMemIntenseOps;
 
 	ListCell *lc;
 	foreach(lc, parentGroupNode->childGroups)
@@ -1120,11 +1145,6 @@ ComputeMemLimitForChildGroups(OperatorGroupNode *parentGroupNode)
 		{
 			return;
 		}
-
-		totalNumMemIntenseOps +=
-			Max(childGroup->maxNumConcMemIntenseOps, childGroup->numMemIntenseOps);
-		totalNumNonMemIntenseOps +=
-			Max(childGroup->maxNumConcNonMemIntenseOps, childGroup->numNonMemIntenseOps);
 	}
 
 	const uint64 nonMemIntenseOpMemKB = (uint64)(*gp_resmanager_memory_policy_auto_fixed_mem);
@@ -1186,6 +1206,12 @@ static bool PolicyEagerFreePrelimBranches(Append *append,
 static bool
 PolicyEagerFreePrelimWalker(Node *node, PolicyEagerFreeContext *context)
 {
+	OperatorMemoryInfo *info = NULL;
+	uint64		baseMemIntense = 0;
+	uint64		baseRetainedMemIntense = 0;
+	uint64		baseChildMemIntense = 0;
+	uint64		baseRetainedChildMemIntense = 0;
+
 	if (node == NULL)
 	{
 		return false;
@@ -1205,17 +1231,22 @@ PolicyEagerFreePrelimWalker(Node *node, PolicyEagerFreeContext *context)
 
 		context->groupNode = CreateOperatorGroupForOperator(node, context);
 		Assert(context->groupNode != NULL);
+		info = GetOperatorMemoryInfo(node, context->operatorMemory);
+		baseMemIntense = context->groupNode->numMemIntenseOps;
+		baseRetainedMemIntense = context->groupNode->numRetainedMemIntenseOps;
+		baseChildMemIntense = context->groupNode->maxNumConcMemIntenseOps;
+		baseRetainedChildMemIntense = context->groupNode->maxNumConcRetainedMemIntenseOps;
 
-		IncrementOperatorCount(node, context->groupNode, context->plannedStmt);
+		IncrementOperatorCount(node, context->groupNode, context->operatorMemory);
 
 		/*
 		 * We also increment the parent group's counter if this node
 		 * is the root node in a new group.
 		 */
 		parentGroupNode = GetParentOperatorGroup(context->groupNode);
-		if (IsRootOperatorInGroup(node) && parentGroupNode != NULL)
+		if (IsRootOperatorInGroup(node, context->operatorMemory) && parentGroupNode != NULL)
 		{
-			IncrementOperatorCount(node, parentGroupNode, context->plannedStmt);
+			IncrementOperatorCount(node, parentGroupNode, context->operatorMemory);
 		}
 	}
 
@@ -1227,33 +1258,41 @@ PolicyEagerFreePrelimWalker(Node *node, PolicyEagerFreeContext *context)
 		result = plan_tree_walker(node, PolicyEagerFreePrelimWalker_adapter, context, true);
 	Assert(!result);
 
+	if (info != NULL && info->retainsSubtreeMemory)
+	{
+		context->groupNode->numRetainedMemIntenseOps = baseRetainedMemIntense +
+			context->groupNode->numMemIntenseOps - baseMemIntense;
+		context->groupNode->maxNumConcRetainedMemIntenseOps = baseRetainedChildMemIntense +
+			context->groupNode->maxNumConcMemIntenseOps - baseChildMemIntense;
+	}
+
 	/*
 	 * If this node is the top node in a group, at this point, we should have all info about
 	 * its child groups. We then calculate the maximum number of potential concurrently
 	 * active memory-intensive operators and non-memory-intensive operators in all
 	 * child groups.
 	 */
-	if (isTopPlanNode || IsRootOperatorInGroup(node))
+	if (isTopPlanNode || IsRootOperatorInGroup(node, context->operatorMemory))
 	{
 		Assert(context->groupNode != NULL);
 
-		uint64 maxNumConcNonMemIntenseOps = 0;
-		uint64 maxNumConcMemIntenseOps = 0;
-
-		ListCell *lc;
-		foreach(lc, context->groupNode->childGroups)
+		/*
+		 * Add this child's footprint while walking, so an enclosing Append
+		 * can combine the footprints of its branches using their lifetimes.
+		 * The childGroups list itself stays in traversal order for assignment.
+		 */
+		if (parentGroupNode != NULL)
 		{
-			OperatorGroupNode *childGroup = (OperatorGroupNode *)lfirst(lc);
-			maxNumConcNonMemIntenseOps +=
-				Max(childGroup->maxNumConcNonMemIntenseOps, childGroup->numNonMemIntenseOps);
-			maxNumConcMemIntenseOps +=
+			OperatorGroupNode *childGroup = context->groupNode;
+			uint64		childMemIntense =
 				Max(childGroup->maxNumConcMemIntenseOps, childGroup->numMemIntenseOps);
-		}
 
-		Assert(context->groupNode->maxNumConcNonMemIntenseOps == 0 &&
-			   context->groupNode->maxNumConcMemIntenseOps == 0);
-		context->groupNode->maxNumConcNonMemIntenseOps = maxNumConcNonMemIntenseOps;
-		context->groupNode->maxNumConcMemIntenseOps = maxNumConcMemIntenseOps;
+			parentGroupNode->maxNumConcNonMemIntenseOps +=
+				Max(childGroup->maxNumConcNonMemIntenseOps, childGroup->numNonMemIntenseOps);
+			parentGroupNode->maxNumConcMemIntenseOps += childMemIntense;
+			if (!info->releasesSubtreeMemory)
+				parentGroupNode->maxNumConcRetainedMemIntenseOps += childMemIntense;
+		}
 
 		/* Reset the groupNode to point to its parentGroupNode */
 		context->groupNode = GetParentOperatorGroup(context->groupNode);
@@ -1266,10 +1305,9 @@ PolicyEagerFreePrelimWalker(Node *node, PolicyEagerFreeContext *context)
  * PolicyEagerFreePrelimBranches
  *    Same as PolicyAutoPrelimBranches(), for the eager free policy.
  *
- * Take the maximum only for non-memory-intensive operators in the Append's
- * own group.  Child groups are still added in full.  Their memory-intensive
- * roots also contribute to this group's count and must be summed across
- * branches, since their memory can remain allocated after a branch finishes.
+ * Apply the same rule both to the Append's group (including child-group roots)
+ * and to its child-group footprints.  Otherwise the latter still divide the
+ * budget among mutually exclusive branches and cap their quotas too low.
  *
  * Visit the branches in the same order as plan_tree_walker(), so the groups
  * get the same numbers when the memory is assigned later.
@@ -1278,8 +1316,18 @@ static bool
 PolicyEagerFreePrelimBranches(Append *append, PolicyEagerFreeContext *context)
 {
 	OperatorGroupNode *groupNode = context->groupNode;
+	uint64		baseMemIntense;
+	uint64		baseRetainedMemIntense;
 	uint64		baseNonMemIntense;
+	uint64		baseChildMemIntense;
+	uint64		baseRetainedChildMemIntense;
+	uint64		baseChildNonMemIntense;
+	uint64		retainedMemIntense = 0;
+	uint64		maxReleasedMemIntense = 0;
+	uint64		retainedChildMemIntense = 0;
+	uint64		maxReleasedChildMemIntense = 0;
 	uint64		maxNonMemIntense = 0;
+	uint64		maxChildNonMemIntense = 0;
 	ListCell   *lc;
 
 	Assert(groupNode != NULL);
@@ -1287,20 +1335,55 @@ PolicyEagerFreePrelimBranches(Append *append, PolicyEagerFreeContext *context)
 	if (walk_plan_node_fields((Plan *) append, PolicyEagerFreePrelimWalker_adapter, context))
 		return true;
 
+	baseMemIntense = groupNode->numMemIntenseOps;
+	baseRetainedMemIntense = groupNode->numRetainedMemIntenseOps;
 	baseNonMemIntense = groupNode->numNonMemIntenseOps;
+	baseChildMemIntense = groupNode->maxNumConcMemIntenseOps;
+	baseRetainedChildMemIntense = groupNode->maxNumConcRetainedMemIntenseOps;
+	baseChildNonMemIntense = groupNode->maxNumConcNonMemIntenseOps;
 
 	foreach(lc, append->appendplans)
 	{
-		groupNode->numNonMemIntenseOps = baseNonMemIntense;
+		Node	   *branch = lfirst(lc);
+		uint64		branchMemIntense;
+		uint64		branchRetainedMemIntense;
+		uint64		branchChildMemIntense;
+		uint64		branchRetainedChildMemIntense;
 
-		if (PolicyEagerFreePrelimWalker((Node *) lfirst(lc), context))
+		groupNode->numMemIntenseOps = baseMemIntense;
+		groupNode->numRetainedMemIntenseOps = baseRetainedMemIntense;
+		groupNode->numNonMemIntenseOps = baseNonMemIntense;
+		groupNode->maxNumConcMemIntenseOps = baseChildMemIntense;
+		groupNode->maxNumConcRetainedMemIntenseOps = baseRetainedChildMemIntense;
+		groupNode->maxNumConcNonMemIntenseOps = baseChildNonMemIntense;
+
+		if (PolicyEagerFreePrelimWalker(branch, context))
 			return true;
 
+		branchMemIntense = groupNode->numMemIntenseOps - baseMemIntense;
+		branchRetainedMemIntense = groupNode->numRetainedMemIntenseOps - baseRetainedMemIntense;
+		branchChildMemIntense = groupNode->maxNumConcMemIntenseOps - baseChildMemIntense;
+		branchRetainedChildMemIntense = groupNode->maxNumConcRetainedMemIntenseOps - baseRetainedChildMemIntense;
+		Assert(branchRetainedMemIntense <= branchMemIntense);
+		Assert(branchRetainedChildMemIntense <= branchChildMemIntense);
+		retainedMemIntense += branchRetainedMemIntense;
+		retainedChildMemIntense += branchRetainedChildMemIntense;
+		maxReleasedMemIntense = Max(maxReleasedMemIntense,
+									branchMemIntense - branchRetainedMemIntense);
+		maxReleasedChildMemIntense = Max(maxReleasedChildMemIntense,
+										 branchChildMemIntense - branchRetainedChildMemIntense);
 		maxNonMemIntense = Max(maxNonMemIntense,
 							   groupNode->numNonMemIntenseOps - baseNonMemIntense);
+		maxChildNonMemIntense = Max(maxChildNonMemIntense,
+									groupNode->maxNumConcNonMemIntenseOps - baseChildNonMemIntense);
 	}
 
+	groupNode->numMemIntenseOps = baseMemIntense + retainedMemIntense + maxReleasedMemIntense;
+	groupNode->numRetainedMemIntenseOps = baseRetainedMemIntense + retainedMemIntense;
 	groupNode->numNonMemIntenseOps = baseNonMemIntense + maxNonMemIntense;
+	groupNode->maxNumConcMemIntenseOps = baseChildMemIntense + retainedChildMemIntense + maxReleasedChildMemIntense;
+	groupNode->maxNumConcRetainedMemIntenseOps = baseRetainedChildMemIntense + retainedChildMemIntense;
+	groupNode->maxNumConcNonMemIntenseOps = baseChildNonMemIntense + maxChildNonMemIntense;
 
 	return false;
 }
@@ -1332,13 +1415,13 @@ PolicyEagerFreeAssignWalker(Node *node, PolicyEagerFreeContext *context)
 		 * If this is the root node in a group, compute the new query limit for
 		 * all child groups of the parent group.
 		 */
-		if (IsRootOperatorInGroup(node) &&
+		if (IsRootOperatorInGroup(node, context->operatorMemory) &&
 			GetParentOperatorGroup(context->groupNode) != NULL)
 		{
 			ComputeMemLimitForChildGroups(GetParentOperatorGroup(context->groupNode));
 		}
 
-		if (!IsMemoryIntensiveOperator(node, context->plannedStmt))
+		if (!GetOperatorMemoryInfo(node, context->operatorMemory)->memoryIntensive)
 		{
 			planNode->operatorMemKB = nonMemIntenseOpMemKB;
 		}
@@ -1359,7 +1442,7 @@ PolicyEagerFreeAssignWalker(Node *node, PolicyEagerFreeContext *context)
 			 * for this node as it appears in the parent group. The final memory limit
 			 * for this node is the minimal value of the two.
 			 */
-			if (IsRootOperatorInGroup(node) &&
+			if (IsRootOperatorInGroup(node, context->operatorMemory) &&
 				parentGroupNode != NULL)
 			{
 				uint64 memKBInParentGroup = ComputeAvgMemKBForMemIntenseOp(parentGroupNode);
@@ -1378,7 +1461,7 @@ PolicyEagerFreeAssignWalker(Node *node, PolicyEagerFreeContext *context)
 	/*
 	 * If this node is the root in a group, we reset some values in the context.
 	 */
-	if (IsRootOperatorInGroup(node))
+	if (IsRootOperatorInGroup(node, context->operatorMemory))
 	{
 		Assert(context->groupNode != NULL);
 		context->groupNode = GetParentOperatorGroup(context->groupNode);
@@ -1420,7 +1503,7 @@ PolicyEagerFreeAssignWalker_adapter(Node *node, void *context)
  * and distributes the memory accordingly.
  */
 void
-PolicyEagerFreeAssignOperatorMemoryKB(PlannedStmt *stmt, uint64 memAvailableBytes)
+PolicyEagerFreeAssignOperatorMemoryKB(PlannedStmt *stmt, uint64 memAvailableBytes, int eflags)
 {
 	PolicyEagerFreeContext ctx;
 	exec_init_plan_tree_base(&ctx.base, stmt);
@@ -1428,7 +1511,7 @@ PolicyEagerFreeAssignOperatorMemoryKB(PlannedStmt *stmt, uint64 memAvailableByte
 	ctx.groupNode = NULL;
 	ctx.nextGroupId = 0;
 	ctx.queryMemKB = memAvailableBytes / 1024;
-	ctx.plannedStmt = stmt;
+	ctx.operatorMemory = BuildOperatorMemoryInfo(stmt, eflags);
 
 #ifdef USE_ASSERT_CHECKING
 	bool result =
@@ -1461,6 +1544,7 @@ PolicyEagerFreeAssignOperatorMemoryKB(PlannedStmt *stmt, uint64 memAvailableByte
 		PolicyEagerFreeAssignWalker((Node *) stmt->planTree, &ctx);
 
 	Assert(!result);
+	hash_destroy(ctx.operatorMemory);
 }
 
 /*
