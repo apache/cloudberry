@@ -5745,10 +5745,9 @@ CTranslatorExprToDXL::PdxlnParallelHashJoin(
 	}
 
 	// construct a parallel hash join node
-	ULONG ulProbeWorkers = popParallelHJ->UlProbeWorkers();
 	ULONG ulBuildWorkers = popParallelHJ->UlBuildWorkers();
 	CDXLPhysicalHashJoin *pdxlopHJ = GPOS_NEW(m_mp)
-		CDXLPhysicalParallelHashJoin(m_mp, join_type, ulProbeWorkers, ulBuildWorkers);
+		CDXLPhysicalParallelHashJoin(m_mp, join_type, ulBuildWorkers);
 
 	// construct projection list from required columns
 	GPOS_ASSERT(nullptr != pexprHJ->Prpp());

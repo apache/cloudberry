@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <dxl:DXLMessage xmlns:dxl="http://greenplum.com/dxl/2010/12/">
   <dxl:Plan Id="0" SpaceSize="0">
-    <dxl:ParallelHashJoin JoinType="Left" ParallelProbeWorkers="3" ParallelBuildWorkers="2">
+    <dxl:ParallelHashJoin JoinType="Left" ParallelBuildWorkers="2">
       <dxl:Properties>
         <dxl:Cost StartupCost="1" TotalCost="5" Rows="10" Width="16"/>
       </dxl:Properties>
