@@ -9871,14 +9871,14 @@ where c.cid = s.cid and s.date_sk = d.date_sk and
       ((d.year = 2001 and lower(s.type) = 't1' and plusone(d.moy) = 5) or (d.moy = 4 and upper(s.type) = 'T2'));
                                                                                QUERY PLAN                                                                               
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- Gather Motion 3:1  (slice1; segments: 3)  (cost=738.36..913.37 rows=109 width=72)
-   ->  Hash Join  (cost=738.36..911.92 rows=36 width=72)
+ Gather Motion 3:1  (slice1; segments: 3)  (cost=740.46..913.85 rows=11 width=72)
+   ->  Hash Join  (cost=740.46..913.70 rows=4 width=72)
          Hash Cond: (c.cid = s.cid)
          ->  Seq Scan on cust c  (cost=0.00..145.33 rows=11133 width=68)
-         ->  Hash  (cost=738.33..738.33 rows=2 width=8)
-               ->  Redistribute Motion 3:3  (slice2; segments: 3)  (cost=314.24..738.33 rows=2 width=8)
+         ->  Hash  (cost=740.43..740.43 rows=2 width=8)
+               ->  Redistribute Motion 3:3  (slice2; segments: 3)  (cost=314.24..740.43 rows=2 width=8)
                      Hash Key: s.cid
-                     ->  Hash Join  (cost=314.24..738.28 rows=2 width=8)
+                     ->  Hash Join  (cost=314.24..740.38 rows=2 width=8)
                            Hash Cond: (d.date_sk = s.date_sk)
                            Join Filter: (((d.year = 2001) AND (lower(s.type) = 't1'::text) AND (plusone(d.moy) = 5)) OR ((d.moy = 4) AND (upper(s.type) = 'T2'::text)))
                            ->  Seq Scan on datedim d  (cost=0.00..423.50 rows=52 width=12)
