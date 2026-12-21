@@ -2019,12 +2019,20 @@ WHERE
         """
 
         # get GUC value
-        sql = "show gp_interconnect_proxy_addresses;"
-        conn = dbconn.connect(_gp_expand.dburl, encoding='UTF8')
-        icproxy_addresses_string = dbconn.queryRow(conn, sql)[0].strip()
-        sql = "show gp_interconnect_type;"
-        ic_type = dbconn.queryRow(conn, sql)[0].strip()
-        conn.close()
+        # Cloudberry: gp_interconnect_proxy_addresses exists only in builds
+        # with --enable-ic-proxy.  Without it there is nothing to check.
+        sql = "SELECT pg_catalog.current_setting('gp_interconnect_proxy_addresses', true);"
+        conn = dbconn.connect(self.dburl, encoding='UTF8')
+        try:
+            icproxy_addresses_string = dbconn.queryRow(conn, sql)[0]
+            if icproxy_addresses_string is None:
+                self.logger.debug("gp_interconnect_proxy_addresses does not exist, skipping the ICProxy address check")
+                return
+            icproxy_addresses_string = icproxy_addresses_string.strip()
+            sql = "show gp_interconnect_type;"
+            ic_type = dbconn.queryRow(conn, sql)[0].strip()
+        finally:
+            conn.close()
 
         # check if newly added dbid exists in gp_interconnect_proxy_addresses
         need_prompt = False
