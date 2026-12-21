@@ -172,12 +172,12 @@ class GpExpand(GpTestCase):
     # unit tests for validate_icproxy_addr()
     #
     def _validate_icproxy_addr(self, addresses, ic_type):
-        self.subject._gp_expand = Mock()
         expander = Mock()
         expander.logger = self.subject.logger
         new_segments = [Mock(dbid='7', contentId='2', hostname='sdw2')]
-        with patch('gpexpand.dbconn.queryRow', side_effect=[(addresses,), (ic_type,)]):
+        with patch('gpexpand.dbconn.queryRow', side_effect=[(addresses,), (ic_type,)]) as query:
             self.subject.gpexpand.validate_icproxy_addr(expander, new_segments)
+        return query
 
     def test_validate_icproxy_addr_fails_without_new_address_in_proxy_mode(self):
         with self.assertRaisesRegex(Exception, "Checking ICProxy addresses failed"):
@@ -200,6 +200,16 @@ class GpExpand(GpTestCase):
         self._validate_icproxy_addr('', 'proxy')
         self.subject.logger.info.assert_not_called()
         self.subject.logger.warning.assert_not_called()
+
+    def test_validate_icproxy_addr_skips_check_without_ic_proxy(self):
+        # Without --enable-ic-proxy, gp_interconnect_proxy_addresses does not
+        # exist and current_setting(..., true) returns NULL.
+        query = self._validate_icproxy_addr(None, 'udpifc')
+        self.assertEqual(query.call_count, 1)
+        self.get_mock_from_apply_patch('connect').return_value.close.assert_called_once_with()
+        self.subject.logger.info.assert_not_called()
+        self.subject.logger.warning.assert_not_called()
+        self.subject.logger.error.assert_not_called()
 
     #
     # unit tests for interview_setup()
