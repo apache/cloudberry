@@ -217,6 +217,47 @@ COPY copydisttest(id, d) FROM STDIN LOG ERRORS SEGMENT REJECT LIMIT 3;
 INFO:  first field processed in the QE: 1
 NOTICE:  found 2 data formatting errors (2 or more input rows), rejected related input data
 COPY 0
+--
+-- COPY with the DEFAULT option.  A volatile default, like nextval() of a
+-- serial column, must be evaluated in the QD even when the column comes after
+-- the distribution key; the QE can't call nextval() while the QD is streaming
+-- COPY data to it.  An immutable default is still left to the QE, so the QD
+-- parses up to the serial column only.
+--
+CREATE TABLE copy_default_nextval (id int, sq serial, c int DEFAULT 42) DISTRIBUTED BY (id);
+CREATE TABLE
+COPY copy_default_nextval FROM stdin (DEFAULT '\D');
+INFO:  first field processed in the QE: 2
+COPY 3
+SELECT * FROM copy_default_nextval ORDER BY id;
+ id | sq  | c  
+----+-----+----
+  1 |   1 | 42
+  2 |   2 |  7
+  3 | 100 | 42
+(3 rows)
+
+DROP TABLE copy_default_nextval;
+DROP TABLE
+-- A stable default, like now(), must be evaluated in the QD too, or each
+-- segment would use its own transaction start time.
+CREATE TABLE copy_default_now (id int, ts timestamptz DEFAULT now()) DISTRIBUTED BY (id);
+CREATE TABLE
+BEGIN;
+BEGIN
+COPY copy_default_now FROM stdin (DEFAULT '\D');
+INFO:  all fields will be processed in the QD
+COPY 7
+SELECT count(*) AS rows, count(*) FILTER (WHERE ts = now()) AS now_rows FROM copy_default_now;
+ rows | now_rows 
+------+----------
+    7 |        6
+(1 row)
+
+COMMIT;
+COMMIT
+DROP TABLE copy_default_now;
+DROP TABLE
 \set QUIET on
 DROP TABLE copydisttest;
 DROP FUNCTION copydisttest_ignore_even();
