@@ -316,6 +316,11 @@ COPY dir_table1 FROM :'nation_file' 'nation'; -- fail
 COPY BINARY dir_table1 FROM :'nation_file';    -- fail
 COPY BINARY dir_table1 FROM :'nation_file' 'nation1';
 COPY BINARY dir_table1 FROM :'nation_file' 'nation1'; -- fail
+-- The error below shows the end of the path of the source tree. Mask it.
+-- start_matchsubs
+-- m/^LINE 1: \.\.\..*\/src\/test\/regress\/data\/nation\.csv' 'nation2' 'nation2';/
+-- s/^LINE 1: \.\.\..*\/src\/test/LINE 1: ...\/src\/test/
+-- end_matchsubs
 COPY BINARY dir_table1 FROM :'nation_file' 'nation2' 'nation2'; -- fail
 COPY BINARY dir_table1 FROM :'nation_file' 'nation2';
 COPY BINARY dir_table1 FROM :'nation_file' 'nation3' WITH TAG 'nation';

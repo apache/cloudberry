@@ -107,6 +107,7 @@ select role, preferred_role, mode, status from gp_segment_configuration where co
 -- start_ignore
 \!gpconfig -r gp_gang_creation_retry_count --skipvalidation --masteronly
 \!gpconfig -r gp_gang_creation_retry_timer --skipvalidation --masteronly
+\!gpconfig -r gp_fts_probe_retries --masteronly
 \!gpstop -u
 -- end_ignore
 

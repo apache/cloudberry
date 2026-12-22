@@ -5036,6 +5036,17 @@ create_ctescan_plan(PlannerInfo *root, Path *best_path,
 		}
 		/* Wrap the common Plan tree in a ShareInputScan node */
 		subplan = share_prepared_plan(cteroot, cteplaninfo->shared_plan);
+
+		/*
+		 * GPDB: shared because it has no quals to push down. Whether another
+		 * reference shares it too is known only once the whole plan is made:
+		 * the others may be in other query levels, or in a branch that turned
+		 * out empty. Remember the Shared Scan, for
+		 * unshare_single_auto_shared_scans() to drop it if it's the only one.
+		 */
+		if (cteplaninfo->nrefs_shared_by_auto > 0)
+			root->glob->share.auto_shared_scans =
+				lappend(root->glob->share.auto_shared_scans, subplan);
 	}
 
 	scan_plan = (Plan *) make_subqueryscan(tlist,
