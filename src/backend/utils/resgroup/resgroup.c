@@ -1380,7 +1380,7 @@ addTotalQueueDuration(ResGroupData *group)
 	if (group == NULL)
 		return;
 
-	group->totalQueuedTimeMs += (groupWaitEnd - groupWaitStart);
+	group->totalQueuedTimeMs += (groupWaitEnd - groupWaitStart) / 1000;
 }
 
 /*
