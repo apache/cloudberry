@@ -14,6 +14,67 @@ CREATE OR REPLACE FUNCTION get_cpu_cores() RETURNS INTEGER AS $$
     return os.cpu_count()
 $$ LANGUAGE plpython3u;
 
+-- Cloudberry: check that the running processes of all sessions in a resource
+-- group are allowed on exactly the given cores, and stay there.  Read /proc
+-- instead of running ps for every sample: ps gets slow when the container has
+-- many zombie processes.  Idle processes are skipped, they still show the core
+-- they last ran on.  Return NULL if no process was seen running, as nothing
+-- was checked then.
+CREATE OR REPLACE FUNCTION check_cpuset(grp TEXT, cpuset TEXT) RETURNS BOOL AS $$
+    import os
+    import re
+    import time
+
+    def read(path):
+        try:
+            with open(path) as f:
+                return f.read()
+        except OSError:
+            return ''
+
+    def parse_cpus(conf):
+        cpus = set()
+        for token in conf.split(','):
+            first, _, last = token.partition('-')
+            cpus.update(range(int(first), int(last or first) + 1))
+        return cpus
+
+    conf = cpuset
+    if conf == '':
+        conf = (read('/sys/fs/cgroup/gpdb/cpuset.cpus') or
+                read('/sys/fs/cgroup/cpuset/gpdb/cpuset.cpus')).strip()
+    expect_cpus = parse_cpus(conf)
+
+    result = plpy.execute("select sess_id from pg_stat_activity where rsgname = '%s'" % grp)
+    sess_ids = set(str(r['sess_id']) for r in result)
+
+    pids = []
+    for pid in filter(str.isdigit, os.listdir('/proc')):
+        cmdline = read('/proc/%s/cmdline' % pid)
+        if 'postgres' in cmdline and sess_ids & set(re.findall(r'\bcon([0-9]+)\b', cmdline)):
+            pids.append(pid)
+
+    seen = False
+    for i in range(200):
+        time.sleep(0.01)
+        for pid in pids:
+            # the fields after the command name start with the state (field 3),
+            # the core is field 39
+            stat = read('/proc/%s/stat' % pid).rpartition(')')[2].split()
+            if stat and stat[0] == 'R':
+                allowed = re.search(r'Cpus_allowed_list:\s*(\S+)',
+                                    read('/proc/%s/status' % pid))
+                if allowed is None:
+                    continue
+                seen = True
+                if parse_cpus(allowed.group(1)) != expect_cpus:
+                    return False
+                if int(stat[36]) not in expect_cpus:
+                    return False
+
+    return True if seen else None
+$$ LANGUAGE plpython3u;
+
 CREATE VIEW busy AS
     SELECT count(*)
     FROM
