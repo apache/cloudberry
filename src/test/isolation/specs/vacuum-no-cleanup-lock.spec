@@ -35,7 +35,12 @@ step pinholder_commit
 }
 
 # This session inserts and deletes tuples, potentially affecting reltuples:
+#
+# Cloudberry: with optimizer=on, SELECT ... FOR KEY SHARE locks the whole table
+# in ExclusiveLock mode instead of locking the tuple, so there would be no
+# MultiXact.  Turn it off in both sessions that use it.
 session dml
+setup                     { SET optimizer = off; }
 step dml_insert
 {
   INSERT INTO smalltbl SELECT max(id) + 1 FROM smalltbl;
@@ -50,6 +55,7 @@ step dml_commit           { COMMIT; }
 
 # Needed for Multixact test:
 session dml_other
+setup                     { SET optimizer = off; }
 step dml_other_begin      { BEGIN; }
 step dml_other_key_share  { SELECT id FROM smalltbl WHERE id = 3 FOR KEY SHARE; }
 step dml_other_update     { UPDATE smalltbl SET t = 'u' WHERE id = 3; }
