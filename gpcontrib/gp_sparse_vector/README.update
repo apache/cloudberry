@@ -74,9 +74,9 @@ others.
 Version 1.0.2
 =============
 
-Upgrade with ALTER EXTENSION gp_sparse_vector UPDATE TO '1.0.2'. New
-installations use 1.0.2 by default. The published 1.0.1 installation script
-is unchanged; create new extensions using the default version.
+Upgrade with ALTER EXTENSION gp_sparse_vector UPDATE TO '1.0.2'. At the 1.0.2
+release, new installations used 1.0.2 by default. The published 1.0.1
+installation script remains available for compatibility.
 
 Version 1.0.2 corrects the commutator and negator links of the L2 comparison
 operators. In particular, <> now computes L2 inequality using svec_l2_ne;
@@ -111,3 +111,20 @@ The upgrade temporarily locks pg_depend against concurrent dependency
 creation and updates local catalogs on the coordinator and every primary
 segment. Its catalog-update GUC settings are local to the temporary helper
 function. The helper is removed before the upgrade transaction commits.
+
+Version 1.0.3
+=============
+
+New installations use the existing 1.0.2 install script, which declares
+`float8arr_eq(float8[], float8[])`, `l2norm(float8[])`, and `unnest(svec)`
+STRICT. Their extension version remains 1.0.2. Existing installations at
+1.0.2 can apply the small catalog migration explicitly with
+`ALTER EXTENSION gp_sparse_vector UPDATE TO '1.0.3'`. The control file keeps
+1.0.2 as the default because PostgreSQL requires a complete install script
+for the default version; this project avoids duplicating the full 1.0.2
+install script as a 1.0.3 file.
+
+The 1.0.2-to-1.0.3 migration marks all three functions STRICT. The 1.0.1-to-
+1.0.2 upgrade path applies the same changes, and fresh installs also receive
+them. Whole-argument SQL NULLs now return SQL NULL or, for the set-returning
+`unnest(svec)`, no rows, without entering the C implementations.
