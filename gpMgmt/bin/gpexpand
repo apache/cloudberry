@@ -1665,7 +1665,6 @@ class gpexpand:
         self.finalize_prepare()
 
     def _populate_regular_tables(self, dbname):
-        src_bytes_str = "0" if self.options.simple_progress else "pg_relation_size(quote_ident(n.nspname) || '.' || quote_ident(c.relname))"
         sql = """SELECT
     current_database(),
     quote_ident(n.nspname) || '.' || quote_ident(c.relname) as fq_name,
@@ -1675,8 +1674,7 @@ class gpexpand:
     pe.writable is not null as external_writable,
     '%s' as undone_status,
     NULL as expansion_started,
-    NULL as expansion_finished,
-    %s as source_bytes
+    NULL as expansion_finished
 FROM
     pg_class c
     JOIN pg_namespace n ON (c.relnamespace=n.oid)
@@ -1689,7 +1687,18 @@ WHERE
     AND n.nspname != 'gpexpand'
     AND n.nspname != 'pg_bitmapindex'
     AND c.relpersistence != 't'
-                  """ % (undone_status, src_bytes_str)
+                  """ % undone_status
+        if self.options.simple_progress:
+            sql = "SELECT tables.*, 0 as source_bytes FROM (%s) tables" % sql
+        else:
+            # Materialize the candidates once; the size function requires unique OIDs.
+            sql = """WITH tables AS (%s)
+SELECT tables.*, sizes.size as source_bytes
+FROM tables
+LEFT JOIN pg_catalog.cbdb_relation_size(
+    ARRAY(SELECT DISTINCT tableoid FROM tables)) sizes
+    ON sizes.reloid = tables.tableoid
+""" % sql
         self.logger.debug(sql)
         table_conn = self.connect_database(dbname)
 
@@ -1752,7 +1761,6 @@ WHERE
             self.logger.debug(prepare_cmd)
             dbconn.execSQL(table_conn, prepare_cmd, autocommit=True)
 
-        src_bytes_str = "0" if self.options.simple_progress else "pg_relation_size(c.oid)"
         get_status_detail_cmd = """
              SELECT
                 current_database(),
@@ -1763,8 +1771,7 @@ WHERE
                 false as external_writable,
                 '%s' as undone_status,
                 NULL as expansion_started,
-                NULL as expansion_finished,
-                %s as source_bytes
+                NULL as expansion_finished
             FROM
                 pg_inherits a,
                 pg_partitioned_table b,
@@ -1778,7 +1785,18 @@ WHERE
                 c.relnamespace = n.oid and
                 c.relkind != 'p' and
                 c.relkind != 'f'
-        """ % (undone_status, src_bytes_str)
+        """ % undone_status
+        if self.options.simple_progress:
+            get_status_detail_cmd = "SELECT tables.*, 0 as source_bytes FROM (%s) tables" % get_status_detail_cmd
+        else:
+            # Materialize the candidates once; the size function requires unique OIDs.
+            get_status_detail_cmd = """WITH tables AS (%s)
+SELECT tables.*, sizes.size as source_bytes
+FROM tables
+LEFT JOIN pg_catalog.cbdb_relation_size(
+    ARRAY(SELECT DISTINCT tableoid FROM tables)) sizes
+    ON sizes.reloid = tables.tableoid
+""" % get_status_detail_cmd
         self.logger.debug(get_status_detail_cmd)
 
         try:

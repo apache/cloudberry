@@ -1,5 +1,6 @@
 import os
 import imp
+from unittest.mock import Mock, patch
 
 from .gp_unittest import *
 from mock import *
@@ -72,6 +73,24 @@ class GpExpand(GpTestCase):
         os.environ['COORDINATOR_DATA_DIRECTORY'] = self.previous_coordinator_data_directory
         sys.argv = self.old_sys_argv
         super(GpExpand, self).tearDown()
+
+    def test_regular_table_sizes_are_batched(self):
+        gp = object.__new__(self.subject.gpexpand)
+        gp.options = self.options
+        gp.logger = self.subject.logger
+        gp.conn = Mock()
+        gp.connect_database = Mock(return_value=Mock())
+        for simple in (False, True):
+            self.options.simple_progress = simple
+            with patch("gpexpand.dbconn.execSQL") as execute, patch("os.unlink"):
+                gp._populate_regular_tables("testdb")
+            sql = execute.call_args_list[0][0][1]
+            self.assertNotIn("pg_relation_size", sql)
+            self.assertEqual(not simple, "cbdb_relation_size" in sql)
+            if simple:
+                self.assertIn("0 as source_bytes", sql)
+            else:
+                self.assertIn("SELECT DISTINCT tableoid FROM tables", sql)
 
     @patch('gpexpand.ExecuteSQLStatementsCommand')
     @patch('gpexpand.Command')

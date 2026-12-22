@@ -914,7 +914,6 @@ class gpshrink:
     def _populate_regular_tables(self, dbname):
         # FIXME: we process partition table as regular_table, because processing each leaf table 
         # like exapnd in shrink may result unsafe intermediate state and cannot roll back.
-        src_bytes_str = "0" if self.options.simple_progress else "pg_relation_size(quote_ident(n.nspname) || '.' || quote_ident(c.relname))"
         sql = """SELECT
     current_database(),
     quote_ident(n.nspname) || '.' || quote_ident(c.relname) as fq_name,
@@ -924,8 +923,7 @@ class gpshrink:
     pe.writable is not null as external_writable,
     '%s' as undone_status,
     NULL as shrink_started,
-    NULL as shrink_finished,
-    %s as source_bytes
+    NULL as shrink_finished
 FROM
     pg_class c
     JOIN pg_namespace n ON (c.relnamespace=n.oid)
@@ -936,7 +934,18 @@ WHERE
     NOT c.relispartition
     AND n.nspname != 'pg_bitmapindex'
     AND c.relpersistence != 't'
-                  """ % (undone_status, src_bytes_str)
+                  """ % undone_status
+        if self.options.simple_progress:
+            sql = "SELECT tables.*, 0 as source_bytes FROM (%s) tables" % sql
+        else:
+            # Materialize the candidates once; the size function requires unique OIDs.
+            sql = """WITH tables AS (%s)
+SELECT tables.*, sizes.size as source_bytes
+FROM tables
+LEFT JOIN pg_catalog.cbdb_relation_size(
+    ARRAY(SELECT DISTINCT tableoid FROM tables)) sizes
+    ON sizes.reloid = tables.tableoid
+""" % sql
         self.logger.debug(sql)
         table_conn = self.connect_database(dbname)
 
