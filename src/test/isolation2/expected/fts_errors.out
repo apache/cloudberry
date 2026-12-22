@@ -192,10 +192,17 @@ select pg_ctl((select datadir from gp_segment_configuration c where c.role='m' a
 --------
  OK     
 (1 row)
-select pg_sleep(60);
- pg_sleep 
-----------
-          
+-- Cloudberry: probe now and wait for FTS to mark the mirror down, instead of
+-- sleeping until a periodic probe does.
+select gp_request_fts_probe_scan();
+ gp_request_fts_probe_scan 
+---------------------------
+ t                         
+(1 row)
+select wait_until_segments_are_down(2);
+ wait_until_segments_are_down 
+------------------------------
+ t                            
 (1 row)
 
 -- fully recover the failed primary as new mirror

@@ -131,7 +131,10 @@ select gp_inject_fault('get_dns_cached_address', 'reset', 1);
 -- immediate, which add time to tests.
 select pg_ctl((select datadir from gp_segment_configuration c
 where c.role='m' and c.content=0), 'stop');
-select pg_sleep(60);
+-- Cloudberry: probe now and wait for FTS to mark the mirror down, instead of
+-- sleeping until a periodic probe does.
+select gp_request_fts_probe_scan();
+select wait_until_segments_are_down(2);
 
 -- fully recover the failed primary as new mirror
 !\retcode gprecoverseg -aF --no-progress;
