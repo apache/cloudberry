@@ -34,6 +34,7 @@ SELECT gp_inject_fault('fts_probe', 'reset', dbid) FROM gp_segment_configuration
 SELECT gp_request_fts_probe_scan();
 SELECT gp_request_fts_probe_scan();
 SELECT gp_request_fts_probe_scan();
+!\retcode gpfts -R 1 -A -D;
 SELECT role, preferred_role, status FROM gp_segment_configuration WHERE content = 0 ORDER BY role;
 
 -- The restart broke this session's connections to content 0, so check the

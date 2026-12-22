@@ -94,7 +94,6 @@ typedef struct
 	int16 probe_errno;            /* saved errno from the latest system call */
 	struct pg_conn *conn;         /* libpq connection object */
 	int retry_count;
-	XLogRecPtr xlogrecptr;
 	PMRestartState restart_state;
 	/*
 	 * How many times of time error (reported by poll()) we have got
