@@ -34,12 +34,21 @@ select role, preferred_role, mode, status from gp_segment_configuration where co
 -- skip it mimics the behavior of hung recovery on primary.
 select gp_inject_fault_infinite('fts_recovery_in_progress', 'skip', dbid)
 from gp_segment_configuration where content = 0 and role = 'p';
--- We call gp_request_fts_probe_scan twice to guarantee that the scan happens
--- after the fts_recovery_in_progress fault has been injected. If periodic fts
--- probe is running when the first request scan is run it is possible to not
--- see the effect due to the fault.
-select gp_request_fts_probe_scan();
-select gp_request_fts_probe_scan();
+-- FTS marks the primary down only after its replay location has not moved
+-- for gp_fts_probe_timeout, so keep probing until it does.  Probe at least
+-- twice, so that a scan starts after the fault has been injected even if a
+-- periodic probe was already running.
+do $$
+begin
+  for i in 1..120 loop
+    perform gp_request_fts_probe_scan();
+    if i >= 2 and (select count(*) > 0 from gp_segment_configuration
+                   where content = 0 and status = 'd') then
+      return;
+    end if;
+  end loop;
+end;
+$$;
 -- start_ignore
 \!gpfts -A -D
 \!gpfts -A -D
