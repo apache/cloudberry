@@ -739,7 +739,12 @@ standard_planner(Query *parse, const char *query_string, int cursorOptions,
 	 * have a DAG.
 	 *
 	 * apply_shareinput will fix shared_id, and change the DAG to a tree.
+	 *
+	 * Before that, drop the Shared Scans of CTE references shared
+	 * automatically that no other reference shares.
 	 */
+	unshare_single_auto_shared_scans(root, top_plan);
+
 	forboth(lp, glob->subplans, lr, glob->subroots)
 	{
 		Plan	   *subplan = (Plan *) lfirst(lp);

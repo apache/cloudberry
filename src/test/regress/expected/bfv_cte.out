@@ -382,7 +382,9 @@ END;
 $$ LANGUAGE plpgsql;
 -- Setup tables
 CREATE TABLE sisc_t1(a int, b int) DISTRIBUTED BY (a);
-INSERT INTO sisc_t1 VALUES (1, 1), (2, 2), (5, 5);
+-- Have more rows in sisc_t1 than in sisc_t2, so that the hash side of the joins
+-- below is sisc_t2, and the SISC is on the probe side
+INSERT INTO sisc_t1 SELECT i, i FROM generate_series(1, 30) i;
 ANALYZE sisc_t1;
 CREATE TABLE sisc_t2(c int, d int) DISTRIBUTED BY (c);
 -- Ensure that sisc_t2 has 0 tuple on seg2
