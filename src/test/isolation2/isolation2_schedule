@@ -269,6 +269,7 @@ test: segwalrep/select_throttle
 test: segwalrep/startup_rename_prepared_xlog
 test: fts_manual_probe
 test: fts_session_reset
+test: fts_crash_recovery
 # unstable FTS test in different arch
 # test: fts_segment_reset
 

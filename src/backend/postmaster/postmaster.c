@@ -2804,6 +2804,30 @@ retry1:
 						   (uint32) (recptr >> 32), (uint32) recptr)));
 			break;
 		case CAC_NOTCONSISTENT:
+			/*
+			 * Cloudberry: since PG15 the startup process signals
+			 * PMSIGNAL_RECOVERY_STARTED in crash recovery too, so a segment
+			 * that is replaying WAL after a restart lands here instead of in
+			 * CAC_STARTUP.  FTS needs the in-recovery message with the replay
+			 * location to tell a segment that is recovering normally from one
+			 * that is stuck, so answer FTS and fault handler connections as
+			 * CAC_STARTUP does.  Otherwise FTS fails over a primary whose
+			 * crash recovery takes longer than its probe retries.
+			 */
+			if (am_ftshandler || am_faulthandler)
+			{
+				if (am_mirror)
+					break;
+
+				recptr = last_xlog_replay_location();
+
+				ereport(FATAL,
+						(errcode(ERRCODE_CANNOT_CONNECT_NOW),
+						 errmsg(POSTMASTER_IN_STARTUP_MSG),
+						 errdetail(POSTMASTER_IN_RECOVERY_DETAIL_MSG " %X/%X",
+								   (uint32) (recptr >> 32), (uint32) recptr)));
+			}
+
 			if (EnableHotStandby)
 				ereport(FATAL,
 						(errcode(ERRCODE_CANNOT_CONNECT_NOW),

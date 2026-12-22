@@ -1,0 +1,123 @@
+-- Test that FTS does not fail over a primary that is replaying WAL in crash
+-- recovery after a restart.
+--
+-- Since PG15 a restarted segment that replays WAL refuses connections with
+-- "the database system is not accepting connections" instead of "the
+-- database system is starting up".  FTS must still see the in-recovery
+-- message with the replay location, so it waits for recovery to finish
+-- instead of promoting the mirror.
+
+-- Fail over after a single failed retry, so that the test catches it if FTS
+-- treats a recovering primary as down.
+!\retcode gpconfig -c gp_fts_probe_retries -v 1 --masteronly;
+-- start_ignore
+
+-- end_ignore
+(exited with code 0)
+!\retcode gpstop -u;
+-- start_ignore
+
+-- end_ignore
+(exited with code 0)
+
+CREATE TABLE fts_crash_recovery (a int, b text) DISTRIBUTED BY (a);
+CREATE
+CHECKPOINT;
+CHECKPOINT
+
+-- Generate WAL on every segment, so that crash recovery takes a while.
+-- Nothing holds the recovery, so on a very fast machine it may finish before
+-- the probes below.  The test then passes without checking anything.
+INSERT INTO fts_crash_recovery SELECT i, repeat('x', 1000) FROM generate_series(1, 600000) i;
+INSERT 600000
+
+-- Stop periodic FTS probes, so that no probe sees content 0 while it is
+-- fully down between the stop and the start.
+SELECT gp_inject_fault_infinite('fts_probe', 'skip', dbid) FROM gp_segment_configuration WHERE role = 'p' AND content = -1;
+ gp_inject_fault_infinite 
+--------------------------
+ Success:                 
+(1 row)
+
+-- Restart content 0 without a shutdown checkpoint.  With hot_standby off,
+-- pg_ctl returns as soon as crash recovery starts.
+SELECT pg_ctl(datadir, 'restart', 'immediate') FROM gp_segment_configuration WHERE role = 'p' AND content = 0;
+ pg_ctl 
+--------
+ OK     
+(1 row)
+
+SELECT gp_inject_fault('fts_probe', 'reset', dbid) FROM gp_segment_configuration WHERE role = 'p' AND content = -1;
+ gp_inject_fault 
+-----------------
+ Success:        
+(1 row)
+
+-- Probe content 0 while it replays WAL.  It must stay the primary.
+SELECT gp_request_fts_probe_scan();
+ gp_request_fts_probe_scan 
+---------------------------
+ t                         
+(1 row)
+SELECT gp_request_fts_probe_scan();
+ gp_request_fts_probe_scan 
+---------------------------
+ t                         
+(1 row)
+SELECT gp_request_fts_probe_scan();
+ gp_request_fts_probe_scan 
+---------------------------
+ t                         
+(1 row)
+SELECT role, preferred_role, status FROM gp_segment_configuration WHERE content = 0 ORDER BY role;
+ role | preferred_role | status 
+------+----------------+--------
+ m    | m              | u      
+ p    | p              | u      
+(2 rows)
+
+-- The restart broke this session's connections to content 0, so check the
+-- data from a new session.  Its gang creation retries until recovery has
+-- finished.  Allow it 120 seconds, the default 10 may not be enough on a
+-- slow machine.
+1: SET gp_gang_creation_retry_count = 120;
+SET
+1: SET gp_gang_creation_retry_timer = 1000;
+SET
+1: SELECT count(*) FROM fts_crash_recovery;
+ count  
+--------
+ 600000 
+(1 row)
+
+-- Wait for the mirror to catch up.
+SELECT gp_request_fts_probe_scan();
+ gp_request_fts_probe_scan 
+---------------------------
+ t                         
+(1 row)
+SELECT wait_until_all_segments_synchronized();
+ wait_until_all_segments_synchronized 
+--------------------------------------
+ OK                                   
+(1 row)
+SELECT role, preferred_role, mode, status FROM gp_segment_configuration WHERE content = 0 ORDER BY role;
+ role | preferred_role | mode | status 
+------+----------------+------+--------
+ m    | m              | s    | u      
+ p    | p              | s    | u      
+(2 rows)
+
+1: DROP TABLE fts_crash_recovery;
+DROP
+1q: ... <quitting>
+!\retcode gpconfig -r gp_fts_probe_retries --masteronly;
+-- start_ignore
+
+-- end_ignore
+(exited with code 0)
+!\retcode gpstop -u;
+-- start_ignore
+
+-- end_ignore
+(exited with code 0)
