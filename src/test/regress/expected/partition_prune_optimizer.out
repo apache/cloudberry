@@ -1890,6 +1890,47 @@ HINT:  For non-partitioned tables, run analyze <table_name>(<column_list>). For 
 (5 rows)
 
 drop table lp, coll_pruning, rlp, mc3p, mc2p, boolpart, boolrangep, rp, coll_pruning_multi, like_op_noprune, lparted_by_int2, rparted_by_int2;
+-- check that AlternativeSubPlan within a pruning expression gets cleaned up
+create table asptab (id int primary key) partition by range (id);
+NOTICE:  Table doesn't have 'DISTRIBUTED BY' clause -- Using column named 'id' as the Apache Cloudberry data distribution key for this table.
+HINT:  The 'DISTRIBUTED BY' clause determines the distribution of data. Make sure column(s) chosen are the optimal data distribution key to minimize skew.
+create table asptab0 partition of asptab for values from (0) to (1);
+NOTICE:  table has parent, setting distribution columns to match parent table
+create table asptab1 partition of asptab for values from (1) to (2);
+NOTICE:  table has parent, setting distribution columns to match parent table
+-- The test checks that planning succeeds, not the selected plan shape.
+--start_ignore
+explain (costs off)
+select * from
+  (select exists (select 1 from int4_tbl tinner where f1 = touter.f1) as b
+   from int4_tbl touter) ss,
+  asptab
+where asptab.id > ss.b::int;
+NOTICE:  One or more columns in the following table(s) do not have statistics: asptab
+HINT:  For non-partitioned tables, run analyze <table_name>(<column_list>). For partitioned tables, run analyze rootpartition <table_name>(<column_list>). See log for columns missing statistics.
+                                           QUERY PLAN                                            
+-------------------------------------------------------------------------------------------------
+ Gather Motion 3:1  (slice1; segments: 3)
+   ->  Nested Loop
+         Join Filter: true
+         ->  Broadcast Motion 3:3  (slice2; segments: 3)
+               ->  Hash Left Join
+                     Hash Cond: (touter.f1 = tinner.f1)
+                     ->  Seq Scan on int4_tbl touter
+                     ->  Hash
+                           ->  GroupAggregate
+                                 Group Key: tinner.f1
+                                 ->  Sort
+                                       Sort Key: tinner.f1
+                                       ->  Seq Scan on int4_tbl tinner
+         ->  Dynamic Index Scan on asptab_pkey on asptab
+               Index Cond: (id > (((COALESCE((count(*)), '0'::bigint) > '0'::bigint)))::integer)
+               Number of partitions to scan: 2 (out of 2)
+ Optimizer: GPORCA
+(17 rows)
+
+--end_ignore
+drop table asptab;
 --
 -- Test Partition pruning for HASH partitioning
 --
