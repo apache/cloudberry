@@ -56,8 +56,8 @@
 
 static bool check_splitupdate(List *tlist, Index result_relation, Relation rel);
 static List *supplement_simply_updatable_targetlist(PlannerInfo *root,
-											List *range_table,
-											List *tlist);
+													List *range_table,
+													List *tlist);
 
 static List *expand_insert_targetlist(PlannerInfo *root, List *tlist,
 									  Relation rel, Index split_update_result_relation);
@@ -397,11 +397,11 @@ expand_insert_targetlist(PlannerInfo *root, List *tlist, Relation rel,
 				if (split_update_result_relation)
 				{
 					new_expr = (Node *) makeVar(split_update_result_relation,
-											attrno,
-											att_tup->atttypid,
-											att_tup->atttypmod,
-											att_tup->attcollation,
-											0);
+												attrno,
+												att_tup->atttypid,
+												att_tup->atttypmod,
+												att_tup->attcollation,
+												0);
 				}
 				else
 				{
@@ -414,6 +414,7 @@ expand_insert_targetlist(PlannerInfo *root, List *tlist, Relation rel,
 					if (!IsA(new_expr, Const))
 						new_expr = eval_const_expressions(root, new_expr);
 				}
+			}
 			else
 			{
 				/* Insert NULL for dropped column */

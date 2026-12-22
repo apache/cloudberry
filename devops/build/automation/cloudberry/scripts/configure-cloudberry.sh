@@ -133,15 +133,19 @@ log_section "Initial Setup"
 execute_cmd sudo rm -rf ${BUILD_DESTINATION} || exit 2
 execute_cmd sudo chmod a+w /usr/local || exit 2
 execute_cmd sudo mkdir -p ${BUILD_DESTINATION}/lib || exit 2
-# Xerces-C is built from source into /usr/local/xerces-c by the build
-# images and shipped in ${BUILD_DESTINATION}/lib.  Copy it whenever it is
-# there: --with-includes below picks up its headers, so linking against
-# any other Xerces-C would fail.
+# Keep Xerces headers and library from the same installation. In particular,
+# Xerces 3.3 headers use a different namespace ABI than older system libraries.
+CONFIGURE_XERCES_OPTS=""
 if [[ ("$OS_ID" == "rocky" && "$OS_VERSION" =~ ^(8|9|10)) ||
       -f /usr/local/xerces-c/lib/libxerces-c-3.3.so ]]; then
     execute_cmd sudo cp /usr/local/xerces-c/lib/libxerces-c.so \
                 /usr/local/xerces-c/lib/libxerces-c-3.3.so \
                 ${BUILD_DESTINATION}/lib || exit 3
+    if [ -f /usr/local/xerces-c/include/xercesc/util/XercesVersion.hpp ] &&
+       [ -f /usr/local/xerces-c/lib/libxerces-c.so ] &&
+       [ -f /usr/local/xerces-c/lib/libxerces-c-3.3.so ]; then
+        CONFIGURE_XERCES_OPTS="--with-includes=/usr/local/xerces-c/include"
+    fi
 fi
 execute_cmd sudo chown -R gpadmin:gpadmin ${BUILD_DESTINATION} || exit 2
 log_section_end "Initial Setup"
@@ -206,8 +210,8 @@ execute_cmd ./configure --prefix=${BUILD_DESTINATION} \
             ${CONFIGURE_MDBLOCALES_OPTS} \
             ${CONFIGURE_YEZZEY_OPTS} \
             ${CONFIGURE_LLVM_OPTS} \
-     ${CONFIGURE_EXTRA_OPTS:-} \
-            --with-includes=/usr/local/xerces-c/include \
+            ${CONFIGURE_EXTRA_OPTS:-} \
+            ${CONFIGURE_XERCES_OPTS} \
             --with-libraries=${BUILD_DESTINATION}/lib || exit 4
 log_section_end "Configure"
 
