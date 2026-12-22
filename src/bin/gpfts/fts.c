@@ -825,6 +825,16 @@ void FtsLoop(fts_config * context_config)
 
 	if (context_config->one_round)
 	{
+		/*
+		 * Cloudberry: retries are about one second apart, and nothing is kept
+		 * from an earlier run, so with too few of them a hung recovery is
+		 * never detected.
+		 */
+		if (context_config->probe_retries <= context_config->probe_timeout)
+			cbdb_log_warning("%d probe retries do not outlast the probe timeout of %d seconds, "
+							 "so this round cannot detect a hung recovery",
+							 context_config->probe_retries,
+							 context_config->probe_timeout);
 		getFtsLock = true;
 	}
 	else

@@ -69,6 +69,11 @@ SELECT gp_request_fts_probe_scan();
 ---------------------------
  t                         
 (1 row)
+!\retcode gpfts -R 1 -A -D;
+-- start_ignore
+
+-- end_ignore
+(exited with code 0)
 SELECT role, preferred_role, status FROM gp_segment_configuration WHERE content = 0 ORDER BY role;
  role | preferred_role | status 
 ------+----------------+--------

@@ -50,8 +50,8 @@ begin
 end;
 $$;
 -- start_ignore
-\!gpfts -A -D
-\!gpfts -A -D
+-- With external FTS, the retries of one round must outlast its probe timeout.
+\!gpfts -A -D -R 30
 -- end_ignore
 select role, preferred_role, mode, status from gp_segment_configuration where content = 0;
 
