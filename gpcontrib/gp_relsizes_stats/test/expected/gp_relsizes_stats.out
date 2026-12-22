@@ -65,8 +65,31 @@ DROP TABLE employees;
 DROP TABLE
 --
 -- relsizes_collect_stats_once should collect files sizes without pauses
--- The naptime value is 1ms, so the pauses take at least 10s to process 10k files.
+-- With a naptime of 100ms, the pauses take at least 30s per database, because
+-- the catalog alone has more than 300 files on each segment.
 -- Check that relsizes_collect_stats_once completes in significantly less time.
+ALTER SYSTEM SET gp_relsizes_stats.file_naptime = 100;
+ALTER SYSTEM
+SELECT pg_reload_conf() FROM gp_id UNION SELECT pg_reload_conf() FROM gp_dist_random('gp_id');
+ pg_reload_conf 
+----------------
+ t
+(1 row)
+
+SELECT pg_sleep(1);
+ pg_sleep 
+----------
+ 
+(1 row)
+
+-- Check that the naptime works: collecting with pauses does not finish in 3s
+SET statement_timeout = '3s';
+SET
+SELECT count(*) FROM relsizes_stats_schema.get_stats_for_database(
+    (SELECT oid FROM pg_database WHERE datname = current_database()), false);
+ERROR:  canceling statement due to statement timeout
+RESET statement_timeout;
+RESET
 SELECT EXTRACT(EPOCH FROM LOCALTIMESTAMP(0)) t1 \gset
 SELECT relsizes_stats_schema.relsizes_collect_stats_once();
  relsizes_collect_stats_once 
@@ -81,8 +104,14 @@ SELECT (EXTRACT(EPOCH FROM LOCALTIMESTAMP(0)) - :t1) < 5;
 (1 row)
 
 -- Cleanup
-DROP TABLE t;
-DROP TABLE
+ALTER SYSTEM RESET gp_relsizes_stats.file_naptime;
+ALTER SYSTEM
+SELECT pg_reload_conf() FROM gp_id UNION SELECT pg_reload_conf() FROM gp_dist_random('gp_id');
+ pg_reload_conf 
+----------------
+ t
+(1 row)
+
 --
 -- Check that schema size is calculated correctly when the schema
 -- contains partitioned tables and ordinary ones.
