@@ -281,7 +281,7 @@ ftsConnectStart(fts_segment_info *fts_info)
 static bool
 checkIfConnFailedDueToRecoveryInProgress(PGconn *conn)
 {
-	return strstr(PQerrorMessage(conn), _(POSTMASTER_IN_RECOVERY_MSG))
+	return strstr(PQerrorMessage(conn), POSTMASTER_IN_RECOVERY_MSG)
 			&& strstr(PQerrorMessage(conn),POSTMASTER_AFTER_PROMOTE_STANDBY_IN_RECOVERY_DETAIL_MSG);
 }
 
@@ -295,12 +295,12 @@ checkIfConnFailedDueToRecoveryInProgress(PGconn *conn)
 static void
 checkIfFailedDueToNormalRestart(fts_segment_info *fts_info)
 {
-	if (strstr(PQerrorMessage(fts_info->conn), _(POSTMASTER_IN_RECOVERY_MSG)) ||
-		strstr(PQerrorMessage(fts_info->conn), _(POSTMASTER_IN_STARTUP_MSG)))
+	if (strstr(PQerrorMessage(fts_info->conn), POSTMASTER_IN_RECOVERY_MSG) ||
+		strstr(PQerrorMessage(fts_info->conn), POSTMASTER_IN_STARTUP_MSG))
 	{
 		XLogRecPtr tmpptr;
 		char *ptr = strstr(PQerrorMessage(fts_info->conn),
-				_(POSTMASTER_IN_RECOVERY_DETAIL_MSG));
+				POSTMASTER_IN_RECOVERY_DETAIL_MSG);
 		uint32		tmp_xlogid;
 		uint32		tmp_xrecoff;
 
@@ -351,7 +351,7 @@ checkIfFailedDueToNormalRestart(fts_segment_info *fts_info)
 				   fts_info->has_mirror_configured ? MIRROR_CONFIG(fts_info)->dbid : -1);
 		}
 	}
-	else if (strstr(PQerrorMessage(fts_info->conn), _(POSTMASTER_IN_RESET_MSG)))
+	else if (strstr(PQerrorMessage(fts_info->conn), POSTMASTER_IN_RESET_MSG))
 	{
 		fts_info->restart_state = PM_IN_RESETTING;
 		cbdb_log_debug("FTS: detected segment is in RESET state (content=%d) "
@@ -1290,7 +1290,7 @@ processResponse(fts_context *context)
 				/* If primary is in resetting or making progress in recovery, do not mark it down and promote mirror */
 				if (fts_info->restart_state == PM_IN_RESETTING)
 				{
-					Assert(strstr(PQerrorMessage(fts_info->conn), _(POSTMASTER_IN_RESET_MSG)));
+					Assert(strstr(PQerrorMessage(fts_info->conn), POSTMASTER_IN_RESET_MSG));
 					cbdb_log_debug(
 						 "FTS: detected segment is in resetting mode "
 						 "(content=%d) primary dbid=%d, mirror dbid=%d",
@@ -1301,8 +1301,8 @@ processResponse(fts_context *context)
 				}
 				else if (fts_info->restart_state == PM_IN_RECOVERY_MAKING_PROGRESS)
 				{
-					assert(strstr(PQerrorMessage(fts_info->conn), _(POSTMASTER_IN_RECOVERY_MSG)) ||
-						   strstr(PQerrorMessage(fts_info->conn), _(POSTMASTER_IN_STARTUP_MSG)));
+					assert(strstr(PQerrorMessage(fts_info->conn), POSTMASTER_IN_RECOVERY_MSG) ||
+						   strstr(PQerrorMessage(fts_info->conn), POSTMASTER_IN_STARTUP_MSG));
 					cbdb_log_debug(
 						 "detected segment is in recovery mode and making "
 						 "progress (content=%d) primary dbid=%d, mirror dbid=%d",

@@ -5646,10 +5646,21 @@ check_hot_dr(bool *newval, void **extra, GucSource source)
 				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
 				 errmsg("cannot enable \"hot_dr\" when \"hot_standby\" is false")));
 
+#ifdef USE_INTERNAL_FTS
 	if (*newval && IS_QUERY_DISPATCHER() && !checkGpSegConfigFtsFiles())
 		ereport(ERROR,
 				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
 				 errmsg("cannot enable \"hot_dr\" since DR cluster segment configuration file does not exist")));
+#else
+	/*
+	 * Cloudberry: hot_dr reads the segment configuration from a file, but
+	 * external FTS keeps it in etcd.
+	 */
+	if (*newval)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("\"hot_dr\" is not supported with external FTS")));
+#endif
 
 	return true;
 }
