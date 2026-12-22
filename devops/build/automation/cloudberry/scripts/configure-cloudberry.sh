@@ -133,7 +133,12 @@ log_section "Initial Setup"
 execute_cmd sudo rm -rf ${BUILD_DESTINATION} || exit 2
 execute_cmd sudo chmod a+w /usr/local || exit 2
 execute_cmd sudo mkdir -p ${BUILD_DESTINATION}/lib || exit 2
-if [[ "$OS_ID" == "rocky" && "$OS_VERSION" =~ ^(8|9|10) ]]; then
+# Xerces-C is built from source into /usr/local/xerces-c by the build
+# images and shipped in ${BUILD_DESTINATION}/lib.  Copy it whenever it is
+# there: --with-includes below picks up its headers, so linking against
+# any other Xerces-C would fail.
+if [[ ("$OS_ID" == "rocky" && "$OS_VERSION" =~ ^(8|9|10)) ||
+      -f /usr/local/xerces-c/lib/libxerces-c-3.3.so ]]; then
     execute_cmd sudo cp /usr/local/xerces-c/lib/libxerces-c.so \
                 /usr/local/xerces-c/lib/libxerces-c-3.3.so \
                 ${BUILD_DESTINATION}/lib || exit 3
