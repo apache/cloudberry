@@ -761,6 +761,9 @@ AS $$
 $$ LANGUAGE SQL;
 --- end_ignore
 
+-- Cloudberry: setup() resets all faults, so call it before injecting any.
+SELECT setup(:'adst_source_tablespace_location', :'adst_destination_tablespace_location');
+
 -- Checkpointer must not start processing requests until database is moved to another tablespace
 SELECT gp_inject_fault('ckpt_loop_begin', 'infinite_loop', mirror0());
 
@@ -774,8 +777,6 @@ SELECT gp_inject_fault('ckpt_loop_begin', 'infinite_loop', mirror0());
 -- Wait until checkpointer is ready to start processing requests
 SELECT gp_wait_until_triggered_fault('ckpt_loop_begin', 1, mirror0());
 
-
-SELECT setup(:'adst_source_tablespace_location', :'adst_destination_tablespace_location');
 -- Create the source and destination tablespaces
 CREATE TABLESPACE adst_source_tablespace LOCATION :'adst_source_tablespace_location';
 CREATE TABLESPACE adst_destination_tablespace LOCATION :'adst_destination_tablespace_location';
