@@ -8,9 +8,12 @@ while True:
 return 1
 $$ LANGUAGE plpython3u;
 
+-- Cloudberry: a cancel cannot interrupt time.sleep(), it takes effect when the
+-- call returns.  So this only needs to sleep long enough for the cancel below
+-- to arrive in the meantime, which the check for active queries makes sure of.
 CREATE OR REPLACE FUNCTION pysleep() RETURNS double precision AS $$
 import time
-time.sleep(100)
+time.sleep(10)
 return 1
 $$ LANGUAGE plpython3u;
 
@@ -48,13 +51,13 @@ insert into a values(1),(10),(20),(100);
 SELECT pg_cancel_backend(pid, 'test pg_cancel_backend') 
 FROM pg_stat_activity WHERE query LIKE 'select pybusyloop()%' ORDER BY pid LIMIT 2;
 SELECT pg_cancel_backend(pid, 'test pg_cancel_backend') 
-FROM pg_stat_activity WHERE query LIKE 'select pysleep()%' ORDER BY pid LIMIT 2;
+FROM pg_stat_activity WHERE query LIKE 'select pysleep()%' AND state = 'active' ORDER BY pid LIMIT 2;
 SELECT pg_cancel_backend(pid, 'test pg_cancel_backend')
 FROM pg_stat_activity WHERE query LIKE 'select pyspisleep()%' ORDER BY pid LIMIT 1;
 SELECT pg_cancel_backend(pid, 'test pg_cancel_backend')
 FROM pg_stat_activity WHERE query LIKE 'select pynestsleep()%' ORDER BY pid LIMIT 1;
 SELECT pg_cancel_backend(pid, 'test pg_cancel_backend')
-FROM pg_stat_activity WHERE query LIKE 'select pynestsleep2()%' ORDER BY pid LIMIT 1;
+FROM pg_stat_activity WHERE query LIKE 'select pynestsleep2()%' AND state = 'active' ORDER BY pid LIMIT 1;
 -- start_ignore
 -- start_ignore
 -- start_ignore
