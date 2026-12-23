@@ -576,6 +576,12 @@ _PG_init(void)
 	 * remote server truncates application_name of remote connection to less
 	 * than NAMEDATALEN and replaces any non-ASCII characters in it with a '?'
 	 * character.
+	 *
+	 * In Cloudberry, mark it GUC_GPDB_NEED_SYNC.  A foreign table with
+	 * mpp_execute 'all segments' connects to the remote server from the QEs,
+	 * and a QE of a gang created after SET only gets the GUCs that are
+	 * synced at gang creation, so it would otherwise fall back to the
+	 * default.
 	 */
 	DefineCustomStringVariable("postgres_fdw.application_name",
 							   "Sets the application name to be used on the remote server.",
@@ -583,7 +589,7 @@ _PG_init(void)
 							   &pgfdw_application_name,
 							   NULL,
 							   PGC_USERSET,
-							   0,
+							   GUC_GPDB_NEED_SYNC,
 							   NULL,
 							   NULL,
 							   NULL);
