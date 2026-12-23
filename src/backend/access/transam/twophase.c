@@ -595,7 +595,7 @@ MarkAsPrepared(GlobalTransaction gxact, bool lock_held)
  *		Locate the prepared transaction and mark it busy for COMMIT or PREPARE.
  */
 static GlobalTransaction
-LockGXact(const char *gid, Oid user, bool raiseErrorIfNotFound)
+LockGXact(const char *gid, Oid user, bool raiseErrorIfNotFound, bool checkOwner)
 {
 	int			i;
 
@@ -629,7 +629,7 @@ LockGXact(const char *gid, Oid user, bool raiseErrorIfNotFound)
 					 errmsg("prepared transaction with identifier \"%s\" is busy",
 							gid)));
 
-		if (user != gxact->owner && !superuser_arg(user))
+		if (checkOwner && user != gxact->owner && !superuser_arg(user))
 			ereport(ERROR,
 					(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
 					 errmsg("permission denied to finish prepared transaction"),
@@ -1553,10 +1553,28 @@ finish_prepared_transaction_tablespace_storage(bool isCommit) {
 
 
 /*
- * FinishPreparedTransaction: execute COMMIT PREPARED or ROLLBACK PREPARED
+ * FinishPreparedTransaction: execute SQL COMMIT PREPARED or ROLLBACK PREPARED.
+ * Keep the existing interface and always check ownership for SQL callers.
  */
 bool
 FinishPreparedTransaction(const char *gid, bool isCommit, bool raiseErrorIfNotFound)
+{
+	return FinishPreparedTransactionExtended(gid, isCommit,
+											 raiseErrorIfNotFound,
+											 /* checkOwner */ true);
+}
+
+/*
+ * checkOwner may be false only for internal DTX completion on a QE, including
+ * retry and recovery.  Permissions for the SQL operations were checked before
+ * PREPARE, but the current user on the QE may differ from the prepared owner:
+ * SET LOCAL ROLE is reset at the end of PrepareTransaction, and a new QE may
+ * connect as the login user.  Finishing the prepared work must not depend on
+ * retaining the original session's role.
+ */
+bool
+FinishPreparedTransactionExtended(const char *gid, bool isCommit,
+								  bool raiseErrorIfNotFound, bool checkOwner)
 {
 	GlobalTransaction gxact;
 	PGPROC	   *proc;
@@ -1579,13 +1597,15 @@ FinishPreparedTransaction(const char *gid, bool isCommit, bool raiseErrorIfNotFo
 	xl_xact_stats_item *abortstats;
 	SharedInvalidationMessage *invalmsgs;
 
+	Assert(checkOwner || Gp_role == GP_ROLE_EXECUTE);
+
 	SIMPLE_FAULT_INJECTOR("finish_prepared_start_of_function");
 
 	/*
 	 * Validate the GID, and lock the GXACT to ensure that two backends do not
 	 * try to commit the same GID at once.
 	 */
-	gxact = LockGXact(gid, GetUserId(), raiseErrorIfNotFound);
+	gxact = LockGXact(gid, GetUserId(), raiseErrorIfNotFound, checkOwner);
 	if (gxact == NULL)
 	{
 		/*

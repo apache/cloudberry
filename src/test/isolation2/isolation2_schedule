@@ -315,6 +315,8 @@ test: restore_memory_accounting_default
 test: runaway_query
 
 test: distributed_transactions
+# DTX role tests inject faults and must run in a separate group.
+test: dtx_role
 test: prepare_record_desc
 test: temp_table_bgwriter_flush
 
