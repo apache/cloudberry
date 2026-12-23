@@ -253,6 +253,21 @@ select n_tup_ins, n_tup_upd, n_tup_del, n_tup_hot_upd, n_live_tup, n_dead_tup, n
 -- gp_stat_all_tables_summary collects gpstats across segments
 select n_tup_ins, n_tup_upd, n_tup_del, n_tup_hot_upd, n_live_tup, n_dead_tup, n_mod_since_analyze from gp_stat_all_tables_summary where relid = 'mt'::regclass;
 
+-- Test that heap updates are counted as HOT, or as having moved to a new page.
+-- The updated rows of the fillfactor 50 table fit on their own page, those of
+-- the fillfactor 100 table do not. The counters are read from the segments,
+-- because gp_stat_all_tables_summary doesn't have n_tup_newpage_upd.
+create table table_for_hot_upd(i int, j text) using heap with (fillfactor=50, autovacuum_enabled=false) distributed by (i);
+create table table_for_newpage_upd(i int, j text) using heap with (fillfactor=100, autovacuum_enabled=false) distributed by (i);
+insert into table_for_hot_upd select i, repeat('x', 200) from generate_series(1, 3000) i;
+insert into table_for_newpage_upd select i, repeat('x', 200) from generate_series(1, 3000) i;
+update table_for_hot_upd set j = repeat('y', 200);
+update table_for_newpage_upd set j = repeat('y', 200);
+select gp_stat_force_next_flush();
+select relname, sum(n_tup_upd) as n_tup_upd, sum(n_tup_hot_upd) as n_tup_hot_upd, sum(n_tup_newpage_upd) as n_tup_newpage_upd from gp_stat_all_tables where relid in ('table_for_hot_upd'::regclass, 'table_for_newpage_upd'::regclass) and gp_segment_id >= 0 group by relname order by relname;
+drop table table_for_hot_upd;
+drop table table_for_newpage_upd;
+
 reset gp_autostats_mode;
 
 
