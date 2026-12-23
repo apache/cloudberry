@@ -1664,11 +1664,27 @@ class gpexpand:
         # including new segments has been started once before so finalize
         self.finalize_prepare()
 
+    def _add_source_bytes(self, sql):
+        columns = """tables.dbname, tables.fq_name, tables.table_oid,
+       tables.root_partition_oid, tables.rank, tables.external_writable,
+       tables.undone_status, tables.expansion_started, tables.expansion_finished"""
+        if self.options.simple_progress:
+            return "SELECT %s, 0 as source_bytes FROM (%s) tables" % (columns, sql)
+
+        # Get all sizes with one dispatch; cbdb_relation_size requires unique OIDs.
+        return """WITH tables AS (%s)
+SELECT %s, sizes.size as source_bytes
+FROM tables
+LEFT JOIN pg_catalog.cbdb_relation_size(
+    ARRAY(SELECT DISTINCT table_oid FROM tables)) sizes
+    ON sizes.reloid = tables.table_oid
+""" % (sql, columns)
+
     def _populate_regular_tables(self, dbname):
         sql = """SELECT
-    current_database(),
+    current_database() as dbname,
     quote_ident(n.nspname) || '.' || quote_ident(c.relname) as fq_name,
-    c.oid as tableoid,
+    c.oid as table_oid,
     NULL as root_partition_oid,
     2 as rank,
     pe.writable is not null as external_writable,
@@ -1688,17 +1704,7 @@ WHERE
     AND n.nspname != 'pg_bitmapindex'
     AND c.relpersistence != 't'
                   """ % undone_status
-        if self.options.simple_progress:
-            sql = "SELECT tables.*, 0 as source_bytes FROM (%s) tables" % sql
-        else:
-            # Materialize the candidates once; the size function requires unique OIDs.
-            sql = """WITH tables AS (%s)
-SELECT tables.*, sizes.size as source_bytes
-FROM tables
-LEFT JOIN pg_catalog.cbdb_relation_size(
-    ARRAY(SELECT DISTINCT tableoid FROM tables)) sizes
-    ON sizes.reloid = tables.tableoid
-""" % sql
+        sql = self._add_source_bytes(sql)
         self.logger.debug(sql)
         table_conn = self.connect_database(dbname)
 
@@ -1763,9 +1769,9 @@ LEFT JOIN pg_catalog.cbdb_relation_size(
 
         get_status_detail_cmd = """
              SELECT
-                current_database(),
+                current_database() as dbname,
                 quote_ident(n.nspname) || '.' || quote_ident(c.relname) as fq_name,
-                c.oid as tableoid,
+                c.oid as table_oid,
                 d.oid as root_partition_oid,
                 2 as rank,
                 false as external_writable,
@@ -1786,17 +1792,7 @@ LEFT JOIN pg_catalog.cbdb_relation_size(
                 c.relkind != 'p' and
                 c.relkind != 'f'
         """ % undone_status
-        if self.options.simple_progress:
-            get_status_detail_cmd = "SELECT tables.*, 0 as source_bytes FROM (%s) tables" % get_status_detail_cmd
-        else:
-            # Materialize the candidates once; the size function requires unique OIDs.
-            get_status_detail_cmd = """WITH tables AS (%s)
-SELECT tables.*, sizes.size as source_bytes
-FROM tables
-LEFT JOIN pg_catalog.cbdb_relation_size(
-    ARRAY(SELECT DISTINCT tableoid FROM tables)) sizes
-    ON sizes.reloid = tables.tableoid
-""" % get_status_detail_cmd
+        get_status_detail_cmd = self._add_source_bytes(get_status_detail_cmd)
         self.logger.debug(get_status_detail_cmd)
 
         try:
