@@ -82,3 +82,224 @@ DROP FOREIGN TABLE ft_like1;
 --start_ignore
 DROP FOREIGN DATA WRAPPER dummy CASCADE;
 --end_ignore
+-- Two-stage aggregation on foreign tables with foreign segments: keep local
+-- partial AggPaths and pushed-down ForeignPaths isolated so neither corrupts
+-- the other's Aggref->aggsplit, resolve combining Aggrefs across Sort, Motion,
+-- and HAVING quals, and skip pushdown for aggregates whose final output does
+-- not match a wire-safe transition state or that use DISTINCT.
+SET optimizer = off;
+-- start_ignore
+CREATE EXTENSION IF NOT EXISTS postgres_fdw;
+DO $d$
+BEGIN
+    EXECUTE $$CREATE SERVER fseg_agg_srv1 FOREIGN DATA WRAPPER postgres_fdw
+        OPTIONS (dbname '$$||current_database()||$$',
+                 port '$$||current_setting('port')||$$')$$;
+    EXECUTE $$CREATE SERVER fseg_agg_srv2 FOREIGN DATA WRAPPER postgres_fdw
+        OPTIONS (dbname '$$||current_database()||$$',
+                 port '$$||current_setting('port')||$$')$$;
+END;
+$d$;
+CREATE USER MAPPING FOR CURRENT_USER SERVER fseg_agg_srv1;
+CREATE USER MAPPING FOR CURRENT_USER SERVER fseg_agg_srv2;
+-- end_ignore
+CREATE SCHEMA fseg_agg_test;
+SET search_path = fseg_agg_test, public;
+CREATE TABLE remote_t (a int, b text, c bigint) DISTRIBUTED BY (a);
+INSERT INTO remote_t
+SELECT g, CASE WHEN g <= 5 THEN 'lo' ELSE 'hi' END, g::bigint
+FROM generate_series(1, 10) g;
+CREATE FOREIGN TABLE ft (a int, b text, c bigint) SERVER fseg_agg_srv1
+    OPTIONS (schema_name 'fseg_agg_test', table_name 'remote_t', mpp_execute 'all segments');
+ADD FOREIGN SEGMENT FROM SERVER fseg_agg_srv1 INTO ft;
+ADD FOREIGN SEGMENT FROM SERVER fseg_agg_srv2 INTO ft;
+-- LIMIT picks a local Partial GroupAggregate even though ForeignPath is cheapest_total_path.
+EXPLAIN (COSTS OFF)
+SELECT a, count(*) FROM ft GROUP BY a LIMIT 2;
+                      QUERY PLAN                      
+------------------------------------------------------
+ Limit
+   ->  Finalize GroupAggregate
+         Group Key: a
+         ->  Gather Motion 2:1  (slice1; segments: 2)
+               Merge Key: a
+               ->  Partial GroupAggregate
+                     Group Key: a
+                     ->  Foreign Scan on ft
+ Optimizer: Postgres query optimizer
+(9 rows)
+
+SELECT a, count(*) FROM ft GROUP BY a LIMIT 2;
+ a | count 
+---+-------
+ 1 |     2
+ 2 |     2
+(2 rows)
+
+-- Finalize GroupAggregate over Motion -> Sort -> ForeignScan.
+SET enable_hashagg = off;
+EXPLAIN (COSTS OFF)
+SELECT a, count(*) FROM ft GROUP BY a;
+                    QUERY PLAN                    
+--------------------------------------------------
+ Finalize GroupAggregate
+   Group Key: a
+   ->  Gather Motion 2:1  (slice1; segments: 2)
+         Merge Key: a
+         ->  Sort
+               Sort Key: a
+               ->  Foreign Scan
+                     Relations: Aggregate on (ft)
+ Optimizer: Postgres query optimizer
+(9 rows)
+
+SELECT a, count(*) FROM ft GROUP BY a;
+ a  | count 
+----+-------
+  1 |     2
+  2 |     2
+  3 |     2
+  4 |     2
+  5 |     2
+  6 |     2
+  7 |     2
+  8 |     2
+  9 |     2
+ 10 |     2
+(10 rows)
+
+RESET enable_hashagg;
+-- HAVING over pushed-down foreign aggregate (hashed and sorted over Sort -> Motion -> ForeignScan).
+EXPLAIN (COSTS OFF)
+SELECT a, count(*) FROM ft WHERE a <= 3 GROUP BY a HAVING count(*) > 1 ORDER BY a;
+                            QUERY PLAN                            
+------------------------------------------------------------------
+ Gather Motion 3:1  (slice1; segments: 3)
+   Merge Key: a
+   ->  Sort
+         Sort Key: a
+         ->  Finalize HashAggregate
+               Group Key: a
+               Filter: (count(*) > 1)
+               ->  Redistribute Motion 2:3  (slice2; segments: 2)
+                     Hash Key: a
+                     ->  Foreign Scan
+                           Relations: Aggregate on (ft)
+ Optimizer: Postgres query optimizer
+(12 rows)
+
+SELECT a, count(*) FROM ft WHERE a <= 3 GROUP BY a HAVING count(*) > 1 ORDER BY a;
+ a | count 
+---+-------
+ 1 |     2
+ 2 |     2
+ 3 |     2
+(3 rows)
+
+SET enable_hashagg = off;
+EXPLAIN (COSTS OFF)
+SELECT a, count(*) FROM ft WHERE a <= 3 GROUP BY a HAVING count(*) > 1 ORDER BY a;
+                            QUERY PLAN                            
+------------------------------------------------------------------
+ Gather Motion 3:1  (slice1; segments: 3)
+   Merge Key: a
+   ->  Finalize GroupAggregate
+         Group Key: a
+         Filter: (count(*) > 1)
+         ->  Sort
+               Sort Key: a
+               ->  Redistribute Motion 2:3  (slice2; segments: 2)
+                     Hash Key: a
+                     ->  Foreign Scan
+                           Relations: Aggregate on (ft)
+ Optimizer: Postgres query optimizer
+(12 rows)
+
+SELECT a, count(*) FROM ft WHERE a <= 3 GROUP BY a HAVING count(*) > 1 ORDER BY a;
+ a | count 
+---+-------
+ 1 |     2
+ 2 |     2
+ 3 |     2
+(3 rows)
+
+RESET enable_hashagg;
+-- Aggregates with aggfinalfn / INTERNALOID transtype must not be pushed down.
+EXPLAIN (COSTS OFF, VERBOSE)
+SELECT avg(a) FROM ft;
+                              QUERY PLAN                              
+----------------------------------------------------------------------
+ Finalize Aggregate
+   Output: avg(a)
+   ->  Gather Motion 2:1  (slice1; segments: 2)
+         Output: (PARTIAL avg(a))
+         ->  Partial Aggregate
+               Output: PARTIAL avg(a)
+               ->  Foreign Scan on fseg_agg_test.ft
+                     Output: a, b, c
+                     Remote SQL: SELECT a FROM fseg_agg_test.remote_t
+ Settings: optimizer = 'off'
+ Optimizer: Postgres query optimizer
+(11 rows)
+
+SELECT avg(a), sum(c) FROM ft;
+        avg         | sum 
+--------------------+-----
+ 5.5000000000000000 | 110
+(1 row)
+
+EXPLAIN (COSTS OFF)
+SELECT b, avg(a), sum(c) FROM ft GROUP BY b ORDER BY b;
+                            QUERY PLAN                            
+------------------------------------------------------------------
+ Gather Motion 3:1  (slice1; segments: 3)
+   Merge Key: b
+   ->  Sort
+         Sort Key: b
+         ->  Finalize HashAggregate
+               Group Key: b
+               ->  Redistribute Motion 2:3  (slice2; segments: 2)
+                     Hash Key: b
+                     ->  Streaming Partial HashAggregate
+                           Group Key: b
+                           ->  Foreign Scan on ft
+ Optimizer: Postgres query optimizer
+(12 rows)
+
+SELECT b, avg(a), sum(c) FROM ft GROUP BY b ORDER BY b;
+ b  |        avg         | sum 
+----+--------------------+-----
+ hi | 8.0000000000000000 |  80
+ lo | 3.0000000000000000 |  30
+(2 rows)
+
+SELECT b FROM ft GROUP BY b HAVING avg(a) > 5 ORDER BY b;
+ b  
+----
+ hi
+(1 row)
+
+-- DISTINCT aggregates must not be pushed down to individual foreign segments.
+SELECT count(DISTINCT a) FROM ft;
+ count 
+-------
+    10
+(1 row)
+
+SELECT b, count(DISTINCT a) FROM ft GROUP BY b ORDER BY b;
+ b  | count 
+----+-------
+ hi |     5
+ lo |     5
+(2 rows)
+
+-- Cleanup
+DROP FOREIGN TABLE ft;
+DROP TABLE remote_t;
+RESET search_path;
+DROP SCHEMA fseg_agg_test;
+DROP USER MAPPING FOR CURRENT_USER SERVER fseg_agg_srv1;
+DROP USER MAPPING FOR CURRENT_USER SERVER fseg_agg_srv2;
+DROP SERVER fseg_agg_srv1, fseg_agg_srv2;
+DROP EXTENSION postgres_fdw;
+RESET optimizer;

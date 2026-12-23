@@ -47,6 +47,7 @@
 #include "postgres.h"
 
 #include "access/htup_details.h"
+#include "catalog/pg_aggregate.h"
 #include "catalog/pg_type.h"
 #include "cdb/cdbgroup.h"
 #include "cdb/cdbgroupingpaths.h"
@@ -70,6 +71,7 @@
 #include "utils/guc.h"
 #include "utils/lsyscache.h"
 #include "utils/selfuncs.h"
+#include "utils/syscache.h"
 
 typedef enum
 {
@@ -833,27 +835,76 @@ create_two_stage_paths(PlannerInfo *root, cdb_agg_planning_context *ctx,
 
 	if (ctx->partial_rel->fdwroutine &&
 		ctx->partial_rel->fdwroutine->GetForeignUpperPaths &&
-		ctx->partial_rel->segSeverids)
+		ctx->partial_rel->segSeverids &&
+		ctx->groupingSets == NIL)
 	{
-		GroupPathExtraData extra;
-		FdwRoutine *fdwroutine = ctx->partial_rel->fdwroutine;
-		ListCell *lc;
+		PathTarget *saved_reltarget = ctx->partial_rel->reltarget;
+		PathTarget *foreign_target;
+		ListCell   *lc;
+		bool		can_pushdown = true;
 
-		extra.patype = PARTITIONWISE_AGGREGATE_NONE;
-		extra.havingQual = NULL;
-
-		foreach(lc, ctx->partial_rel->reltarget->exprs)
+		/*
+		 * FDWs expect AGGSPLIT_SIMPLE Aggrefs for UPPERREL_GROUP_AGG
+		 * pushdown. Only push down first-stage aggregates whose final output
+		 * matches their wire-safe transition state (no aggfinalfn, no
+		 * INTERNALOID transtype, and no DISTINCT/ORDER BY), and build a
+		 * separate PathTarget copy so local partial AggPaths in pathlist and
+		 * partial_pathlist keep their AGGSPLIT_INITIAL_SERIAL Aggrefs intact.
+		 */
+		foreign_target = copy_pathtarget(saved_reltarget);
+		foreach(lc, foreign_target->exprs)
 		{
-			Expr *expr;
-
-			expr = lfirst(lc);
+			Expr	   *expr = lfirst(lc);
 
 			if (IsA(expr, Aggref))
-				((Aggref*)expr)->aggsplit = AGGSPLIT_SIMPLE;
+			{
+				Aggref	   *aggref = (Aggref *) expr;
+				HeapTuple	aggTuple;
+				Form_pg_aggregate aggform;
+				Aggref	   *newaggref;
+
+				if (aggref->aggdistinct != NIL || aggref->aggorder != NIL)
+				{
+					can_pushdown = false;
+					break;
+				}
+
+				aggTuple = SearchSysCache1(AGGFNOID,
+										   ObjectIdGetDatum(aggref->aggfnoid));
+				if (!HeapTupleIsValid(aggTuple))
+					elog(ERROR, "cache lookup failed for aggregate %u",
+						 aggref->aggfnoid);
+				aggform = (Form_pg_aggregate) GETSTRUCT(aggTuple);
+				if (OidIsValid(aggform->aggfinalfn) ||
+					aggform->aggtranstype == INTERNALOID)
+				{
+					ReleaseSysCache(aggTuple);
+					can_pushdown = false;
+					break;
+				}
+				ReleaseSysCache(aggTuple);
+
+				newaggref = makeNode(Aggref);
+				memcpy(newaggref, aggref, sizeof(Aggref));
+				newaggref->aggsplit = AGGSPLIT_SIMPLE;
+				lfirst(lc) = newaggref;
+			}
 		}
 
-		fdwroutine->GetForeignUpperPaths(root, UPPERREL_GROUP_AGG, input_rel,
-										 ctx->partial_rel, &extra);
+		if (can_pushdown)
+		{
+			GroupPathExtraData extra;
+			FdwRoutine *fdwroutine = ctx->partial_rel->fdwroutine;
+
+			extra.patype = PARTITIONWISE_AGGREGATE_NONE;
+			extra.havingQual = NULL;
+
+			ctx->partial_rel->reltarget = foreign_target;
+			fdwroutine->GetForeignUpperPaths(root, UPPERREL_GROUP_AGG,
+											 input_rel, ctx->partial_rel,
+											 &extra);
+			ctx->partial_rel->reltarget = saved_reltarget;
+		}
 	}
 
 	/*
@@ -866,21 +917,6 @@ create_two_stage_paths(PlannerInfo *root, cdb_agg_planning_context *ctx,
 
 		set_cheapest(ctx->partial_rel);
 		cheapest_first_stage_path = ctx->partial_rel->cheapest_total_path;
-
-		if (!IsA(cheapest_first_stage_path, ForeignPath))
-		{
-			ListCell *lc;
-
-			foreach(lc, ctx->partial_rel->reltarget->exprs)
-			{
-				Expr *expr;
-
-				expr = lfirst(lc);
-
-				if (IsA(expr, Aggref))
-					((Aggref*)expr)->aggsplit = AGGSPLIT_INITIAL_SERIAL;
-			}
-		}
 
 		if (ctx->can_sort)
 		{
