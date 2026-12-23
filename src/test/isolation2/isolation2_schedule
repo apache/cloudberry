@@ -302,6 +302,8 @@ test: restore_memory_accounting_default
 test: runaway_query
 
 test: distributed_transactions
+# DTX role tests inject faults and must run in a separate group.
+test: dtx_role
 
 # Test for tablespace
 test: concurrent_drop_truncate_tablespace
