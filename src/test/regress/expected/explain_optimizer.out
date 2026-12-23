@@ -816,6 +816,7 @@ select explain_filter('explain (verbose) select * from int8_tbl i8');
    ->  Seq Scan on public.int8_tbl i8  (cost=N.N..N.N rows=N width=N)
          Output: q1, q2
  Settings: enable_parallel = 'off', optimizer = 'on'
+ Query Identifier: N
  Optimizer: GPORCA
-(6 rows)
+(7 rows)
 
