@@ -827,6 +827,8 @@ SELECT * FROM dblink('myconn',$$SELECT 'nested_query'$$) AS t(x inuse_domain);
 ERROR:  connection "myconn" is already in use
 CONTEXT:  SQL statement "SELECT * FROM dblink('myconn','SELECT 1') AS q(z text)"
 PL/pgSQL function inuse_action(text) line 13 at PERFORM
+-- Cloudberry does not support asynchronous dblink functions.
+-- start_ignore
 SELECT * FROM dblink('myconn',$$SELECT 'nested_get_result'$$) AS t(x inuse_domain);
 ERROR:  connection "myconn" is already in use
 CONTEXT:  SQL statement "SELECT * FROM dblink_get_result('myconn') AS q(z text)"
@@ -835,6 +837,7 @@ SELECT * FROM dblink('myconn',$$SELECT 'nested_is_busy'$$) AS t(x inuse_domain);
 ERROR:  connection "myconn" is already in use
 CONTEXT:  SQL statement "SELECT dblink_is_busy('myconn')"
 PL/pgSQL function inuse_action(text) line 17 at PERFORM
+-- end_ignore
 SELECT * FROM dblink('myconn','SELECT 1') AS t(x int);
  x 
 ---

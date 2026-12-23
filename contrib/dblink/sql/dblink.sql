@@ -446,8 +446,11 @@ SELECT * FROM dblink('myconn','SELECT 1') AS t(x int);
 -- any other dblink call on the same connection is refused, whether it would
 -- have sent a query, read a result, or just reported status
 SELECT * FROM dblink('myconn',$$SELECT 'nested_query'$$) AS t(x inuse_domain);
+-- Cloudberry does not support asynchronous dblink functions.
+-- start_ignore
 SELECT * FROM dblink('myconn',$$SELECT 'nested_get_result'$$) AS t(x inuse_domain);
 SELECT * FROM dblink('myconn',$$SELECT 'nested_is_busy'$$) AS t(x inuse_domain);
+-- end_ignore
 SELECT * FROM dblink('myconn','SELECT 1') AS t(x int);
 -- a refused nested call must not clear the outer call's mark
 SELECT * FROM dblink('myconn',$$SELECT 'nested'$$) AS t(x inuse_domain);
