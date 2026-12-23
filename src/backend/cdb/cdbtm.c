@@ -2157,7 +2157,9 @@ performDtxProtocolCommitPrepared(const char *gid, bool raiseErrorIfNotFound)
 	 */
 	PG_TRY();
 	{
-		FinishPreparedTransaction((char *) gid, /* isCommit */ true, raiseErrorIfNotFound);
+		FinishPreparedTransactionExtended(gid, /* isCommit */ true,
+										  raiseErrorIfNotFound,
+										  /* checkOwner */ false);
 	}
 	PG_CATCH();
 	{
@@ -2195,7 +2197,9 @@ performDtxProtocolAbortPrepared(const char *gid, bool raiseErrorIfNotFound)
 	 */
 	PG_TRY();
 	{
-		FinishPreparedTransaction((char *) gid, /* isCommit */ false, raiseErrorIfNotFound);
+		FinishPreparedTransactionExtended(gid, /* isCommit */ false,
+										  raiseErrorIfNotFound,
+										  /* checkOwner */ false);
 	}
 	PG_CATCH();
 	{
