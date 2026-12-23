@@ -787,3 +787,22 @@ ALTER RESOURCE QUEUE pg_default ACTIVE THRESHOLD -10;
 ERROR:  active threshold cannot be less than -1 or equal to 0
 -- Reset
 RESET log_statement;
+-- pg_settings.category must match each parameter's group.  config_group_names[]
+-- is indexed by enum config_group, so the two must be in the same order.
+SELECT name, category FROM pg_settings
+WHERE name IN ('cluster_key_command', 'tde_force_switch',
+               'track_counts', 'stats_fetch_consistency',
+               'deadlock_timeout', 'max_locks_per_transaction',
+               'gp_create_table_random_default_distribution')
+ORDER BY name COLLATE "C";
+                    name                     |                      category                      
+---------------------------------------------+----------------------------------------------------
+ cluster_key_command                         | Encryption
+ deadlock_timeout                            | Lock Management
+ gp_create_table_random_default_distribution | Version and Platform Compatibility
+ max_locks_per_transaction                   | Lock Management
+ stats_fetch_consistency                     | Statistics / Cumulative Query and Index Statistics
+ tde_force_switch                            | Encryption
+ track_counts                                | Statistics / Cumulative Query and Index Statistics
+(7 rows)
+
