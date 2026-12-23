@@ -454,3 +454,11 @@ ALTER RESOURCE QUEUE pg_default ACTIVE THRESHOLD -10;
 -- Reset
 RESET log_statement;
 
+-- pg_settings.category must match each parameter's group.  config_group_names[]
+-- is indexed by enum config_group, so the two must be in the same order.
+SELECT name, category FROM pg_settings
+WHERE name IN ('cluster_key_command', 'tde_force_switch',
+               'track_counts', 'stats_fetch_consistency',
+               'deadlock_timeout', 'max_locks_per_transaction',
+               'gp_create_table_random_default_distribution')
+ORDER BY name COLLATE "C";

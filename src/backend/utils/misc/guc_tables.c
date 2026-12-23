@@ -747,10 +747,10 @@ const char *const config_group_names[] =
 	gettext_noop("Statistics / ANALYZE Database Contents"),
 	/* STATS_MONITORING */
 	gettext_noop("Statistics / Monitoring"),
-	/* STATS_CUMULATIVE */
-	gettext_noop("Statistics / Cumulative Query and Index Statistics"),
 	/* ENCRYPTION */
 	gettext_noop("Encryption"),
+	/* STATS_CUMULATIVE */
+	gettext_noop("Statistics / Cumulative Query and Index Statistics"),
 	/* AUTOVACUUM */
 	gettext_noop("Autovacuum"),
 	/* CLIENT_CONN_STATEMENT */
@@ -762,9 +762,9 @@ const char *const config_group_names[] =
 	/* CLIENT_CONN_OTHER */
 	gettext_noop("Client Connection Defaults / Other Defaults"),
 	/* LOCK_MANAGEMENT */
+	gettext_noop("Lock Management"),
 	/* COMPAT_OPTIONS */
 	gettext_noop("Version and Platform Compatibility"),
-	gettext_noop("Lock Management"),
 	/* COMPAT_OPTIONS_PREVIOUS */
 	gettext_noop("Version and Platform Compatibility / Previous PostgreSQL Versions"),
 	/* COMPAT_OPTIONS_CLIENT */
