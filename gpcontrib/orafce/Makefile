@@ -134,9 +134,9 @@ endif
 LIBS := $(filter-out -lxml2, $(LIBS))
 LIBS := $(filter-out -lxslt, $(LIBS))
 
-plvlex.o: sqlparse.o
+plvlex.o plvlex.bc: $(srcdir)/sqlparse.h
 
-sqlparse.o: $(srcdir)/sqlscan.c
+sqlparse.o sqlparse.bc: $(srcdir)/sqlscan.c
 
 $(srcdir)/sqlparse.h: $(srcdir)/sqlparse.c ;
 
