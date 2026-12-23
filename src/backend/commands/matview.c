@@ -62,6 +62,7 @@
 #include "storage/smgr.h"
 #include "tcop/tcopprot.h"
 #include "utils/builtins.h"
+#include "utils/faultinjector.h"
 #include "utils/lsyscache.h"
 #include "utils/metrics_utils.h"
 #include "utils/rel.h"
@@ -411,6 +412,9 @@ ExecRefreshMatView(RefreshMatViewStmt *stmt, const char *queryString,
 	RefreshClause *refreshClause;
 	bool oldPopulated;
 	bool ao_has_index;
+	bool		mark_up_to_date = false;
+	bool		new_snapshot = false;
+	MatviewAuxRefreshState auxstate;
 
 	/* MATERIALIZED_VIEW_FIXME: Refresh MatView is not MPP-fied. */
 
@@ -549,11 +553,16 @@ ExecRefreshMatView(RefreshMatViewStmt *stmt, const char *queryString,
 		/*
 		 * Update view info:
 		 * It's actually a TRUNCATE command if skipData is true.
+		 * Otherwise mark it as up to date after the query, if there are no
+		 * concurrent changes.
 		 */
 		if (stmt->skipData)
 			SetMatviewAuxStatus(RelationGetRelid(matviewRel), MV_DATA_STATUS_EXPIRED);
 		else
-			SetMatviewAuxStatus(RelationGetRelid(matviewRel), MV_DATA_STATUS_UP_TO_DATE);
+		{
+			mark_up_to_date = BeginMatviewAuxRefresh(matviewOid, &auxstate);
+			new_snapshot = true;
+		}
 	}
 
 	/*
@@ -685,7 +694,13 @@ ExecRefreshMatView(RefreshMatViewStmt *stmt, const char *queryString,
 	 * In GPDB, we call refresh_matview_datafill() even when WITH NO DATA was
 	 * specified, because it will dispatch the operation to the segments.
 	 */
+	if (new_snapshot)
+		PushActiveSnapshot(GetTransactionSnapshot());
 	processed = refresh_matview_datafill(dest, dataQuery, queryString, refreshClause);
+	if (new_snapshot)
+		PopActiveSnapshot();
+
+	SIMPLE_FAULT_INJECTOR("matview_refresh_after_query");
 
 	/* Make the matview match the newly generated data. */
 	if (concurrent)
@@ -732,6 +747,9 @@ ExecRefreshMatView(RefreshMatViewStmt *stmt, const char *queryString,
 	{
 		CreateIvmTriggersOnBaseTables(dataQuery, matviewOid);
 	}
+
+	if (mark_up_to_date)
+		EndMatviewAuxRefresh(matviewOid, &auxstate);
 
 	table_close(matviewRel, NoLock);
 

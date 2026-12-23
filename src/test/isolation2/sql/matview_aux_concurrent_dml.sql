@@ -3,6 +3,8 @@
 -- other, do not fail with "tuple concurrently updated", and leave the right
 -- status: u = up to date, i = expired, only INSERTs, e = expired.
 
+CREATE EXTENSION IF NOT EXISTS gp_inject_fault;
+
 1: CREATE TABLE mvaux_t1(a int, b int) DISTRIBUTED BY (a);
 1: CREATE TABLE mvaux_t2(a int, b int) DISTRIBUTED BY (a);
 1: INSERT INTO mvaux_t1 SELECT i, i FROM generate_series(1, 5) i;
@@ -81,6 +83,90 @@
 1: SELECT * FROM mvaux_status WHERE mvname = 'mvaux_v';
 1: SELECT * FROM mvaux_v WHERE a = 1;
 
+-- The same with an INSERT into a view that is already expired. The INSERT does
+-- not change the status then, but the view still lacks the row.
+1: INSERT INTO mvaux_t1 VALUES (20, 20);
+1: BEGIN;
+1: INSERT INTO mvaux_t1 VALUES (21, 21);
+2: SET lock_timeout = '10s';
+2: REFRESH MATERIALIZED VIEW mvaux_v;
+2: RESET lock_timeout;
+1: COMMIT;
+1: SELECT * FROM mvaux_status WHERE mvname = 'mvaux_v';
+1: SELECT * FROM mvaux_v WHERE a > 13 ORDER BY 1;
+1: REFRESH MATERIALIZED VIEW mvaux_v;
+1: SELECT * FROM mvaux_status WHERE mvname = 'mvaux_v';
+1: SELECT * FROM mvaux_v WHERE a > 13 ORDER BY 1;
+
+-- An INSERT that starts and commits while REFRESH runs its query. It must not
+-- wait for REFRESH, and REFRESH must not miss it.
+1: INSERT INTO mvaux_t1 VALUES (22, 22);
+1: SELECT gp_inject_fault('matview_refresh_after_query', 'suspend', dbid) FROM gp_segment_configuration WHERE content = -1 AND role = 'p';
+2&: REFRESH MATERIALIZED VIEW mvaux_v;
+1: SELECT gp_wait_until_triggered_fault('matview_refresh_after_query', 1, dbid) FROM gp_segment_configuration WHERE content = -1 AND role = 'p';
+1: SET lock_timeout = '10s';
+1: INSERT INTO mvaux_t1 VALUES (23, 23);
+1: RESET lock_timeout;
+1: SELECT gp_inject_fault('matview_refresh_after_query', 'reset', dbid) FROM gp_segment_configuration WHERE content = -1 AND role = 'p';
+2<:
+1: SELECT * FROM mvaux_status WHERE mvname = 'mvaux_v';
+1: SELECT * FROM mvaux_v WHERE a > 21 ORDER BY 1;
+1: REFRESH MATERIALIZED VIEW mvaux_v;
+1: SELECT * FROM mvaux_status WHERE mvname = 'mvaux_v';
+1: SELECT * FROM mvaux_v WHERE a > 21 ORDER BY 1;
+
+-- An INSERT after REFRESH, but before its commit, has to wait
+1: INSERT INTO mvaux_t1 VALUES (24, 24);
+1: BEGIN;
+1: REFRESH MATERIALIZED VIEW mvaux_v;
+2&: INSERT INTO mvaux_t1 VALUES (25, 25);
+1: COMMIT;
+2<:
+1: SELECT * FROM mvaux_status WHERE mvname = 'mvaux_v';
+
+-- The same if REFRESH is in a savepoint, after an UPDATE that has changed the
+-- status too. The UPDATE is on the other base table, or else the INSERT would
+-- wait for the table lock.
+1: REFRESH MATERIALIZED VIEW mvaux_join;
+1: INSERT INTO mvaux_t1 VALUES (31, 31);
+1: BEGIN;
+1: UPDATE mvaux_t2 SET b = b WHERE a = 2;
+1: SAVEPOINT s;
+1: REFRESH MATERIALIZED VIEW mvaux_join;
+2&: INSERT INTO mvaux_t1 VALUES (30, 30);
+1: RELEASE SAVEPOINT s;
+1: COMMIT;
+2<:
+1: SELECT * FROM mvaux_status WHERE mvname = 'mvaux_join';
+1: DELETE FROM mvaux_t1 WHERE a IN (30, 31);
+
+-- REFRESH in REPEATABLE READ does not see an INSERT that has committed after
+-- the snapshot was taken
+1: BEGIN ISOLATION LEVEL REPEATABLE READ;
+1: SELECT count(*) FROM mvaux_t1;
+2: INSERT INTO mvaux_t1 VALUES (26, 26);
+1: REFRESH MATERIALIZED VIEW mvaux_v;
+1: COMMIT;
+1: SELECT * FROM mvaux_status WHERE mvname = 'mvaux_v';
+1: SELECT * FROM mvaux_v WHERE a > 23 ORDER BY 1;
+1: REFRESH MATERIALIZED VIEW mvaux_v;
+1: SELECT * FROM mvaux_status WHERE mvname = 'mvaux_v';
+1: SELECT * FROM mvaux_v WHERE a > 23 ORDER BY 1;
+
+-- The same if the view is up to date. REFRESH with the old snapshot removes the
+-- new row from it, so it must become expired.
+1: BEGIN ISOLATION LEVEL REPEATABLE READ;
+1: SELECT count(*) FROM mvaux_t1;
+2: INSERT INTO mvaux_t1 VALUES (27, 27);
+2: REFRESH MATERIALIZED VIEW mvaux_v;
+1: SET LOCAL gp_enable_refresh_fast_path = off;
+1: REFRESH MATERIALIZED VIEW mvaux_v;
+1: COMMIT;
+1: SELECT * FROM mvaux_status WHERE mvname = 'mvaux_v';
+1: SELECT * FROM mvaux_v WHERE a > 23 ORDER BY 1;
+1: REFRESH MATERIALIZED VIEW mvaux_v;
+1: SELECT * FROM mvaux_v WHERE a > 23 ORDER BY 1;
+
 -- WITH NO DATA has to wait, and expires the view
 1: BEGIN;
 1: INSERT INTO mvaux_t1 VALUES (14, 14);
@@ -104,6 +190,16 @@
 1: COMMIT;
 2<:
 1: SELECT * FROM mvaux_status ORDER BY 1;
+
+-- DROP does not wait for a write that does not change the status
+1: CREATE MATERIALIZED VIEW mvaux_v3 AS SELECT a FROM mvaux_t1 DISTRIBUTED BY (a);
+1: INSERT INTO mvaux_t1 VALUES (28, 28);
+1: BEGIN;
+1: INSERT INTO mvaux_t1 VALUES (29, 29);
+2: SET lock_timeout = '10s';
+2: DROP MATERIALIZED VIEW mvaux_v3;
+2: RESET lock_timeout;
+1: COMMIT;
 
 -- A write to the base table waits for DROP
 1: REFRESH MATERIALIZED VIEW mvaux_join;

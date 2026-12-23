@@ -1,0 +1,67 @@
+-- A write to the base table of a materialized view waits on the coordinator for
+-- a REFRESH that has not committed yet. If that transaction then waits for the
+-- write on a segment, the global deadlock detector must break the deadlock.
+
+CREATE TABLE gdd_mv_base (a int, b int) DISTRIBUTED BY (a);
+CREATE
+INSERT INTO gdd_mv_base SELECT i, i FROM generate_series(1, 10) i;
+INSERT 10
+CREATE MATERIALIZED VIEW gdd_mv AS SELECT a, b FROM gdd_mv_base DISTRIBUTED BY (a);
+CREATE 10
+-- The view must be expired already, so that the UPDATE keeps the status
+UPDATE gdd_mv_base SET b = 0 WHERE a = 2;
+UPDATE 1
+
+-- Fail instead of waiting forever
+10: SET lock_timeout = '60s';
+SET
+20: SET lock_timeout = '60s';
+SET
+
+10: BEGIN;
+BEGIN
+10: REFRESH MATERIALIZED VIEW gdd_mv;
+REFRESH
+20: BEGIN;
+BEGIN
+
+-- coordinator: con20 ==> con10, xid lock
+20&: UPDATE gdd_mv_base SET b = 20 WHERE a = 1;  <waiting ...>
+-- wait until con20 has locked the row on the segment
+SELECT barrier();
+ barrier 
+---------
+         
+(1 row)
+
+-- segment: con10 ==> con20, xid lock
+10>: UPDATE gdd_mv_base SET b = 10 WHERE a = 1;  <waiting ...>
+
+-- con20 will be cancelled by gdd
+20<:  <... completed>
+ERROR:  canceling statement due to user request: "cancelled by global deadlock detector"
+20: ROLLBACK;
+ROLLBACK
+20q: ... <quitting>
+
+-- no more deadlock
+10<:  <... completed>
+UPDATE 1
+10: COMMIT;
+COMMIT
+10q: ... <quitting>
+
+SELECT datastatus FROM gp_matview_aux WHERE mvname = 'gdd_mv';
+ datastatus 
+------------
+ e          
+(1 row)
+SELECT b FROM gdd_mv_base WHERE a = 1;
+ b  
+----
+ 10 
+(1 row)
+DROP MATERIALIZED VIEW gdd_mv;
+DROP
+DROP TABLE gdd_mv_base;
+DROP

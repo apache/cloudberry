@@ -47,6 +47,7 @@
 #include "utils/inval.h"
 #include "utils/rel.h"
 #include "utils/relcache.h"
+#include "utils/snapmgr.h"
 #include "utils/syscache.h"
 #include "utils/lsyscache.h"
 #include "storage/bufmgr.h"
@@ -55,6 +56,24 @@
 #include "optimizer/transform.h"
 #include "parser/parsetree.h"
 #include "storage/lmgr.h"
+#include "storage/proc.h"
+#include "storage/sinvaladt.h"
+
+/*
+ * objsubids of the locks for REFRESH and concurrent writers, see
+ * BeginMatviewAuxRefresh().  They must not be 0: DROP locks the entry with
+ * that, and must not wait for all writers.
+ */
+#define MATVIEW_AUX_REFRESH_LOCK	1
+#define MATVIEW_AUX_MARKED_LOCK		2
+
+#define LockMatviewAuxRefresh(mvoid, mode) \
+	LockDatabaseObject(GpMatviewAuxId, mvoid, MATVIEW_AUX_REFRESH_LOCK, mode)
+#define ConditionalLockMatviewAuxRefresh(mvoid, mode) \
+	ConditionalLockDatabaseObject(GpMatviewAuxId, mvoid, \
+								  MATVIEW_AUX_REFRESH_LOCK, mode)
+#define UnlockMatviewAuxRefresh(mvoid, mode) \
+	UnlockDatabaseObject(GpMatviewAuxId, mvoid, MATVIEW_AUX_REFRESH_LOCK, mode)
 
 static bool extract_base_relids_from_jointree(Node *jtnode, List *rtable,
 											   List **relids, bool *has_foreign);
@@ -68,9 +87,14 @@ static void SetMatviewAuxStatus_guts(Oid mvoid, char status);
 static void addRelationMVRefCount(Oid relid, int32 mvrefcount);
 
 static bool LockMatviewAuxTuple(Relation mvauxRel, HeapTuple tuple,
-								LockWaitPolicy wait_policy);
+								LockTupleMode mode);
 
 static HeapTuple GetLockedMatviewAuxTuple(Relation mvauxRel, Oid mvoid);
+
+static bool MatviewAuxRefreshIsRunning(Oid mvoid);
+static void WaitForMatviewAuxMarked(Oid mvoid);
+
+static bool TransactionSnapshotIsLatest(void);
 
 /*
  * extract_base_relids_from_jointree
@@ -504,6 +528,16 @@ SetMatviewAuxStatus_guts(Oid mvoid, char status)
 
 	mvauxRel = table_open(GpMatviewAuxId, NoLock);
 
+	/*
+	 * Tell REFRESH that this transaction has changed the data, until the end
+	 * of the transaction.  Do it before reading the status, see
+	 * BeginMatviewAuxRefresh().
+	 */
+	LockMatviewAuxRefresh(mvoid, RowExclusiveLock);
+
+	/* From now on, no REFRESH can mark the view, so wait only once. */
+	WaitForMatviewAuxMarked(mvoid);
+
 retry:
 	newstatus = status;
 	tuple = SearchSysCacheCopy1(MVAUXOID, ObjectIdGetDatum(mvoid));
@@ -516,7 +550,7 @@ retry:
 
 	/* Nothing to do. */
 	if (auxform->datastatus == status)
-		goto done;
+		goto unchanged;
 
 	/* handle incomming insert only stauts */
 	if (status == MV_DATA_STATUS_EXPIRED_INSERT_ONLY)
@@ -524,7 +558,7 @@ retry:
 		switch (auxform->datastatus)
 		{
 			case MV_DATA_STATUS_EXPIRED:
-				goto done; /* keep expired. */
+				goto unchanged; /* keep expired. */
 			case MV_DATA_STATUS_UP_TO_DATE:
 				break; /* just update. */
 			case MV_DATA_STATUS_UP_REORGANIZED:
@@ -550,7 +584,7 @@ retry:
 		switch (auxform->datastatus)
 		{
 			case MV_DATA_STATUS_EXPIRED:
-				goto done; /* keep expired. */
+				goto unchanged; /* keep expired. */
 			case MV_DATA_STATUS_UP_TO_DATE:
 				break; /* just update. */
 			case MV_DATA_STATUS_EXPIRED_INSERT_ONLY:
@@ -570,22 +604,10 @@ retry:
 
 	/*
 	 * Another transaction can be changing the status of the same view, for
-	 * example because it also writes to the base table.
-	 *
-	 * REFRESH has already taken the snapshot for its query.  So the new data
-	 * of the view will not contain the changes of that transaction, and the
-	 * view must not be marked as up to date.  Keep the status, there is no
-	 * need to wait.
-	 *
-	 * All others wait for the other transaction, and then start again with
-	 * the status that it has left.
+	 * example because it also writes to the base table.  Wait for it, and
+	 * then start again with the status that it has left.
 	 */
-	if (status == MV_DATA_STATUS_UP_TO_DATE)
-	{
-		if (!LockMatviewAuxTuple(mvauxRel, tuple, LockWaitSkip))
-			goto done;
-	}
-	else if (!LockMatviewAuxTuple(mvauxRel, tuple, LockWaitBlock))
+	if (!LockMatviewAuxTuple(mvauxRel, tuple, LockTupleNoKeyExclusive))
 	{
 		heap_freetuple(tuple);
 		goto retry;
@@ -606,6 +628,28 @@ retry:
 
 	/* For partitioned table, we may insert into same rel multiple times. */
 	CommandCounterIncrement();
+	goto done;
+
+unchanged:
+
+	/*
+	 * The view is expired already.  But if it is being refreshed, REFRESH must
+	 * find out that the data has changed again, even if this transaction ends
+	 * before REFRESH does.  A lock on the tuple leaves our XID there.  It does
+	 * not conflict with the locks of other writers.
+	 *
+	 * Do this only if there is a REFRESH: it assigns an XID, and that would
+	 * turn the one-phase commit of a single segment write into a two-phase
+	 * commit.
+	 */
+	if ((status == MV_DATA_STATUS_EXPIRED ||
+		 status == MV_DATA_STATUS_EXPIRED_INSERT_ONLY) &&
+		MatviewAuxRefreshIsRunning(mvoid) &&
+		!LockMatviewAuxTuple(mvauxRel, tuple, LockTupleKeyShare))
+	{
+		heap_freetuple(tuple);
+		goto retry;
+	}
 
 done:
 	table_close(mvauxRel, NoLock);
@@ -753,18 +797,16 @@ mvaux_rename(Oid mvoid, char* newname)
 }
 
 /*
- * Lock a gp_matview_aux tuple before updating or deleting it.
+ * Lock a gp_matview_aux tuple.
  *
  * All transactions that write to the base tables of a view can update the
  * same tuple, and this must not be an error.  CatalogTupleUpdate() would wait
  * for the other transaction, and then fail with "tuple concurrently updated".
  *
- * Returns false if the tuple is no longer the latest version, or if it is
- * locked and wait_policy is LockWaitSkip.
+ * Returns false if the tuple is no longer the latest version.
  */
 static bool
-LockMatviewAuxTuple(Relation mvauxRel, HeapTuple tuple,
-					LockWaitPolicy wait_policy)
+LockMatviewAuxTuple(Relation mvauxRel, HeapTuple tuple, LockTupleMode mode)
 {
 	HeapTupleData locktup;
 	Buffer		buf = InvalidBuffer;
@@ -773,8 +815,8 @@ LockMatviewAuxTuple(Relation mvauxRel, HeapTuple tuple,
 
 	locktup.t_self = tuple->t_self;
 	result = heap_lock_tuple(mvauxRel, &locktup, GetCurrentCommandId(true),
-							 LockTupleExclusive, wait_policy,
-							 false, /* follow_updates */
+							 mode, LockWaitBlock,
+							 mode == LockTupleKeyShare, /* follow_updates */
 							 &buf, &tmfd);
 	if (BufferIsValid(buf))
 		ReleaseBuffer(buf);
@@ -783,9 +825,6 @@ LockMatviewAuxTuple(Relation mvauxRel, HeapTuple tuple,
 	{
 		case TM_Ok:
 			return true;
-
-		case TM_WouldBlock:
-			return false;
 
 		case TM_Updated:
 		case TM_Deleted:
@@ -796,11 +835,8 @@ LockMatviewAuxTuple(Relation mvauxRel, HeapTuple tuple,
 			 * that the caller does not find the old tuple in the syscache
 			 * again.
 			 */
-			if (wait_policy == LockWaitBlock)
-			{
-				XactLockTableWait(tmfd.xmax, NULL, NULL, XLTW_None);
-				AcceptInvalidationMessages();
-			}
+			XactLockTableWait(tmfd.xmax, NULL, NULL, XLTW_None);
+			AcceptInvalidationMessages();
 			return false;
 
 		default:
@@ -823,9 +859,238 @@ GetLockedMatviewAuxTuple(Relation mvauxRel, Oid mvoid)
 		tuple = SearchSysCacheCopy1(MVAUXOID, ObjectIdGetDatum(mvoid));
 
 		if (!HeapTupleIsValid(tuple) ||
-			LockMatviewAuxTuple(mvauxRel, tuple, LockWaitBlock))
+			LockMatviewAuxTuple(mvauxRel, tuple, LockTupleExclusive))
 			return tuple;
 
 		heap_freetuple(tuple);
 	}
+}
+
+/*
+ * Is another transaction between BeginMatviewAuxRefresh() and
+ * EndMatviewAuxRefresh() for this view?
+ *
+ * This can return true without a REFRESH, if two writers check at the same
+ * time.  That is harmless.
+ */
+static bool
+MatviewAuxRefreshIsRunning(Oid mvoid)
+{
+	if (!ConditionalLockMatviewAuxRefresh(mvoid, ShareUpdateExclusiveLock))
+		return true;
+
+	UnlockMatviewAuxRefresh(mvoid, ShareUpdateExclusiveLock);
+	return false;
+}
+
+/*
+ * If another transaction has marked the view as up to date, wait until it has
+ * ended.
+ *
+ * Wait for its XID, not for the lock.  The global deadlock detector does not
+ * know that this lock is kept until the end of the transaction, and would miss
+ * deadlocks.  If the other transaction rolls back to a savepoint before the
+ * REFRESH, we wait longer than necessary, but that is harmless.
+ */
+static void
+WaitForMatviewAuxMarked(Oid mvoid)
+{
+	LOCKTAG		tag;
+
+	SET_LOCKTAG_OBJECT(tag, MyDatabaseId, GpMatviewAuxId, mvoid,
+					   MATVIEW_AUX_MARKED_LOCK);
+
+	/* When we get the lock, we have also processed the invalidations. */
+	while (!ConditionalLockDatabaseObject(GpMatviewAuxId, mvoid,
+										  MATVIEW_AUX_MARKED_LOCK,
+										  AccessShareLock))
+	{
+		VirtualTransactionId *holder;
+		TransactionId xid = InvalidTransactionId;
+
+		/* There is at most one holder, the lock is exclusive. */
+		holder = GetLockConflicts(&tag, AccessShareLock, NULL);
+		if (VirtualTransactionIdIsValid(*holder))
+		{
+			PGPROC	   *proc = BackendIdGetProc(holder->backendId);
+
+			if (proc != NULL)
+			{
+				xid = ((volatile PGPROC *) proc)->xid;
+				pg_read_barrier();
+
+				/* The backend can be in its next transaction already. */
+				if (proc->lxid != holder->localTransactionId)
+					xid = InvalidTransactionId;
+			}
+		}
+		pfree(holder);
+
+		if (TransactionIdIsValid(xid))
+			XactLockTableWait(xid, NULL, NULL, XLTW_None);
+		else
+		{
+			/* It is about to release its locks. */
+			LockDatabaseObject(GpMatviewAuxId, mvoid, MATVIEW_AUX_MARKED_LOCK,
+							   AccessShareLock);
+			break;
+		}
+	}
+
+	UnlockDatabaseObject(GpMatviewAuxId, mvoid, MATVIEW_AUX_MARKED_LOCK,
+						 AccessShareLock);
+}
+
+/*
+ * Get what identifies the current state of the gp_matview_aux tuple: its
+ * version, and the last transaction that has locked it.  Returns false if
+ * there is no tuple.
+ */
+static bool
+GetMatviewAuxTupleState(Relation mvauxRel, Oid mvoid,
+						MatviewAuxRefreshState *state)
+{
+	HeapTuple	tuple;
+	HeapTupleHeader htup;
+	Buffer		buf;
+	Page		page;
+
+	tuple = SearchSysCache1(MVAUXOID, ObjectIdGetDatum(mvoid));
+	if (!HeapTupleIsValid(tuple))
+		return false;
+	state->tid = tuple->t_self;
+	ReleaseSysCache(tuple);
+
+	/* A tuple lock does not invalidate the syscache, so look at the page. */
+	buf = ReadBuffer(mvauxRel, ItemPointerGetBlockNumber(&state->tid));
+	LockBuffer(buf, BUFFER_LOCK_SHARE);
+	page = BufferGetPage(buf);
+	htup = (HeapTupleHeader) PageGetItem(page,
+										 PageGetItemId(page, ItemPointerGetOffsetNumber(&state->tid)));
+	state->xmin = HeapTupleHeaderGetRawXmin(htup);
+	state->xmax = HeapTupleHeaderGetRawXmax(htup);
+	state->xmax_is_multi = (htup->t_infomask & HEAP_XMAX_IS_MULTI) != 0;
+	UnlockReleaseBuffer(buf);
+
+	return true;
+}
+
+/*
+ * Has no other transaction ended since the snapshot of this transaction was
+ * taken?  Only for isolation levels that use one snapshot per transaction.
+ */
+static bool
+TransactionSnapshotIsLatest(void)
+{
+	Snapshot	xact = GetTransactionSnapshot();
+	Snapshot	latest = GetLatestSnapshot();
+
+	/* If a transaction ends, xmax advances, or there is one XID less. */
+	if (xact->xmax != latest->xmax ||
+		xact->xcnt != latest->xcnt ||
+		xact->subxcnt != latest->subxcnt ||
+		xact->haveDistribSnapshot != latest->haveDistribSnapshot)
+		return false;
+
+	return !xact->haveDistribSnapshot ||
+		(xact->distribSnapshotWithLocalMapping.ds.xmax ==
+		 latest->distribSnapshotWithLocalMapping.ds.xmax &&
+		 xact->distribSnapshotWithLocalMapping.ds.count ==
+		 latest->distribSnapshotWithLocalMapping.ds.count);
+}
+
+/*
+ * REFRESH may mark a view as up to date only if its query has seen all
+ * committed changes of the base tables, and if no other transaction has
+ * changes that are not committed yet.  Otherwise the view lacks these changes,
+ * but later REFRESHs do nothing, and queries get wrong results from the view.
+ *
+ * Writers must not wait while REFRESH runs its query, so REFRESH finds out at
+ * the end whether there were any.  This works with a lock on the view's entry
+ * in gp_matview_aux:
+ *
+ * - Writers take RowExclusiveLock until the end of the transaction.
+ * - REFRESH holds ShareUpdateExclusiveLock, which does not conflict with it.
+ *   A writer that finds this lock leaves its XID in the tuple, either as a new
+ *   version or as a tuple lock.
+ * - At the end, REFRESH takes ShareLock, if it can get it without waiting.
+ *   Then there are no writers that have not ended yet.  If the tuple is still
+ *   the same as at the start, no writers have come and gone either.
+ * - If REFRESH marks the view, it takes another lock until the end of the
+ *   transaction, before it releases ShareLock.  New writers find that lock, and
+ *   wait for the end of REFRESH before they read the status.
+ *
+ * After this, the caller must take a new snapshot for the query, to see the
+ * writers that have ended before this.  In REPEATABLE READ there is no new
+ * snapshot.  If the old one is not good enough, REFRESH can even make a view
+ * older that was up to date, so mark it as expired.
+ *
+ * If this returns true, call EndMatviewAuxRefresh() after the query.  Otherwise
+ * the view cannot become up to date.
+ */
+bool
+BeginMatviewAuxRefresh(Oid mvoid, MatviewAuxRefreshState *state)
+{
+	Relation	mvauxRel;
+	bool		result = false;
+	bool		old_snapshot;
+
+	LockMatviewAuxRefresh(mvoid, ShareUpdateExclusiveLock);
+
+	if (ConditionalLockMatviewAuxRefresh(mvoid, ShareLock))
+	{
+		mvauxRel = table_open(GpMatviewAuxId, AccessShareLock);
+		result = GetMatviewAuxTupleState(mvauxRel, mvoid, state);
+		table_close(mvauxRel, AccessShareLock);
+
+		UnlockMatviewAuxRefresh(mvoid, ShareLock);
+	}
+
+	old_snapshot = IsolationUsesXactSnapshot() && !TransactionSnapshotIsLatest();
+
+	if (!result || old_snapshot)
+	{
+		UnlockMatviewAuxRefresh(mvoid, ShareUpdateExclusiveLock);
+		result = false;
+	}
+
+	if (old_snapshot)
+		SetMatviewAuxStatus(mvoid, MV_DATA_STATUS_EXPIRED);
+
+	return result;
+}
+
+/*
+ * Mark the view as up to date, if there were no concurrent writers since
+ * BeginMatviewAuxRefresh().  Otherwise keep the status.
+ */
+void
+EndMatviewAuxRefresh(Oid mvoid, MatviewAuxRefreshState *state)
+{
+	Relation	mvauxRel;
+	MatviewAuxRefreshState now;
+
+	if (ConditionalLockMatviewAuxRefresh(mvoid, ShareLock))
+	{
+		mvauxRel = table_open(GpMatviewAuxId, RowExclusiveLock);
+
+		if (GetMatviewAuxTupleState(mvauxRel, mvoid, &now) &&
+			ItemPointerEquals(&now.tid, &state->tid) &&
+			TransactionIdEquals(now.xmin, state->xmin) &&
+			TransactionIdEquals(now.xmax, state->xmax) &&
+			now.xmax_is_multi == state->xmax_is_multi)
+		{
+			SetMatviewAuxStatus_guts(mvoid, MV_DATA_STATUS_UP_TO_DATE);
+
+			/* WaitForMatviewAuxMarked() needs it, even if nothing changed */
+			(void) GetCurrentTransactionId();
+			LockDatabaseObject(GpMatviewAuxId, mvoid, MATVIEW_AUX_MARKED_LOCK,
+							   AccessExclusiveLock);
+		}
+
+		table_close(mvauxRel, RowExclusiveLock);
+		UnlockMatviewAuxRefresh(mvoid, ShareLock);
+	}
+
+	UnlockMatviewAuxRefresh(mvoid, ShareUpdateExclusiveLock);
 }

@@ -33,6 +33,7 @@
 
 #include "catalog/genbki.h"
 #include "catalog/gp_matview_aux_d.h"
+#include "storage/itemptr.h"
 
 /*
  * Defines for gp_matview_aux
@@ -82,6 +83,19 @@ extern List* GetViewBaseRelids(const Query *viewQuery, bool *has_foreign);
 extern void SetRelativeMatviewAuxStatus(Oid relid, char status, char direction);
 
 extern void SetMatviewAuxStatus(Oid mvoid, char status);
+
+/* State of the gp_matview_aux tuple at the start of a REFRESH */
+typedef struct MatviewAuxRefreshState
+{
+	ItemPointerData tid;
+	TransactionId xmin;
+	TransactionId xmax;			/* raw value, can be a MultiXactId */
+	bool		xmax_is_multi;
+} MatviewAuxRefreshState;
+
+extern bool BeginMatviewAuxRefresh(Oid mvoid, MatviewAuxRefreshState *state);
+
+extern void EndMatviewAuxRefresh(Oid mvoid, MatviewAuxRefreshState *state);
 
 extern bool MatviewHasForeignTables(Oid mvoid);
 
