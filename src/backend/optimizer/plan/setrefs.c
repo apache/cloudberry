@@ -182,6 +182,7 @@ static bool fix_scan_expr_walker(Node *node, fix_scan_expr_context *context);
 static void set_join_references(PlannerInfo *root, Join *join, int rtoffset);
 static void set_upper_references(PlannerInfo *root, Plan *plan, int rtoffset);
 static void set_param_references(PlannerInfo *root, Plan *plan);
+static bool is_foreign_partial_agg_subplan(Plan *plan);
 static Node *convert_combining_aggrefs(Node *node, void *context);
 static Node *convert_deduplicated_aggrefs(Node *node, void *context);
 static void set_dummy_tlist_references(Plan *plan, int rtoffset);
@@ -1227,7 +1228,6 @@ set_plan_refs(PlannerInfo *root, Plan *plan, int rtoffset)
 		case T_Agg:
 			{
 				Agg		   *agg = (Agg *) plan;
-				bool			is_foreign_final_agg = false;
 
 				if (DO_AGGSPLIT_DEDUPLICATED(agg->aggsplit))
 				{
@@ -1241,11 +1241,6 @@ set_plan_refs(PlannerInfo *root, Plan *plan, int rtoffset)
 					agg->aggsplit &= ~AGGSPLITOP_DEDUPLICATED;
 				}
 
-				if ((IsA(plan->lefttree, Motion) &&
-					IsA(plan->lefttree->lefttree, ForeignScan)) ||
-					IsA(plan->lefttree, ForeignScan))
-					is_foreign_final_agg = true;
-
 				/*
 				 * If this node is combining partial-aggregation results, we
 				 * must convert its Aggrefs to contain references to the
@@ -1254,12 +1249,15 @@ set_plan_refs(PlannerInfo *root, Plan *plan, int rtoffset)
 				 */
 				if (DO_AGGSPLIT_COMBINE(agg->aggsplit))
 				{
+					bool		is_foreign_final_agg =
+						is_foreign_partial_agg_subplan(plan->lefttree);
+
 					plan->targetlist = (List *)
 						convert_combining_aggrefs((Node *) plan->targetlist,
 												  &is_foreign_final_agg);
 					plan->qual = (List *)
 						convert_combining_aggrefs((Node *) plan->qual,
-												  NULL);
+												  &is_foreign_final_agg);
 				}
 
 				set_upper_references(root, plan, rtoffset);
@@ -3003,6 +3001,29 @@ set_param_references(PlannerInfo *root, Plan *plan)
 			((GatherMerge *) plan)->initParam =
 				bms_intersect(plan->lefttree->extParam, initSetParam);
 	}
+}
+
+/*
+ * Check whether the first-stage aggregation feeding a combining Agg node was
+ * pushed down to a ForeignScan (possibly under pass-through Motion/Sort
+ * nodes).  Such a ForeignScan emits Aggrefs with AGGSPLIT_SIMPLE rather than
+ * AGGSPLIT_INITIAL_SERIAL.
+ */
+static bool
+is_foreign_partial_agg_subplan(Plan *plan)
+{
+	while (plan != NULL)
+	{
+		if (IsA(plan, ForeignScan))
+			return ((ForeignScan *) plan)->scan.scanrelid == 0;
+
+		if (IsA(plan, Motion) || IsA(plan, Sort))
+			plan = plan->lefttree;
+		else
+			return false;
+	}
+
+	return false;
 }
 
 /*
