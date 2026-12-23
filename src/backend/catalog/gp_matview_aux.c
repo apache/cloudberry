@@ -28,6 +28,7 @@
 #include "postgres.h"
 #include "nodes/pg_list.h"
 #include "nodes/parsenodes.h"
+#include "access/heapam.h"
 #include "access/htup.h"
 #include "access/htup_details.h"
 #include "access/table.h"
@@ -43,10 +44,12 @@
 #include "cdb/cdbvars.h"
 #include "utils/array.h"
 #include "utils/builtins.h"
+#include "utils/inval.h"
 #include "utils/rel.h"
 #include "utils/relcache.h"
 #include "utils/syscache.h"
 #include "utils/lsyscache.h"
+#include "storage/bufmgr.h"
 #include "storage/lockdefs.h"
 #include "optimizer/optimizer.h"
 #include "optimizer/transform.h"
@@ -63,6 +66,11 @@ static void RemoveMatviewTablesEntries(Oid mvoid);
 static void SetMatviewAuxStatus_guts(Oid mvoid, char status);
 
 static void addRelationMVRefCount(Oid relid, int32 mvrefcount);
+
+static bool LockMatviewAuxTuple(Relation mvauxRel, HeapTuple tuple,
+								LockWaitPolicy wait_policy);
+
+static HeapTuple GetLockedMatviewAuxTuple(Relation mvauxRel, Oid mvoid);
 
 /*
  * extract_base_relids_from_jointree
@@ -324,7 +332,7 @@ RemoveMatviewAuxEntry(Oid mvoid)
 
 	mvauxRel = table_open(GpMatviewAuxId, RowExclusiveLock);
 
-	tup = SearchSysCache1(MVAUXOID, ObjectIdGetDatum(mvoid));
+	tup = GetLockedMatviewAuxTuple(mvauxRel, mvoid);
 
 	/*
 	 * The aux entry can be missing even though a pg_depend entry points to
@@ -340,7 +348,7 @@ RemoveMatviewAuxEntry(Oid mvoid)
 
 	CatalogTupleDelete(mvauxRel, &tup->t_self);
 
-	ReleaseSysCache(tup);
+	heap_freetuple(tup);
 
 	RemoveMatviewTablesEntries(mvoid);
 
@@ -473,6 +481,7 @@ SetMatviewAuxStatus_guts(Oid mvoid, char status)
 	Datum		valuesAtt[Natts_gp_matview_aux];
 	bool		nullsAtt[Natts_gp_matview_aux];
 	bool		replacesAtt[Natts_gp_matview_aux];
+	char		newstatus;
 
 	switch (status)
 	{
@@ -493,17 +502,21 @@ SetMatviewAuxStatus_guts(Oid mvoid, char status)
 		return;
 	}
 
+	mvauxRel = table_open(GpMatviewAuxId, NoLock);
+
+retry:
+	newstatus = status;
 	tuple = SearchSysCacheCopy1(MVAUXOID, ObjectIdGetDatum(mvoid));
 
 	/* This could happen, Refresh a matview we didn't install in aux table. */
 	if (!HeapTupleIsValid(tuple))
-		return;
+		goto done;
 
 	Form_gp_matview_aux auxform = (Form_gp_matview_aux) GETSTRUCT(tuple);
 
 	/* Nothing to do. */
 	if (auxform->datastatus == status)
-		return;
+		goto done;
 
 	/* handle incomming insert only stauts */
 	if (status == MV_DATA_STATUS_EXPIRED_INSERT_ONLY)
@@ -511,7 +524,7 @@ SetMatviewAuxStatus_guts(Oid mvoid, char status)
 		switch (auxform->datastatus)
 		{
 			case MV_DATA_STATUS_EXPIRED:
-				return; /* keep expired. */
+				goto done; /* keep expired. */
 			case MV_DATA_STATUS_UP_TO_DATE:
 				break; /* just update. */
 			case MV_DATA_STATUS_UP_REORGANIZED:
@@ -522,7 +535,7 @@ SetMatviewAuxStatus_guts(Oid mvoid, char status)
 				 * Neighter we can use this view as logically up to date
 				 * nor fetch  Delta pages on base table.
 				 */
-				status = MV_DATA_STATUS_EXPIRED;
+				newstatus = MV_DATA_STATUS_EXPIRED;
 				break;
 			}
 			default:
@@ -537,7 +550,7 @@ SetMatviewAuxStatus_guts(Oid mvoid, char status)
 		switch (auxform->datastatus)
 		{
 			case MV_DATA_STATUS_EXPIRED:
-				return; /* keep expired. */
+				goto done; /* keep expired. */
 			case MV_DATA_STATUS_UP_TO_DATE:
 				break; /* just update. */
 			case MV_DATA_STATUS_EXPIRED_INSERT_ONLY:
@@ -546,7 +559,7 @@ SetMatviewAuxStatus_guts(Oid mvoid, char status)
 				 * Reorganize pages, Delta pages can not be
 				 * fetched anymore.
 				 */
-				status = MV_DATA_STATUS_EXPIRED;
+				newstatus = MV_DATA_STATUS_EXPIRED;
 				break;
 			}
 			default:
@@ -555,24 +568,47 @@ SetMatviewAuxStatus_guts(Oid mvoid, char status)
 		}
 	}
 
+	/*
+	 * Another transaction can be changing the status of the same view, for
+	 * example because it also writes to the base table.
+	 *
+	 * REFRESH has already taken the snapshot for its query.  So the new data
+	 * of the view will not contain the changes of that transaction, and the
+	 * view must not be marked as up to date.  Keep the status, there is no
+	 * need to wait.
+	 *
+	 * All others wait for the other transaction, and then start again with
+	 * the status that it has left.
+	 */
+	if (status == MV_DATA_STATUS_UP_TO_DATE)
+	{
+		if (!LockMatviewAuxTuple(mvauxRel, tuple, LockWaitSkip))
+			goto done;
+	}
+	else if (!LockMatviewAuxTuple(mvauxRel, tuple, LockWaitBlock))
+	{
+		heap_freetuple(tuple);
+		goto retry;
+	}
+
 	MemSet(valuesAtt, 0, sizeof(valuesAtt));
 	MemSet(nullsAtt, false, sizeof(nullsAtt));
 	MemSet(replacesAtt, false, sizeof(replacesAtt));
 
 	replacesAtt[Anum_gp_matview_aux_datastatus -1] = true;
-	valuesAtt[Anum_gp_matview_aux_datastatus - 1] = CharGetDatum(status);
-
-	mvauxRel = table_open(GpMatviewAuxId, NoLock);
+	valuesAtt[Anum_gp_matview_aux_datastatus - 1] = CharGetDatum(newstatus);
 
 	newtuple = heap_modify_tuple(tuple, RelationGetDescr(mvauxRel),
 									  valuesAtt, nullsAtt, replacesAtt);
 
 	CatalogTupleUpdate(mvauxRel, &newtuple->t_self, newtuple);
 	heap_freetuple(newtuple);
-	table_close(mvauxRel, NoLock);
 
 	/* For partitioned table, we may insert into same rel multiple times. */
 	CommandCounterIncrement();
+
+done:
+	table_close(mvauxRel, NoLock);
 }
 
 /*
@@ -687,12 +723,15 @@ mvaux_rename(Oid mvoid, char* newname)
 	bool		nullsAtt[Natts_gp_matview_aux];
 	bool		replacesAtt[Natts_gp_matview_aux];
 
-	tuple = SearchSysCacheCopy1(MVAUXOID, ObjectIdGetDatum(mvoid));
+	mvauxRel = table_open(GpMatviewAuxId, RowExclusiveLock);
+
+	tuple = GetLockedMatviewAuxTuple(mvauxRel, mvoid);
 
 	if (!HeapTupleIsValid(tuple))
+	{
+		table_close(mvauxRel, RowExclusiveLock);
 		return;
-
-	mvauxRel = table_open(GpMatviewAuxId, RowExclusiveLock);
+	}
 
 	MemSet(valuesAtt, 0, sizeof(valuesAtt));
 	MemSet(nullsAtt, false, sizeof(nullsAtt));
@@ -711,4 +750,82 @@ mvaux_rename(Oid mvoid, char* newname)
 	table_close(mvauxRel, RowExclusiveLock);
 
 	CommandCounterIncrement();
+}
+
+/*
+ * Lock a gp_matview_aux tuple before updating or deleting it.
+ *
+ * All transactions that write to the base tables of a view can update the
+ * same tuple, and this must not be an error.  CatalogTupleUpdate() would wait
+ * for the other transaction, and then fail with "tuple concurrently updated".
+ *
+ * Returns false if the tuple is no longer the latest version, or if it is
+ * locked and wait_policy is LockWaitSkip.
+ */
+static bool
+LockMatviewAuxTuple(Relation mvauxRel, HeapTuple tuple,
+					LockWaitPolicy wait_policy)
+{
+	HeapTupleData locktup;
+	Buffer		buf = InvalidBuffer;
+	TM_FailureData tmfd;
+	TM_Result	result;
+
+	locktup.t_self = tuple->t_self;
+	result = heap_lock_tuple(mvauxRel, &locktup, GetCurrentCommandId(true),
+							 LockTupleExclusive, wait_policy,
+							 false, /* follow_updates */
+							 &buf, &tmfd);
+	if (BufferIsValid(buf))
+		ReleaseBuffer(buf);
+
+	switch (result)
+	{
+		case TM_Ok:
+			return true;
+
+		case TM_WouldBlock:
+			return false;
+
+		case TM_Updated:
+		case TM_Deleted:
+
+			/*
+			 * The other transaction sends its invalidation messages after the
+			 * commit, but before it releases its locks.  Wait for that, so
+			 * that the caller does not find the old tuple in the syscache
+			 * again.
+			 */
+			if (wait_policy == LockWaitBlock)
+			{
+				XactLockTableWait(tmfd.xmax, NULL, NULL, XLTW_None);
+				AcceptInvalidationMessages();
+			}
+			return false;
+
+		default:
+			elog(ERROR, "unexpected heap_lock_tuple status: %u", result);
+			return false;		/* keep compiler quiet */
+	}
+}
+
+/*
+ * Get a copy of the latest version of a gp_matview_aux tuple, and lock it.
+ * Returns NULL if there is none.
+ */
+static HeapTuple
+GetLockedMatviewAuxTuple(Relation mvauxRel, Oid mvoid)
+{
+	HeapTuple	tuple;
+
+	for (;;)
+	{
+		tuple = SearchSysCacheCopy1(MVAUXOID, ObjectIdGetDatum(mvoid));
+
+		if (!HeapTupleIsValid(tuple) ||
+			LockMatviewAuxTuple(mvauxRel, tuple, LockWaitBlock))
+			return tuple;
+
+		heap_freetuple(tuple);
+	}
 }
