@@ -2977,6 +2977,120 @@ select count(*) from c2 p join c2 q using (a);
   1000
 (1 row)
 
+-- a CTE that refers to an outer query level is not shared, as a Shared Scan
+-- can't have outer params
+create table cte_outer (a int) distributed by (a);
+insert into cte_outer values (1), (2);
+explain (costs off)
+select o.a, s.v from cte_outer o, lateral (
+  with c as (select b + o.a as v from cte_auto where a <= 3)
+  select v from c union all select v from c) s
+order by 1, 2;
+                          QUERY PLAN                           
+---------------------------------------------------------------
+ Gather Motion 3:1  (slice1; segments: 3)
+   Merge Key: o.a, ((cte_auto.b + o.a))
+   ->  Sort
+         Sort Key: o.a, ((cte_auto.b + o.a))
+         ->  Nested Loop
+               ->  Broadcast Motion 3:3  (slice2; segments: 3)
+                     ->  Seq Scan on cte_outer o
+               ->  Materialize
+                     ->  Append
+                           ->  Seq Scan on cte_auto
+                                 Filter: (a <= 3)
+                           ->  Seq Scan on cte_auto cte_auto_1
+                                 Filter: (a <= 3)
+ Optimizer: Postgres query optimizer
+(14 rows)
+
+select o.a, s.v from cte_outer o, lateral (
+  with c as (select b + o.a as v from cte_auto where a <= 3)
+  select v from c union all select v from c) s
+order by 1, 2;
+ a | v 
+---+---
+ 1 | 2
+ 1 | 2
+ 1 | 3
+ 1 | 3
+ 1 | 4
+ 1 | 4
+ 2 | 3
+ 2 | 3
+ 2 | 4
+ 2 | 4
+ 2 | 5
+ 2 | 5
+(12 rows)
+
+-- also if it does so only in an aggregate's FILTER
+select o.a, s.v from cte_outer o, lateral (
+  with c as (select b, count(*) filter (where a > o.a) as v
+             from cte_auto where a <= 3 group by b)
+  select v from c union all select v from c) s
+order by 1, 2;
+ a | v 
+---+---
+ 1 | 0
+ 1 | 0
+ 1 | 1
+ 1 | 1
+ 1 | 1
+ 1 | 1
+ 2 | 0
+ 2 | 0
+ 2 | 0
+ 2 | 0
+ 2 | 1
+ 2 | 1
+(12 rows)
+
+-- nor is one that does so only through another CTE, at its level or above
+select o.a, s.v from cte_outer o, lateral (
+  with c1 as (select b + o.a as v from cte_auto where a <= 3),
+       c2 as (select v from c1)
+  select v from c2 union all select v from c2) s
+order by 1, 2;
+ a | v 
+---+---
+ 1 | 2
+ 1 | 2
+ 1 | 3
+ 1 | 3
+ 1 | 4
+ 1 | 4
+ 2 | 3
+ 2 | 3
+ 2 | 4
+ 2 | 4
+ 2 | 5
+ 2 | 5
+(12 rows)
+
+select o.a, s.v from cte_outer o, lateral (
+  with c1 as (select b + o.a as v from cte_auto where a <= 3)
+  select v from (
+    with c2 as (select v from c1)
+    select v from c2 union all select v from c2) ss) s
+order by 1, 2;
+ a | v 
+---+---
+ 1 | 2
+ 1 | 2
+ 1 | 3
+ 1 | 3
+ 1 | 4
+ 1 | 4
+ 2 | 3
+ 2 | 3
+ 2 | 4
+ 2 | 4
+ 2 | 5
+ 2 | 5
+(12 rows)
+
+drop table cte_outer;
 reset gp_cte_sharing_auto;
 reset gp_cte_sharing;
 reset optimizer;

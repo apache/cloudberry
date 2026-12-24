@@ -654,6 +654,38 @@ select count(*) from c2 p join c2 q using (a);
 with c1 as materialized (select a, b from cte_auto),
      c2 as (select x.a, y.b from c1 x join c1 y using (a))
 select count(*) from c2 p join c2 q using (a);
+-- a CTE that refers to an outer query level is not shared, as a Shared Scan
+-- can't have outer params
+create table cte_outer (a int) distributed by (a);
+insert into cte_outer values (1), (2);
+explain (costs off)
+select o.a, s.v from cte_outer o, lateral (
+  with c as (select b + o.a as v from cte_auto where a <= 3)
+  select v from c union all select v from c) s
+order by 1, 2;
+select o.a, s.v from cte_outer o, lateral (
+  with c as (select b + o.a as v from cte_auto where a <= 3)
+  select v from c union all select v from c) s
+order by 1, 2;
+-- also if it does so only in an aggregate's FILTER
+select o.a, s.v from cte_outer o, lateral (
+  with c as (select b, count(*) filter (where a > o.a) as v
+             from cte_auto where a <= 3 group by b)
+  select v from c union all select v from c) s
+order by 1, 2;
+-- nor is one that does so only through another CTE, at its level or above
+select o.a, s.v from cte_outer o, lateral (
+  with c1 as (select b + o.a as v from cte_auto where a <= 3),
+       c2 as (select v from c1)
+  select v from c2 union all select v from c2) s
+order by 1, 2;
+select o.a, s.v from cte_outer o, lateral (
+  with c1 as (select b + o.a as v from cte_auto where a <= 3)
+  select v from (
+    with c2 as (select v from c1)
+    select v from c2 union all select v from c2) ss) s
+order by 1, 2;
+drop table cte_outer;
 reset gp_cte_sharing_auto;
 reset gp_cte_sharing;
 reset optimizer;

@@ -3486,6 +3486,91 @@ cte_ref_has_pushable_quals(RelOptInfo *rel, RangeTblEntry *rte, Query *subquery)
 }
 
 /*
+ * Does this CTE, planned at the level of 'cteroot', depend on query levels
+ * above it? If so, its plan needs outer params, e.g. from a LATERAL subquery
+ * or a correlated sublink, and a Shared Scan with those is not supported (see
+ * finalize_plan()).
+ *
+ * Besides its own outer references, those of the CTEs it reads count too, as
+ * they end up in its plan. The ones defined inside the CTE query are part of
+ * it; the ones defined at its level or above are looked up from 'cteroot'.
+ */
+typedef struct
+{
+	PlannerInfo *cteroot;
+	Index		depth;			/* 1 in the CTE query itself */
+} cte_outer_refs_context;
+
+static bool cte_has_outer_refs(PlannerInfo *cteroot, CommonTableExpr *cte);
+
+static bool
+cte_has_outer_refs_walker(Node *node, cte_outer_refs_context *context)
+{
+	if (node == NULL)
+		return false;
+	if (IsA(node, Var))
+		return ((Var *) node)->varlevelsup >= context->depth;
+	if (IsA(node, Aggref) &&
+		((Aggref *) node)->agglevelsup >= context->depth)
+		return true;
+	if (IsA(node, GroupingFunc) &&
+		((GroupingFunc *) node)->agglevelsup >= context->depth)
+		return true;
+	if (IsA(node, PlaceHolderVar) &&
+		((PlaceHolderVar *) node)->phlevelsup >= context->depth)
+		return true;
+	if (IsA(node, RangeTblEntry))
+	{
+		RangeTblEntry *rte = (RangeTblEntry *) node;
+
+		if (rte->rtekind == RTE_CTE && !rte->self_reference &&
+			rte->ctelevelsup >= context->depth)
+		{
+			PlannerInfo *root = context->cteroot;
+			Index		levelsup;
+			ListCell   *lc;
+
+			for (levelsup = rte->ctelevelsup - context->depth;
+				 levelsup > 0 && root; levelsup--)
+				root = root->parent_root;
+			if (root == NULL)	/* shouldn't happen */
+				elog(ERROR, "bad levelsup for CTE \"%s\"", rte->ctename);
+
+			foreach(lc, root->parse->cteList)
+			{
+				CommonTableExpr *cte = (CommonTableExpr *) lfirst(lc);
+
+				if (strcmp(cte->ctename, rte->ctename) == 0)
+					return cte_has_outer_refs(root, cte);
+			}
+		}
+		return false;			/* allow range_table_walker to continue */
+	}
+	if (IsA(node, Query))
+	{
+		bool		result;
+
+		context->depth++;
+		result = query_tree_walker((Query *) node, cte_has_outer_refs_walker,
+								   (void *) context, QTW_EXAMINE_RTES_BEFORE);
+		context->depth--;
+		return result;
+	}
+	return expression_tree_walker(node, cte_has_outer_refs_walker,
+								  (void *) context);
+}
+
+static bool
+cte_has_outer_refs(PlannerInfo *cteroot, CommonTableExpr *cte)
+{
+	cte_outer_refs_context context;
+
+	context.cteroot = cteroot;
+	context.depth = 0;
+	return cte_has_outer_refs_walker(cte->ctequery, &context);
+}
+
+/*
  * Count the references to CTE 'cte' of 'cteroot' in this query level: all of
  * them in *nrefs, and in *nshare those not planned yet that have no quals to
  * push down into it, and would be shared if gp_cte_sharing is off (see
@@ -3717,6 +3802,9 @@ set_cte_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
 			 * window functions, it can stop early only if the CTE's rows come
 			 * in their order, which is known once the CTE is planned, below.
 			 *
+			 * Nor if the CTE refers to outer query levels, as a Shared Scan
+			 * with outer params is not supported.
+			 *
 			 * And only if another reference may share it too, as a single
 			 * reference gains nothing from a Shared Scan, which only
 			 * materializes the CTE and keeps its unused columns: another one
@@ -3733,7 +3821,8 @@ set_cte_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
 				query_can_stop_early(root) != QUERY_CAN_STOP &&
 				cte->cterefcount > 1 && !contain_volatile_function &&
 				!cte->cterecursive && subquery->commandType == CMD_SELECT &&
-				!cte_ref_has_pushable_quals(rel, rte, subquery))
+				!cte_ref_has_pushable_quals(rel, rte, subquery) &&
+				!cte_has_outer_refs(cteroot, cte))
 			{
 				int			nrefs;
 				int			nshare;
