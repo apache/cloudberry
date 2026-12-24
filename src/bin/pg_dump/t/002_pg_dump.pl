@@ -2875,6 +2875,73 @@ my %tests = (
 		},
 	},
 
+	# Every column must keep its own encoding.
+	'CREATE TABLE test_table_aocs' => {
+		create_order => 19,
+		create_sql => 'CREATE TABLE dump_test.test_table_aocs(
+						   a integer,
+						   b text ENCODING (compresstype=zlib, compresslevel=5),
+						   c integer ENCODING (compresstype=rle_type, compresslevel=2))
+						   USING ao_column;',
+		regexp => qr{^
+			\QCREATE TABLE dump_test.test_table_aocs (\E
+			\n\s+\Qa integer,\E
+			\n\s+\Qb text,\E
+			\n\s+\Qc integer,\E
+			\n\s+\QCOLUMN a ENCODING (compresstype=none,compresslevel=0,blocksize=32768),\E
+			\n\s+\QCOLUMN b ENCODING (compresstype=zlib,compresslevel=5,blocksize=32768),\E
+			\n\s+\QCOLUMN c ENCODING (compresstype=rle_type,compresslevel=2,blocksize=32768)\E
+			\n\)
+			}xm,
+		like => {
+			%full_runs,
+			%dump_test_schema_runs,
+			section_pre_data => 1,
+		},
+		unlike => {
+			only_dump_measurement => 1,
+			exclude_dump_test_schema => 1,
+			no_table_access_method => 1,
+		},
+	},
+
+	# Other access methods don't accept column encodings.
+	'CREATE TABLE test_table_aocs without encodings' => {
+		regexp => qr{^
+			\QCREATE TABLE dump_test.test_table_aocs (\E
+			\n\s+\Qa integer,\E
+			\n\s+\Qb text,\E
+			\n\s+\Qc integer\E
+			\n\)
+			}xm,
+		like => { no_table_access_method => 1, },
+	},
+
+	'CREATE FUNCTION dump_test.described_func' => {
+		create_order => 19,
+		create_sql => 'CREATE FUNCTION dump_test.describe_func(internal)
+						   RETURNS internal AS \'textlike_support\'
+						   LANGUAGE internal;
+					   CREATE FUNCTION dump_test.described_func(anytable)
+						   RETURNS SETOF record AS \'textlike\'
+						   LANGUAGE internal STABLE
+						   WITH (describe = dump_test.describe_func);',
+		regexp => qr{^
+			\QCREATE FUNCTION dump_test.described_func(anytable) RETURNS SETOF record\E
+			(\n\s+.*)+?
+			\n\s+\QWITH (describe = dump_test.describe_func);\E
+			}xm,
+		like => {
+			%full_runs,
+			%dump_test_schema_runs,
+			section_pre_data => 1,
+		},
+		unlike => {
+			only_dump_measurement => 1,
+			exclude_dump_test_schema => 1,
+		},
+	},
+
 	'CREATE POLICY p1 ON test_table' => {
 		create_order => 22,
 		create_sql => 'CREATE POLICY p1 ON dump_test.test_table

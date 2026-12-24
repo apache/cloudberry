@@ -964,6 +964,13 @@ main(int argc, char **argv)
 	if (!plainText)
 		dopt.outputCreateDB = 1;
 
+	/*
+	 * --no-table-access-method is documented to be ignored for the archive
+	 * formats.  It must not strip the column encodings from them.
+	 */
+	if (!plainText)
+		dopt.outputNoTableAm = 0;
+
 	/* Parallel backup only in the directory archive format so far */
 	if (archiveFormat != archDirectory && numWorkers > 1)
 		pg_fatal("parallel backup only supported by the directory format");
@@ -9563,6 +9570,7 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 						 "a.attislocal,\n"
 						 "pg_catalog.format_type(t.oid, a.atttypmod) AS atttypname,\n"
 						 "array_to_string(a.attoptions, ', ') AS attoptions,\n"
+						 "pg_catalog.array_to_string(e.attoptions, ',') AS attencoding,\n"
 						 "CASE WHEN a.attcollation <> t.typcollation "
 						 "THEN a.attcollation ELSE 0 END AS attcollation,\n"
 						 "pg_catalog.array_to_string(ARRAY("
@@ -9607,6 +9615,8 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 					  "JOIN pg_catalog.pg_attribute a ON (src.tbloid = a.attrelid) "
 					  "LEFT JOIN pg_catalog.pg_type t "
 					  "ON (a.atttypid = t.oid)\n"
+					  "LEFT JOIN pg_catalog.pg_attribute_encoding e "
+					  "ON (e.attrelid = a.attrelid AND e.attnum = a.attnum)\n"
 					  "WHERE a.attnum > 0::pg_catalog.int2\n"
 					  "ORDER BY a.attrelid, a.attnum",
 					  tbloids->data);
@@ -9635,6 +9645,7 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 	i_attfdwoptions = PQfnumber(res, "attfdwoptions");
 	i_attmissingval = PQfnumber(res, "attmissingval");
 	i_atthasdef = PQfnumber(res, "atthasdef");
+	i_attencoding = PQfnumber(res, "attencoding");
 
 	/* Within the next loop, we'll accumulate OIDs of tables with defaults */
 	resetPQExpBuffer(tbloids);
@@ -9675,9 +9686,6 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 			pg_fatal("unexpected column data for table \"%s\"",
 					 tbinfo->dobj.name);
 
-		i_attencoding = PQfnumber(res, "attencoding");
-		
-		tbinfo->attencoding = (char **) pg_malloc(ntups * sizeof(char *));
 		/* Save data for this table */
 		tbinfo->numatts = numatts;
 		tbinfo->attnames = (char **) pg_malloc(numatts * sizeof(char *));
@@ -9699,6 +9707,7 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 		tbinfo->notnull = (bool *) pg_malloc(numatts * sizeof(bool));
 		tbinfo->inhNotNull = (bool *) pg_malloc(numatts * sizeof(bool));
 		tbinfo->attrdefs = (AttrDefInfo **) pg_malloc(numatts * sizeof(AttrDefInfo *));
+		tbinfo->attencoding = (char **) pg_malloc(numatts * sizeof(char *));
 		hasdefaults = false;
 
 		for (int j = 0; j < numatts; j++, r++)
@@ -9730,9 +9739,13 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 			/* these flags will be set in flagInhAttrs() */
 			tbinfo->inhNotNull[j] = false;
 
-			/* column storage attributes */
-			if (!PQgetisnull(res, j, i_attencoding))
-				tbinfo->attencoding[j] = pg_strdup(PQgetvalue(res, j, i_attencoding));
+			/*
+			 * Column storage attributes.  ENCODING is only accepted for
+			 * column-oriented tables, so it must go along with the table
+			 * access method.
+			 */
+			if (!PQgetisnull(res, r, i_attencoding) && !dopt->outputNoTableAm)
+				tbinfo->attencoding[j] = pg_strdup(PQgetvalue(res, r, i_attencoding));
 			else
 				tbinfo->attencoding[j] = NULL;
 		}
@@ -13063,6 +13076,7 @@ dumpFunc(Archive *fout, const FuncInfo *finfo)
 							 "prorows,\n"
 							 "prodataaccess,\n"
 							 "proexeclocation,\n"
+							 "(SELECT procallback FROM pg_catalog.pg_proc_callback WHERE profnoid::pg_catalog.oid = p.oid) AS callbackfunc,\n"
 							 "pg_catalog.pg_get_function_arguments(p.oid) AS funcargs,\n"
 							 "pg_catalog.pg_get_function_identity_arguments(p.oid) AS funciargs,\n"
 							 "pg_catalog.pg_get_function_result(p.oid) AS funcresult,\n"
@@ -17655,30 +17669,13 @@ dumpTableSchema(Archive *fout, const TableInfo *tbinfo)
 			actual_atts = 0;
 
 		if (nonemptyReloptions(tbinfo->reloptions) ||
-			nonemptyReloptions(tbinfo->toast_reloptions) ||
-			(tbinfo->amoid &&
-			(tbinfo->amoid == AO_ROW_TABLE_AM_OID ||
-			tbinfo->amoid == AO_COLUMN_TABLE_AM_OID)))
+			nonemptyReloptions(tbinfo->toast_reloptions))
 		{
 			bool		addcomma = false;
 
 			appendPQExpBufferStr(q, "\nWITH (");
-			if (tbinfo->amoid && tbinfo->amoid == AO_ROW_TABLE_AM_OID)
-			{
-				addcomma = true;
-				appendPQExpBufferStr(q, "appendonly = true");
-			}
-			else if (tbinfo->amoid && tbinfo->amoid == AO_COLUMN_TABLE_AM_OID)
-			{
-				addcomma = true;
-				appendPQExpBufferStr(q, "appendonly = true, orientation = column");
-			}
-
 			if (nonemptyReloptions(tbinfo->reloptions))
 			{
-				if (addcomma)
-					appendPQExpBufferStr(q, ", ");
-
 				addcomma = true;
 				appendReloptionsArrayAH(q, tbinfo->reloptions, "", fout);
 			}
