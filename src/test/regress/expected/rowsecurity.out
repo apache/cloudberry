@@ -2511,31 +2511,31 @@ EXPLAIN (COSTS OFF) EXECUTE plancache_test;
 
 PREPARE plancache_test2 AS WITH q AS MATERIALIZED (SELECT * FROM z1 WHERE f_leak(b)) SELECT * FROM q,z2;
 EXPLAIN (COSTS OFF) EXECUTE plancache_test2;
-                           QUERY PLAN                            
------------------------------------------------------------------
+                          QUERY PLAN                           
+---------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
    ->  Nested Loop
-         ->  Broadcast Motion 3:3  (slice2; segments: 3)
-               ->  Seq Scan on z2
+         ->  Shared Scan (share slice:id 1:0)
+               ->  Seq Scan on z1
+                     Filter: (((a % 2) = 0) AND f_leak(b))
          ->  Materialize
-               ->  Shared Scan (share slice:id 1:0)
-                     ->  Seq Scan on z1
-                           Filter: (((a % 2) = 0) AND f_leak(b))
+               ->  Broadcast Motion 3:3  (slice2; segments: 3)
+                     ->  Seq Scan on z2
  Optimizer: Postgres query optimizer
 (9 rows)
 
 PREPARE plancache_test3 AS WITH q AS MATERIALIZED (SELECT * FROM z2) SELECT * FROM q,z1 WHERE f_leak(z1.b);
 EXPLAIN (COSTS OFF) EXECUTE plancache_test3;
-                        QUERY PLAN                         
------------------------------------------------------------
+                           QUERY PLAN                            
+-----------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
    ->  Nested Loop
-         ->  Broadcast Motion 3:3  (slice2; segments: 3)
-               ->  Seq Scan on z1
-                     Filter: (((a % 2) = 0) AND f_leak(b))
+         ->  Shared Scan (share slice:id 1:0)
+               ->  Seq Scan on z2
          ->  Materialize
-               ->  Shared Scan (share slice:id 1:0)
-                     ->  Seq Scan on z2
+               ->  Broadcast Motion 3:3  (slice2; segments: 3)
+                     ->  Seq Scan on z1
+                           Filter: (((a % 2) = 0) AND f_leak(b))
  Optimizer: Postgres query optimizer
 (9 rows)
 
@@ -2568,30 +2568,30 @@ EXPLAIN (COSTS OFF) EXECUTE plancache_test;
 (4 rows)
 
 EXPLAIN (COSTS OFF) EXECUTE plancache_test2;
-                           QUERY PLAN                            
------------------------------------------------------------------
+                          QUERY PLAN                           
+---------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
    ->  Nested Loop
-         ->  Broadcast Motion 3:3  (slice2; segments: 3)
-               ->  Seq Scan on z2
+         ->  Shared Scan (share slice:id 1:0)
+               ->  Seq Scan on z1
+                     Filter: (((a % 2) = 0) AND f_leak(b))
          ->  Materialize
-               ->  Shared Scan (share slice:id 1:0)
-                     ->  Seq Scan on z1
-                           Filter: (((a % 2) = 0) AND f_leak(b))
+               ->  Broadcast Motion 3:3  (slice2; segments: 3)
+                     ->  Seq Scan on z2
  Optimizer: Postgres query optimizer
 (9 rows)
 
 EXPLAIN (COSTS OFF) EXECUTE plancache_test3;
-                        QUERY PLAN                         
------------------------------------------------------------
+                           QUERY PLAN                            
+-----------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
    ->  Nested Loop
-         ->  Broadcast Motion 3:3  (slice2; segments: 3)
-               ->  Seq Scan on z1
-                     Filter: (((a % 2) = 0) AND f_leak(b))
+         ->  Shared Scan (share slice:id 1:0)
+               ->  Seq Scan on z2
          ->  Materialize
-               ->  Shared Scan (share slice:id 1:0)
-                     ->  Seq Scan on z2
+               ->  Broadcast Motion 3:3  (slice2; segments: 3)
+                     ->  Seq Scan on z1
+                           Filter: (((a % 2) = 0) AND f_leak(b))
  Optimizer: Postgres query optimizer
 (9 rows)
 
@@ -2624,30 +2624,30 @@ EXPLAIN (COSTS OFF) EXECUTE plancache_test;
 (4 rows)
 
 EXPLAIN (COSTS OFF) EXECUTE plancache_test2;
-                           QUERY PLAN                            
------------------------------------------------------------------
+                          QUERY PLAN                           
+---------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
    ->  Nested Loop
-         ->  Broadcast Motion 3:3  (slice2; segments: 3)
-               ->  Seq Scan on z2
+         ->  Shared Scan (share slice:id 1:0)
+               ->  Seq Scan on z1
+                     Filter: (((a % 2) = 1) AND f_leak(b))
          ->  Materialize
-               ->  Shared Scan (share slice:id 1:0)
-                     ->  Seq Scan on z1
-                           Filter: (((a % 2) = 1) AND f_leak(b))
+               ->  Broadcast Motion 3:3  (slice2; segments: 3)
+                     ->  Seq Scan on z2
  Optimizer: Postgres query optimizer
 (9 rows)
 
 EXPLAIN (COSTS OFF) EXECUTE plancache_test3;
-                        QUERY PLAN                         
------------------------------------------------------------
+                           QUERY PLAN                            
+-----------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
    ->  Nested Loop
-         ->  Broadcast Motion 3:3  (slice2; segments: 3)
-               ->  Seq Scan on z1
-                     Filter: (((a % 2) = 1) AND f_leak(b))
+         ->  Shared Scan (share slice:id 1:0)
+               ->  Seq Scan on z2
          ->  Materialize
-               ->  Shared Scan (share slice:id 1:0)
-                     ->  Seq Scan on z2
+               ->  Broadcast Motion 3:3  (slice2; segments: 3)
+                     ->  Seq Scan on z1
+                           Filter: (((a % 2) = 1) AND f_leak(b))
  Optimizer: Postgres query optimizer
 (9 rows)
 
@@ -2680,30 +2680,30 @@ EXPLAIN (COSTS OFF) EXECUTE plancache_test;
 (4 rows)
 
 EXPLAIN (COSTS OFF) EXECUTE plancache_test2;
-                           QUERY PLAN                            
------------------------------------------------------------------
+                          QUERY PLAN                           
+---------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
    ->  Nested Loop
-         ->  Broadcast Motion 3:3  (slice2; segments: 3)
-               ->  Seq Scan on z2
+         ->  Shared Scan (share slice:id 1:0)
+               ->  Seq Scan on z1
+                     Filter: (((a % 2) = 1) AND f_leak(b))
          ->  Materialize
-               ->  Shared Scan (share slice:id 1:0)
-                     ->  Seq Scan on z1
-                           Filter: (((a % 2) = 1) AND f_leak(b))
+               ->  Broadcast Motion 3:3  (slice2; segments: 3)
+                     ->  Seq Scan on z2
  Optimizer: Postgres query optimizer
 (9 rows)
 
 EXPLAIN (COSTS OFF) EXECUTE plancache_test3;
-                        QUERY PLAN                         
------------------------------------------------------------
+                           QUERY PLAN                            
+-----------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
    ->  Nested Loop
-         ->  Broadcast Motion 3:3  (slice2; segments: 3)
-               ->  Seq Scan on z1
-                     Filter: (((a % 2) = 1) AND f_leak(b))
+         ->  Shared Scan (share slice:id 1:0)
+               ->  Seq Scan on z2
          ->  Materialize
-               ->  Shared Scan (share slice:id 1:0)
-                     ->  Seq Scan on z2
+               ->  Broadcast Motion 3:3  (slice2; segments: 3)
+                     ->  Seq Scan on z1
+                           Filter: (((a % 2) = 1) AND f_leak(b))
  Optimizer: Postgres query optimizer
 (9 rows)
 

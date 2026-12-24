@@ -119,6 +119,13 @@ typedef struct ApplyShareInputContext
 	List	   *curr_rtable;
 
 	/*
+	 * ShareInputScans that create_ctescan_plan() made for CTE references
+	 * shared because they have no quals to push down. Used by
+	 * unshare_single_auto_shared_scans().
+	 */
+	List	   *auto_shared_scans;
+
+	/*
 	 * Populated in dag_to_tree() (or collect_shareinput_producers() for ORCA),
 	 * used in replace_shareinput_targetlists()
 	 */
@@ -690,6 +697,21 @@ typedef struct CtePlanInfo
 	 * The subroot corresponding to the subplan.
 	 */
 	PlannerInfo *subroot;
+
+	/*
+	 * GPDB: the number of references shared because they have no quals to
+	 * push down (see set_cte_pathlist()).
+	 */
+	int			nrefs_shared_by_auto;
+
+	/*
+	 * GPDB: the paths of 'subroot' that produce the CTE's rows in some order,
+	 * e.g. an index scan, saved before only the cheapest path is kept for
+	 * sharing. A reference at a LIMIT that wants the rows in such an order
+	 * could stop reading them early if it wasn't shared (see
+	 * set_cte_pathlist()).
+	 */
+	List	   *ordered_paths;
 } CtePlanInfo;
 
 /*

@@ -491,3 +491,170 @@ SELECT EXISTS(
 );
 
 DROP TABLE foo_issue_1204_test;
+
+-- The rows of a shared CTE scan are estimated per segment, like those of an
+-- inlined one: 1000 rows over 3 segments.
+create table cte_scan_rows_t (a int, b int) distributed by (a);
+insert into cte_scan_rows_t select i, i % 10 from generate_series(1, 1000) i;
+analyze cte_scan_rows_t;
+set optimizer = off;
+create function cte_scan_rows(query text) returns int language plpgsql as $$
+declare
+  l text;
+begin
+  for l in execute query loop
+    if l ~ 'Subquery Scan on c1' then
+      return substring(l from 'rows=(\d+)')::int;
+    end if;
+  end loop;
+  return null;
+end $$;
+set gp_cte_sharing = off;
+select cte_scan_rows('explain with c as (select a, b from cte_scan_rows_t) select count(*) from c c1 join c c2 on c1.b = c2.a') as inlined;
+set gp_cte_sharing = on;
+select cte_scan_rows('explain with c as (select a, b from cte_scan_rows_t) select count(*) from c c1 join c c2 on c1.b = c2.a') as shared;
+drop function cte_scan_rows(text);
+reset gp_cte_sharing;
+reset optimizer;
+drop table cte_scan_rows_t;
+
+--
+-- With gp_cte_sharing_auto on and gp_cte_sharing off, a CTE referenced more
+-- than once is shared by the references that have no quals to push down into
+-- it, and inlined, with the quals pushed down, for those that have.
+--
+create table cte_auto (a int, b int) distributed by (a);
+insert into cte_auto select i, i % 10 from generate_series(1, 1000) i;
+analyze cte_auto;
+set optimizer = off;
+set gp_cte_sharing = off;
+set gp_cte_sharing_auto = off;
+-- both off: never shared
+explain (costs off)
+with c as (select b, count(*) n from cte_auto group by b)
+select count(*) from cte_auto where b in (select b from c)
+union all
+select count(*) from cte_auto where a in (select b from c);
+set gp_cte_sharing_auto = on;
+-- no quals on the references: shared
+explain (costs off)
+with c as (select b, count(*) n from cte_auto group by b)
+select count(*) from cte_auto where b in (select b from c)
+union all
+select count(*) from cte_auto where a in (select b from c);
+with c as (select b, count(*) n from cte_auto group by b)
+select count(*) from cte_auto where b in (select b from c)
+union all
+select count(*) from cte_auto where a in (select b from c);
+-- each reference filters differently: inlined, with the quals pushed down
+explain (costs off)
+with c as (select b, count(*) n from cte_auto group by b)
+select c1.n, c2.n from c c1, c c2 where c1.b = 1 and c2.b = 2;
+with c as (select b, count(*) n from cte_auto group by b)
+select c1.n, c2.n from c c1, c c2 where c1.b = 1 and c2.b = 2;
+-- one reference filters, the other doesn't: the first is inlined, and so is
+-- the second, as no other reference would share it
+explain (costs off)
+with c as (select b, count(*) n from cte_auto group by b)
+select c1.b, c1.n, c2.n from c c1 join c c2 on c1.b = c2.b where c1.n > 99
+order by 1;
+with c as (select b, count(*) n from cte_auto group by b)
+select c1.b, c1.n, c2.n from c c1 join c c2 on c1.b = c2.b where c1.n > 99
+order by 1;
+-- references in different query levels, here the query and a grouped
+-- subquery, are shared too
+explain (costs off)
+with c as (select a, b from cte_auto)
+select count(*) from c c1 join (select b, count(*) n from c group by b) s on c1.b = s.b;
+with c as (select a, b from cte_auto)
+select count(*) from c c1 join (select b, count(*) n from c group by b) s on c1.b = s.b;
+-- but not if the one in the subquery filters: it's inlined, and the other
+-- one, planned to be shared before that was known, is not shared either
+explain (costs off)
+with c as (select a, b from cte_auto)
+select count(*) from c c1 join (select b, count(*) n from c where b > 5 group by b) s on c1.b = s.b;
+with c as (select a, b from cte_auto)
+select count(*) from c c1 join (select b, count(*) n from c where b > 5 group by b) s on c1.b = s.b;
+-- nor if the other reference is in a UNION ALL branch that turns out empty:
+-- the one left is not shared
+explain (costs off)
+with c as (select b, count(*) n from cte_auto group by b)
+select count(*), sum(n) from (
+  select c.n from c join cte_auto t on c.b = t.a where 0 != 0
+  union all
+  select c.n from c join cte_auto t on c.b = t.a) s;
+with c as (select b, count(*) n from cte_auto group by b)
+select count(*), sum(n) from (
+  select c.n from c join cte_auto t on c.b = t.a where 0 != 0
+  union all
+  select c.n from c join cte_auto t on c.b = t.a) s;
+-- a CTE whose result isn't spread across the segments is not shared: here one
+-- reference is executed in the QD, because of the volatile function, and the
+-- other in the segments, and they couldn't share a Shared Scan
+explain (costs off)
+with c as (select 1 as x)
+select x, random() >= 0 as r from c
+union all
+select x, random() >= 0 from c, gp_dist_random('gp_id');
+with c as (select 1 as x)
+select x, random() >= 0 as r from c
+union all
+select x, random() >= 0 from c, gp_dist_random('gp_id');
+-- a LIMIT that can stop early: inlined, as a shared CTE would be computed
+-- whole first
+explain (costs off)
+with c as (select a, b from cte_auto)
+select * from c c1 join c c2 using (a) limit 5;
+-- but not below an ORDER BY that needs all the rows, as the CTE's rows
+-- don't come in its order: shared
+explain (costs off)
+with c as (select a, b from cte_auto)
+select * from c c1 join c c2 using (a) order by a limit 5;
+with c as (select a, b from cte_auto)
+select * from c c1 join c c2 using (a) order by a limit 5;
+-- nor if they come sorted, which needs them all too: shared
+explain (costs off)
+with c as (select a from cte_auto order by a)
+(select a from c order by a limit 1)
+union all
+(select a from c order by a limit 1);
+-- but if they come from an index scan, the LIMIT stops it early: inlined
+create table cte_ordered (id int) distributed by (id);
+insert into cte_ordered select i from generate_series(1, 3000) i;
+create index on cte_ordered (id);
+analyze cte_ordered;
+explain (costs off)
+with c as (select id from cte_ordered order by id)
+(select id from c order by id limit 1)
+union all
+(select id from c order by id limit 1);
+with c as (select id from cte_ordered order by id)
+(select id from c order by id limit 1)
+union all
+(select id from c order by id limit 1);
+-- the same for a GROUP BY on the ordered rows
+explain (costs off)
+with c as (select id from cte_ordered order by id)
+(select id, count(*) from c group by id order by id limit 1)
+union all
+(select id, count(*) from c group by id order by id limit 1);
+-- but an ORDER BY on the groups' counts needs all of them: shared
+explain (costs off)
+with c as (select id from cte_ordered order by id)
+(select id, count(*) from c group by id order by count(*), id limit 1)
+union all
+(select id, count(*) from c group by id order by count(*), id limit 1);
+drop table cte_ordered;
+-- a shared CTE in a shared CTE: c1 is shared in the plan of c2, which is
+-- shared too
+explain (costs off)
+with c1 as materialized (select a, b from cte_auto),
+     c2 as (select x.a, y.b from c1 x join c1 y using (a))
+select count(*) from c2 p join c2 q using (a);
+with c1 as materialized (select a, b from cte_auto),
+     c2 as (select x.a, y.b from c1 x join c1 y using (a))
+select count(*) from c2 p join c2 q using (a);
+reset gp_cte_sharing_auto;
+reset gp_cte_sharing;
+reset optimizer;
+drop table cte_auto;
