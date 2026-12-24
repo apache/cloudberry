@@ -564,6 +564,30 @@ select n_tup_ins, n_tup_upd, n_tup_del, n_tup_hot_upd, n_live_tup, n_dead_tup, n
        153 |         0 |         0 |             0 |        102 |          0 |                 153
 (1 row)
 
+-- The summary views on tables must have the same columns, in the same order,
+-- as the views they summarize.
+select v.name, s.cols = b.cols as same_columns
+from (values ('stat_all_tables'), ('stat_sys_tables'), ('stat_user_tables'),
+             ('stat_xact_all_tables'), ('stat_xact_sys_tables'), ('stat_xact_user_tables'),
+             ('statio_all_tables'), ('statio_sys_tables'), ('statio_user_tables')) v(name),
+     lateral (select array_agg(attname order by attnum) as cols from pg_attribute
+              where attrelid = ('pg_catalog.pg_' || v.name)::regclass and attnum > 0) b,
+     lateral (select array_agg(attname order by attnum) as cols from pg_attribute
+              where attrelid = ('pg_catalog.gp_' || v.name || '_summary')::regclass and attnum > 0) s
+order by v.name collate "C";
+         name          | same_columns 
+-----------------------+--------------
+ stat_all_tables       | t
+ stat_sys_tables       | t
+ stat_user_tables      | t
+ stat_xact_all_tables  | t
+ stat_xact_sys_tables  | t
+ stat_xact_user_tables | t
+ statio_all_tables     | t
+ statio_sys_tables     | t
+ statio_user_tables    | t
+(9 rows)
+
 reset gp_autostats_mode;
 -- Test stats creation for AO auxiliary tables
 create table tabstat_ao(i int, j int) using ao_row distributed by (i);

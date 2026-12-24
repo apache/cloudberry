@@ -253,6 +253,18 @@ select n_tup_ins, n_tup_upd, n_tup_del, n_tup_hot_upd, n_live_tup, n_dead_tup, n
 -- gp_stat_all_tables_summary collects gpstats across segments
 select n_tup_ins, n_tup_upd, n_tup_del, n_tup_hot_upd, n_live_tup, n_dead_tup, n_mod_since_analyze from gp_stat_all_tables_summary where relid = 'mt'::regclass;
 
+-- The summary views on tables must have the same columns, in the same order,
+-- as the views they summarize.
+select v.name, s.cols = b.cols as same_columns
+from (values ('stat_all_tables'), ('stat_sys_tables'), ('stat_user_tables'),
+             ('stat_xact_all_tables'), ('stat_xact_sys_tables'), ('stat_xact_user_tables'),
+             ('statio_all_tables'), ('statio_sys_tables'), ('statio_user_tables')) v(name),
+     lateral (select array_agg(attname order by attnum) as cols from pg_attribute
+              where attrelid = ('pg_catalog.pg_' || v.name)::regclass and attnum > 0) b,
+     lateral (select array_agg(attname order by attnum) as cols from pg_attribute
+              where attrelid = ('pg_catalog.gp_' || v.name || '_summary')::regclass and attnum > 0) s
+order by v.name collate "C";
+
 reset gp_autostats_mode;
 
 
