@@ -13,6 +13,11 @@ from gppylib.userinput import ask_yesno
 
 logger = gplog.get_default_logger()
 
+
+def _quote_ident(ident):
+    return '"%s"' % ident.replace('"', '""')
+
+
 class GpReload:
     def __init__(self, options, args):
         self.table_file = options.table_file
@@ -186,18 +191,45 @@ class GpReload:
 
         return self.parent_partition_map
 
-    def get_partition_ancestors(self, schema_name, table_name):
-        with closing(dbconn.connect(dbconn.DbURL(dbname=self.database, port=self.port))) as conn:
-            res = dbconn.query(conn,
-                               """SELECT ns.nspname, c.relname
-                                  FROM pg_catalog.pg_partition_ancestors('%s.%s') WITH ORDINALITY AS a(relid, ord)
-                                  JOIN pg_catalog.pg_class AS c
-                                  ON c.oid = a.relid
-                                  JOIN pg_catalog.pg_namespace AS ns
-                                  ON c.relnamespace = ns.oid
-                                  WHERE a.ord > 1
-                                  ORDER BY a.ord DESC""" % (schema_name, table_name))
-            return [(r[0], r[1]) for r in res.fetchall()]
+    def get_partition_ancestors(self, schema_name, table_name, conn=None):
+        sql = """SELECT ns.nspname, c.relname
+                 FROM pg_catalog.pg_partition_ancestors('%s.%s') WITH ORDINALITY AS a(relid, ord)
+                 JOIN pg_catalog.pg_class AS c
+                 ON c.oid = a.relid
+                 JOIN pg_catalog.pg_namespace AS ns
+                 ON c.relnamespace = ns.oid
+                 WHERE a.ord > 1
+                 ORDER BY a.ord DESC""" % (schema_name, table_name)
+        if conn is not None:
+            res = dbconn.query(conn, sql)
+            try:
+                return [(r[0], r[1]) for r in res.fetchall()]
+            finally:
+                res.close()
+        with closing(dbconn.connect(dbconn.DbURL(dbname=self.database, port=self.port))) as new_conn:
+            res = dbconn.query(new_conn, sql)
+            try:
+                return [(r[0], r[1]) for r in res.fetchall()]
+            finally:
+                res.close()
+
+    def get_table_columns(self, schema_name, table_name, conn):
+        res = dbconn.query(conn,
+                           """SELECT attname
+                              FROM pg_catalog.pg_attribute
+                              WHERE attrelid = (SELECT c.oid
+                                                FROM pg_catalog.pg_class AS c
+                                                JOIN pg_catalog.pg_namespace AS ns
+                                                ON c.relnamespace = ns.oid
+                                                WHERE ns.nspname = '%s'
+                                                AND c.relname = '%s')
+                              AND attnum > 0
+                              AND NOT attisdropped
+                              ORDER BY attnum""" % (schema_name, table_name))
+        try:
+            return [r[0] for r in res.fetchall()]
+        finally:
+            res.close()
 
     def reload_tables(self):
         conn =  dbconn.connect(dbconn.DbURL(dbname=self.database, port=self.port))
@@ -215,19 +247,29 @@ class GpReload:
                 parent_schema_name, parent_table_name = self.parent_partition_map[(schema_name, table_name)]
                 ancestors = []
                 if (parent_schema_name, parent_table_name) != (schema_name, table_name):
-                    ancestors = self.get_partition_ancestors(schema_name, table_name) or [(parent_schema_name, parent_table_name)]
+                    ancestors = self.get_partition_ancestors(schema_name, table_name)
+                    if not ancestors or ancestors[0] != (parent_schema_name, parent_table_name):
+                        raise Exception('Partition hierarchy for %s.%s changed during reload'
+                                        % (schema_name, table_name))
                 start = time.time()
                 dbconn.execSQL(conn, 'BEGIN')
                 if ancestors:
                     # Lock ancestors top-down before the leaf because INSERT writes
                     # through the root; SHARE UPDATE EXCLUSIVE on ONLY ancestors
                     # leaves sibling reads unblocked and serializes leaf reloads.
-                    ancestor_list = ', '.join('ONLY {schema}.{table}'.format(schema=anc_schema, table=anc_table)
+                    ancestor_list = ', '.join('ONLY {schema}.{table}'.format(schema=_quote_ident(anc_schema),
+                                                                             table=_quote_ident(anc_table))
                                               for anc_schema, anc_table in ancestors)
                     dbconn.execSQL(conn, 'LOCK TABLE {ancestors} IN SHARE UPDATE EXCLUSIVE MODE'
                                          .format(ancestors=ancestor_list))
                 dbconn.execSQL(conn, 'LOCK TABLE {schema}.{table} IN ACCESS EXCLUSIVE MODE'
                                      .format(schema=schema_name, table=table_name))
+                current_ancestors = self.get_partition_ancestors(schema_name, table_name, conn=conn)
+                if current_ancestors != ancestors:
+                    raise Exception('Partition hierarchy for %s.%s changed during reload'
+                                    % (schema_name, table_name))
+                columns = self.get_table_columns(schema_name, table_name, conn)
+                quoted_columns = ', '.join(_quote_ident(col) for col in columns)
                 dbconn.execSQL(conn, """CREATE TEMP TABLE temp_{table} ON COMMIT DROP AS SELECT * FROM {schema}.{table}"""
                                      .format(schema=schema_name, table=table_name))
                 temp_row_count = dbconn.querySingleton(conn, """SELECT count(*) FROM temp_{table}""".format(table=table_name))
@@ -237,9 +279,10 @@ class GpReload:
                     raise Exception('Row count for temp table(%s) does not match(%s)' % (temp_row_count, table_row_count))
                 dbconn.execSQL(conn, 'TRUNCATE TABLE {schema}.{table}'.format(schema=schema_name, table=table_name))
                 sort_order = ['%s %s' % (c[0], c[1]) for c in sort_column_list]
-                dbconn.execSQL(conn, """INSERT INTO {parent_schema}.{parent_table} SELECT * FROM temp_{table} ORDER BY {column_list}"""
-                                     .format(parent_schema=parent_schema_name, parent_table=parent_table_name, 
-                                             table=table_name, column_list=','.join(sort_order)))
+                dbconn.execSQL(conn, """INSERT INTO {parent_schema}.{parent_table} ({columns}) SELECT {columns} FROM temp_{table} ORDER BY {sort_columns}"""
+                                     .format(parent_schema=_quote_ident(parent_schema_name),
+                                             parent_table=_quote_ident(parent_table_name),
+                                             columns=quoted_columns, table=table_name, sort_columns=','.join(sort_order)))
                 dbconn.execSQL(conn, 'COMMIT')
                 end = time.time()
                 logger.info('Finished reload for table {schema}.{table} in time {sec} seconds'
