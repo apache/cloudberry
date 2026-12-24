@@ -617,6 +617,20 @@ select gp_debug_reset_create_table_default_numsegments();
 drop extension gp_debug_numsegments;
 drop table t_part, t_part_expr, t_part_attach, t;
 
+--Check that we cannot use Split Update when child tables exist, but we can otherwise
+--start_ignore
+drop table if exists parent_inh, child_inh;
+--end_ignore
+
+create table parent_inh(a int, b int) distributed by (a);
+create table child_inh() inherits (parent_inh);
+update parent_inh set a = a + 1;
+drop table child_inh;
+update parent_inh set a = a + 1;
+
+--cleanup
+drop table parent_inh;
+
 
 -- start_ignore
 drop table if exists bfv_planner_x;
