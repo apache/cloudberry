@@ -138,7 +138,8 @@ preprocess_targetlist(PlannerInfo *root)
 		if (root->is_split_update)
 		{
 			if (target_rte->inh && target_rte->rtekind == RTE_RELATION &&
-				target_rte->relkind != RELKIND_PARTITIONED_TABLE)
+				target_rte->relkind != RELKIND_PARTITIONED_TABLE &&
+				has_subclass_slow(target_rte->relid))
 				ereport(ERROR, (errmsg("can't split update for inherit table: %s",
 								RelationGetRelationName(target_relation))));
 			tlist = expand_insert_targetlist(root, tlist, target_relation, result_relation);
