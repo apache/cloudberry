@@ -145,7 +145,7 @@ insert into corrupt_btree_index select i, 'a' from generate_series(1, 10) i; -- 
 
 -- Corrupt a Bitmap Index 
 create table corrupt_bitmap_index(a int, b char(50)); 
-create index bitmap_index on corrupt_bitmap_index(a);
+create index bitmap_index on corrupt_bitmap_index using bitmap(a);
 insert into corrupt_bitmap_index select i, 'a' from generate_series(1, 10) i;
 checkpoint;
 select invalidate_buffers_for_rel('bitmap_index') from gp_dist_random('gp_id');
