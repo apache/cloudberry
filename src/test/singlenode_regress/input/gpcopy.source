@@ -540,6 +540,7 @@ COPY copy_regression_newline from stdin with delimiter '|' newline 'cr' csv;
 
 -- negative: invalid newline
 COPY copy_regression_newline from stdin with delimiter '|' newline 'blah';
+\.
 -- negative: newline not yet supported for COPY TO
 COPY copy_regression_newline to stdout with delimiter '|' newline 'blah';
 
@@ -695,6 +696,7 @@ RESET allow_system_table_mods;
 
 -- cannot copy to a catalog table with allow_system_table_mods=off;
 COPY gp_configuration_history from stdin with delimiter '|';
+\.
 ABORT;
 
 -- GPDB makes the database name, and many other things, available
