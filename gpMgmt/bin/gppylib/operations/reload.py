@@ -18,6 +18,16 @@ def _quote_ident(ident):
     return '"%s"' % ident.replace('"', '""')
 
 
+def _quote_literal(value):
+    if '\\' in value:
+        return "E'%s'" % value.replace('\\', '\\\\').replace("'", "''")
+    return "'%s'" % value.replace("'", "''")
+
+
+def _quote_table(schema_name, table_name):
+    return '%s.%s' % (_quote_ident(schema_name), _quote_ident(table_name))
+
+
 class GpReload:
     def __init__(self, options, args):
         self.table_file = options.table_file
@@ -33,10 +43,11 @@ class GpReload:
             c = dbconn.querySingleton(conn,
                                     """SELECT count(*)
                                        FROM pg_class, pg_namespace
-                                       WHERE pg_namespace.nspname = '{schema}'
-                                       AND pg_class.relname = '{table}'
+                                       WHERE pg_namespace.nspname = {schema}
+                                       AND pg_class.relname = {table}
                                        AND pg_class.relnamespace = pg_namespace.oid
-                                       AND pg_class.relkind != 'v'""".format(schema=schema_name, table=table_name))
+                                       AND pg_class.relkind != 'v'""".format(schema=_quote_literal(schema_name),
+                                                                             table=_quote_literal(table_name)))
             if not c:
                 raise ExceptionNoStackTraceNeeded('Table {schema}.{table} does not exist'
                                                   .format(schema=schema_name, table=table_name))
@@ -52,10 +63,10 @@ class GpReload:
                              FROM pg_attribute
                              WHERE attrelid = (SELECT pg_class.oid
                                                FROM pg_class, pg_namespace
-                                               WHERE pg_class.relname = '{table}' AND pg_namespace.nspname = '{schema}'
+                                               WHERE pg_class.relname = {table} AND pg_namespace.nspname = {schema}
                                                AND pg_class.relnamespace = pg_namespace.oid
                                                AND pg_class.relkind != 'v')"""
-                                 .format(table=table_name, schema=schema_name))
+                                 .format(table=_quote_literal(table_name), schema=_quote_literal(schema_name)))
             for cols in res.fetchall():
                 columns.append(cols[0].strip())
             for c in sort_column_list:
@@ -74,7 +85,8 @@ class GpReload:
                 return
             try:
                 res = dbconn.query(conn,
-                                   """ SELECT isleaf from pg_partition_tree('%s.%s') """ % (schema_name, table_name))
+                                   """ SELECT isleaf from pg_partition_tree(%s) """
+                                   % _quote_literal(_quote_table(schema_name, table_name)))
             except Exception as e:
                 logger.debug('Unable to get the partition information for table %s: (%s)' % (table_name, str(e)))
 
@@ -140,10 +152,30 @@ class GpReload:
                 table_list.append((schema_name, table_name, sort_column_list))
         return table_list
 
+    def has_inheritance_children(self, schema_name, table_name, conn=None):
+        sql = """SELECT count(*)
+                 FROM pg_catalog.pg_class AS c
+                 JOIN pg_catalog.pg_namespace AS ns
+                 ON c.relnamespace = ns.oid
+                 JOIN pg_catalog.pg_inherits AS i
+                 ON i.inhparent = c.oid
+                 WHERE ns.nspname = %s
+                 AND c.relname = %s
+                 AND c.relkind != 'p'""" % (_quote_literal(schema_name),
+                                            _quote_literal(table_name))
+        if conn is not None:
+            return dbconn.querySingleton(conn, sql) > 0
+        with closing(dbconn.connect(dbconn.DbURL(dbname=self.database, port=self.port))) as new_conn:
+            return dbconn.querySingleton(new_conn, sql) > 0
+
     def validate_tables(self):
         for schema_name, table_name, sort_column_list in self.table_list:
             self.validate_mid_level_partitions(schema_name, table_name)
             self.validate_table(schema_name, table_name)
+            if self.has_inheritance_children(schema_name, table_name):
+                raise ExceptionNoStackTraceNeeded(
+                    'Inheritance parent table {schema}.{table} is not supported by gpreload'
+                    .format(schema=schema_name, table=table_name))
             self.validate_columns(schema_name, table_name, sort_column_list)
 
     def get_row_count(self, table_name):
@@ -157,7 +189,8 @@ class GpReload:
                                              FROM pg_index
                                              WHERE indrelid = (SELECT pg_class.oid
                                                                FROM pg_class, pg_namespace
-                                                               WHERE pg_class.relname='{table}' AND pg_namespace.nspname='{schema}' AND pg_class.relnamespace = pg_namespace.oid)""".format(table=table_name, schema=schema_name))
+                                                               WHERE pg_class.relname={table} AND pg_namespace.nspname={schema} AND pg_class.relnamespace = pg_namespace.oid)"""
+                                             .format(table=_quote_literal(table_name), schema=_quote_literal(schema_name)))
             if c != 0:
                 if self.interactive:
                     return ask_yesno(None,
@@ -169,8 +202,8 @@ class GpReload:
     def get_table_size(self, schema_name, table_name):
         with closing(dbconn.connect(dbconn.DbURL(dbname=self.database, port=self.port))) as conn:
             size = dbconn.querySingleton(conn,
-                                       """SELECT pg_size_pretty(pg_relation_size('{schema}.{table}'))"""
-                                       .format(schema=schema_name, table=table_name))
+                                       """SELECT pg_size_pretty(pg_relation_size({table}))"""
+                                       .format(table=_quote_literal(_quote_table(schema_name, table_name))))
         return size
 
     def get_parent_partitions(self):
@@ -180,8 +213,8 @@ class GpReload:
                                                 FROM pg_catalog.pg_class AS c
                                                 JOIN pg_catalog.pg_namespace AS ns
                                                 ON c.relnamespace = ns.oid
-                                                WHERE c.oid = pg_partition_root('%s.%s')
-                                                """ % (schema, table)
+                                                WHERE c.oid = pg_partition_root(%s)
+                                                """ % _quote_literal(_quote_table(schema, table))
                 res = dbconn.query(conn, PARENT_PARTITION_TABLENAME)
                 for r in res:
                     self.parent_partition_map[(schema, table)] = (r[0], r[1]) 
@@ -193,13 +226,13 @@ class GpReload:
 
     def get_partition_ancestors(self, schema_name, table_name, conn=None):
         sql = """SELECT ns.nspname, c.relname
-                 FROM pg_catalog.pg_partition_ancestors('%s.%s') WITH ORDINALITY AS a(relid, ord)
+                 FROM pg_catalog.pg_partition_ancestors(%s) WITH ORDINALITY AS a(relid, ord)
                  JOIN pg_catalog.pg_class AS c
                  ON c.oid = a.relid
                  JOIN pg_catalog.pg_namespace AS ns
                  ON c.relnamespace = ns.oid
                  WHERE a.ord > 1
-                 ORDER BY a.ord DESC""" % (schema_name, table_name)
+                 ORDER BY a.ord DESC""" % _quote_literal(_quote_table(schema_name, table_name))
         if conn is not None:
             res = dbconn.query(conn, sql)
             try:
@@ -221,11 +254,12 @@ class GpReload:
                                                 FROM pg_catalog.pg_class AS c
                                                 JOIN pg_catalog.pg_namespace AS ns
                                                 ON c.relnamespace = ns.oid
-                                                WHERE ns.nspname = '%s'
-                                                AND c.relname = '%s')
+                                                WHERE ns.nspname = %s
+                                                AND c.relname = %s)
                               AND attnum > 0
                               AND NOT attisdropped
-                              ORDER BY attnum""" % (schema_name, table_name))
+                              ORDER BY attnum""" % (_quote_literal(schema_name),
+                                                    _quote_literal(table_name)))
         try:
             return [r[0] for r in res.fetchall()]
         finally:
@@ -236,10 +270,12 @@ class GpReload:
         try:
             conn.commit()   #Commit the implicit transaction started by connect
             for schema_name, table_name, sort_column_list in self.table_list:
+                quoted_table = _quote_table(schema_name, table_name)
+                temp_table = _quote_ident('temp_' + table_name)
                 logger.info('Starting reload for table {schema}.{table}'.format(schema=schema_name, table=table_name))
                 logger.info('Table {schema}.{table} has {rows} rows and {size} size'
                         .format(schema=schema_name, table=table_name,
-                         rows=self.get_row_count('%s.%s' % (schema_name, table_name)),
+                         rows=self.get_row_count(quoted_table),
                          size=self.get_table_size(schema_name, table_name)))
                 if not self.check_indexes(schema_name, table_name):
                     logger.info('Skipping reload for {schema}.{table}'.format(schema=schema_name, table=table_name))
@@ -253,36 +289,47 @@ class GpReload:
                                         % (schema_name, table_name))
                 start = time.time()
                 dbconn.execSQL(conn, 'BEGIN')
+                dbconn.execSQL(conn, 'SET LOCAL row_security = off')
                 if ancestors:
                     # Lock ancestors top-down before the leaf because INSERT writes
                     # through the root; SHARE UPDATE EXCLUSIVE on ONLY ancestors
                     # leaves sibling reads unblocked and serializes leaf reloads.
-                    ancestor_list = ', '.join('ONLY {schema}.{table}'.format(schema=_quote_ident(anc_schema),
-                                                                             table=_quote_ident(anc_table))
+                    ancestor_list = ', '.join('ONLY {table}'.format(table=_quote_table(anc_schema, anc_table))
                                               for anc_schema, anc_table in ancestors)
                     dbconn.execSQL(conn, 'LOCK TABLE {ancestors} IN SHARE UPDATE EXCLUSIVE MODE'
                                          .format(ancestors=ancestor_list))
-                dbconn.execSQL(conn, 'LOCK TABLE {schema}.{table} IN ACCESS EXCLUSIVE MODE'
-                                     .format(schema=schema_name, table=table_name))
+                dbconn.execSQL(conn, 'LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE'
+                                     .format(table=quoted_table))
                 current_ancestors = self.get_partition_ancestors(schema_name, table_name, conn=conn)
                 if current_ancestors != ancestors:
                     raise Exception('Partition hierarchy for %s.%s changed during reload'
                                     % (schema_name, table_name))
+                if self.has_inheritance_children(schema_name, table_name, conn=conn):
+                    raise ExceptionNoStackTraceNeeded(
+                        'Inheritance parent table {schema}.{table} is not supported by gpreload'
+                        .format(schema=schema_name, table=table_name))
                 columns = self.get_table_columns(schema_name, table_name, conn)
                 quoted_columns = ', '.join(_quote_ident(col) for col in columns)
-                dbconn.execSQL(conn, """CREATE TEMP TABLE temp_{table} ON COMMIT DROP AS SELECT * FROM {schema}.{table}"""
-                                     .format(schema=schema_name, table=table_name))
-                temp_row_count = dbconn.querySingleton(conn, """SELECT count(*) FROM temp_{table}""".format(table=table_name))
-                table_row_count = dbconn.querySingleton(conn, """SELECT count(*) from {schema}.{table}"""
-                                                                    .format(table=table_name, schema=schema_name))
+                dbconn.execSQL(conn, """CREATE TEMP TABLE {temp_table} ON COMMIT DROP AS SELECT * FROM {table}"""
+                                     .format(temp_table=temp_table, table=quoted_table))
+                temp_row_count = dbconn.querySingleton(conn, """SELECT count(*) FROM {temp_table}"""
+                                                             .format(temp_table=temp_table))
+                table_row_count = dbconn.querySingleton(conn, """SELECT count(*) FROM {table}"""
+                                                              .format(table=quoted_table))
                 if temp_row_count != table_row_count:
                     raise Exception('Row count for temp table(%s) does not match(%s)' % (temp_row_count, table_row_count))
-                dbconn.execSQL(conn, 'TRUNCATE TABLE {schema}.{table}'.format(schema=schema_name, table=table_name))
-                sort_order = ['%s %s' % (c[0], c[1]) for c in sort_column_list]
-                dbconn.execSQL(conn, """INSERT INTO {parent_schema}.{parent_table} ({columns}) SELECT {columns} FROM temp_{table} ORDER BY {sort_columns}"""
-                                     .format(parent_schema=_quote_ident(parent_schema_name),
-                                             parent_table=_quote_ident(parent_table_name),
-                                             columns=quoted_columns, table=table_name, sort_columns=','.join(sort_order)))
+                dbconn.execSQL(conn, 'TRUNCATE TABLE {table}'.format(table=quoted_table))
+                sort_order = ['%s %s' % (_quote_ident(c[0]), c[1]) for c in sort_column_list]
+                insert_sql = ("""INSERT INTO {parent_table} ({columns}) SELECT {columns} FROM {temp_table} ORDER BY {sort_columns}"""
+                              .format(parent_table=_quote_table(parent_schema_name, parent_table_name),
+                                      columns=quoted_columns,
+                                      temp_table=temp_table,
+                                      sort_columns=','.join(sort_order)))
+                with closing(dbconn.query(conn, insert_sql)) as insert_cursor:
+                    inserted_row_count = insert_cursor.rowcount
+                if inserted_row_count != temp_row_count:
+                    raise Exception('Inserted row count(%s) does not match temp table(%s)'
+                                    % (inserted_row_count, temp_row_count))
                 dbconn.execSQL(conn, 'COMMIT')
                 end = time.time()
                 logger.info('Finished reload for table {schema}.{table} in time {sec} seconds'
