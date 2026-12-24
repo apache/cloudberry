@@ -5981,6 +5981,16 @@ PostgresMain(int argc, char *argv[],
 
 					if (ouid > 0 && ouid != GetSessionUserId())
 						SetCurrentRoleId(ouid, false); /* Set the outer UserId */
+					else if (GetOuterUserId() != GetSessionUserId() ||
+							 OidIsValid(GetCurrentRoleId()))
+					{
+						/*
+						 * No SET ROLE is active on the QD.  SetSessionUserId()
+						 * does not touch the outer UserId, so drop whatever an
+						 * earlier statement left behind in this QE.
+						 */
+						SetCurrentRoleId(InvalidOid, false);
+					}
 
 					setupQEDtxContext(&TempDtxContextInfo);
 
