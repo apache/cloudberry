@@ -692,9 +692,9 @@ CopyOneRowTo(CopyToState cstate, TupleTableSlot *slot)
 	 * Finish off the row: write it to the destination, and update the count.
 	 * However, if we're in the context of a writable external table, we let
 	 * the caller do it - send the data to its local external source (see
-	 * external_insert() ).
+	 * external_insert() ).  That is COPY_CALLBACK without a data_dest_cb.
 	 */
-	if (cstate->copy_dest != COPY_CALLBACK)
+	if (cstate->copy_dest != COPY_CALLBACK || cstate->data_dest_cb != NULL)
 	{
 		CopySendEndOfRow(cstate);
 	}

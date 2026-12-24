@@ -43,3 +43,6 @@ SELECT test_copy_to_callback('public.test_rls'::pg_catalog.regclass);
 RESET ROLE;
 DROP TABLE public.test_rls;
 DROP ROLE regress_copy_callback_user;
+
+-- A catalog table is on the coordinator, so its COPY is not dispatched.
+SELECT test_copy_to_callback('pg_catalog.gp_id'::pg_catalog.regclass);
