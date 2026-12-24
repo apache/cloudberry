@@ -104,3 +104,12 @@ HINT:  Try the COPY (SELECT ...) TO variant.
 RESET ROLE;
 DROP TABLE public.test_rls;
 DROP ROLE regress_copy_callback_user;
+-- A catalog table is on the coordinator, so its COPY is not dispatched.
+SELECT test_copy_to_callback('pg_catalog.gp_id'::pg_catalog.regclass);
+NOTICE:  COPY TO callback called with data "Cloudberry	-1	-1	-1" and length 19
+NOTICE:  COPY TO callback has processed 1 rows
+ test_copy_to_callback 
+-----------------------
+ 
+(1 row)
+
