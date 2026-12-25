@@ -52,10 +52,6 @@ private:
 	// Used when requesting WorkerRandom for first child before optimization
 	ULONG UlExtractRequestedWorkers(CExpressionHandle &exprhdl, ULONG child_index) const;
 
-	// Extract workers from child distributions (lazy initialization)
-	// Called by PdsDerive on first invocation
-	void ExtractWorkersIfNeeded(CExpressionHandle &exprhdl) const;
-
 	// Compute required redistribute distribution spec for the n-th child
 	// Wraps base class redistribution logic with WorkerRandom
 	CDistributionSpec *PdsRequiredRedistributeParallel(CMemoryPool *mp,
@@ -89,18 +85,8 @@ public:
 
 	//void CreateOptRequests(CMemoryPool *mp) override;
 
-	ULONG UlProbeWorkers(CExpressionHandle &exprhdl) {
-		ExtractWorkersIfNeeded(exprhdl);
-		return UlProbeWorkers();
-	}
-
-	// parallel workers accessors
-	ULONG UlProbeWorkers() const {
-		//GPOS_ASSERT(m_ulProbeWorkers > 0 && "Probe workers not extracted - check ExtractWorkersIfNeeded");
-		return m_ulProbeWorkers;
-	}
+	// parallel workers accessor
 	ULONG UlBuildWorkers() const {
-		//GPOS_ASSERT(m_ulBuildWorkers > 0 && "Build workers not extracted - check ExtractWorkersIfNeeded");
 		return m_ulBuildWorkers;
 	}
 
