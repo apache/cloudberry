@@ -252,7 +252,8 @@ class PgCtlBackendOptions(CmdArgs):
         @param restricted: true if restricting connections
         @param max_connections: connection limit
         """
-        if restricted:  self.append("-c superuser_reserved_connections=%s" % max_connections)
+        if restricted:
+            self.append("-c superuser_reserved_connections=%s -c reserved_connections=0" % max_connections)
         return self
 
 
