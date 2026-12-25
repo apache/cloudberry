@@ -291,6 +291,9 @@ public:
 	static CXform::EXformPromise ExfpExpandJoinOrder(CExpressionHandle &exprhdl,
 													 const CXform *xform);
 
+	// number of workers per segment for a parallel scan of a relation
+	static ULONG UlParallelScanWorkers(const IMDRelation *pmdrel);
+
 	// check if memo contains operations incompatible with parallel execution
 	static BOOL FHasParallelIncompatibleOps(CMemo *pmemo);
 
