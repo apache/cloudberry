@@ -3524,6 +3524,7 @@ create_splitupdate_plan(PlannerInfo *root, SplitUpdatePath *path)
 	ListCell   *lc;
 	int			lastresno;
 	Oid		   *hashFuncs;
+	Oid		   *hashCollations;
 	int			i;
 
 	RelOptInfo *relOptInfo = root->simple_rel_array[path->resultRelation];
@@ -3623,6 +3624,7 @@ create_splitupdate_plan(PlannerInfo *root, SplitUpdatePath *path)
 
 	/* Look up the right hash functions for the hash expressions */
 	hashFuncs = palloc(cdbpolicy->nattrs * sizeof(Oid));
+	hashCollations = palloc(cdbpolicy->nattrs * sizeof(Oid));
 	for (i = 0; i < cdbpolicy->nattrs; i++)
 	{
 		AttrNumber	attnum = cdbpolicy->attrs[i];
@@ -3632,11 +3634,13 @@ create_splitupdate_plan(PlannerInfo *root, SplitUpdatePath *path)
 		opfamily = get_opclass_family(cdbpolicy->opclasses[i]);
 
 		hashFuncs[i] = cdb_hashproc_in_opfamily(opfamily, typeoid);
+		hashCollations[i] = resultDesc->attrs[attnum - 1].attcollation;
 	}
 	splitupdate->numHashAttrs = cdbpolicy->nattrs;
 	splitupdate->hashAttnos = palloc(cdbpolicy->nattrs * sizeof(AttrNumber));
 	memcpy(splitupdate->hashAttnos, cdbpolicy->attrs, cdbpolicy->nattrs * sizeof(AttrNumber));
 	splitupdate->hashFuncs = hashFuncs;
+	splitupdate->hashCollations = hashCollations;
 	splitupdate->numHashSegments = cdbpolicy->numsegments;
 
 	relation_close(resultRel, NoLock);
@@ -3665,6 +3669,7 @@ create_splitmerge_plan(PlannerInfo *root, SplitMergePath *path)
 	ListCell   *lc;
 	int			lastresno;
 	Oid		   *hashFuncs;
+	Oid		   *hashCollations;
 	int			i;
 	int			nrels;
 
@@ -3791,6 +3796,7 @@ create_splitmerge_plan(PlannerInfo *root, SplitMergePath *path)
 
 	/* Look up the right hash functions for the hash expressions */
 	hashFuncs = palloc(cdbpolicy->nattrs * sizeof(Oid));
+	hashCollations = palloc(cdbpolicy->nattrs * sizeof(Oid));
 	for (i = 0; i < cdbpolicy->nattrs; i++)
 	{
 		AttrNumber	attnum = cdbpolicy->attrs[i];
@@ -3800,11 +3806,13 @@ create_splitmerge_plan(PlannerInfo *root, SplitMergePath *path)
 		opfamily = get_opclass_family(cdbpolicy->opclasses[i]);
 
 		hashFuncs[i] = cdb_hashproc_in_opfamily(opfamily, typeoid);
+		hashCollations[i] = resultDesc->attrs[attnum - 1].attcollation;
 	}
 	splitmerge->numHashAttrs = cdbpolicy->nattrs;
 	splitmerge->hashAttnos = palloc(cdbpolicy->nattrs * sizeof(AttrNumber));
 	memcpy(splitmerge->hashAttnos, cdbpolicy->attrs, cdbpolicy->nattrs * sizeof(AttrNumber));
 	splitmerge->hashFuncs = hashFuncs;
+	splitmerge->hashCollations = hashCollations;
 	splitmerge->numHashSegments = cdbpolicy->numsegments;
 
 	splitmerge->resultRelations = path->resultRelations;
@@ -9039,22 +9047,49 @@ cdbpathtoplan_create_motion_plan(PlannerInfo *root,
 	{
 		List	   *hashExprs = NIL;
 		List	   *hashOpfamilies = NIL;
+		List	   *hashCollations = NIL;
+		Oid			relid = InvalidOid;
+
+		/* CREATE TABLE AS has no target relation yet, only a policy. */
+		if (root->parse->resultRelation > 0)
+			relid = planner_rt_fetch(root->parse->resultRelation, root)->relid;
 
 		for (int i = 0; i < path->policy->nattrs; ++i)
 		{
 			AttrNumber	attno = path->policy->attrs[i];
 			Expr	   *expr;
 			Oid			opfamily = get_opclass_family(path->policy->opclasses[i]);
+			Oid			collation;
 
 			expr = list_nth(subpath->pathtarget->exprs, attno - 1);
+			collation = exprCollation((Node *) expr);
+
+			/*
+			 * As in cdbpathlocus_for_insert(): hash with the collation of
+			 * the target column when that is nondeterministic.
+			 */
+			if (OidIsValid(relid))
+			{
+				Oid			atttype;
+				int32		atttypmod;
+				Oid			attcollation;
+
+				get_atttypetypmodcoll(relid, attno, &atttype, &atttypmod,
+									  &attcollation);
+				if (OidIsValid(attcollation) &&
+					!get_collation_isdeterministic(attcollation))
+					collation = attcollation;
+			}
 
 			hashExprs = lappend(hashExprs, expr);
 			hashOpfamilies = lappend_oid(hashOpfamilies, opfamily);
+			hashCollations = lappend_oid(hashCollations, collation);
 		}
 
 		motion = make_hashed_motion(subplan,
 									hashExprs,
 									hashOpfamilies,
+									hashCollations,
 									numHashSegments);
 	}
 	/* Send all tuples to a single process? */
@@ -9136,34 +9171,40 @@ cdbpathtoplan_create_motion_plan(PlannerInfo *root,
 	{
 		List	   *hashExprs;
 		List	   *hashOpfamilies;
+		List	   *hashCollations;
 
 		cdbpathlocus_get_distkey_exprs(path->path.locus,
 									   path->path.parent->relids,
 									   subplan->targetlist,
-									   &hashExprs, &hashOpfamilies);
+									   &hashExprs, &hashOpfamilies,
+									   &hashCollations);
 		if (!hashExprs)
 			elog(ERROR, "could not find hash distribution key expressions in target list");
 
         motion = make_hashed_motion(subplan,
 									hashExprs,
 									hashOpfamilies,
+									hashCollations,
 									numHashSegments);
     }
 	else if (CdbPathLocus_IsHashedWorkers(path->path.locus))
 	{
 		List	   *hashExprs;
 		List	   *hashOpfamilies;
+		List	   *hashCollations;
 
 		cdbpathlocus_get_distkey_exprs(path->path.locus,
 				 					   path->path.parent->relids,
 					       				   subplan->targetlist,
-					       				   &hashExprs, &hashOpfamilies);
+					       				   &hashExprs, &hashOpfamilies,
+									   &hashCollations);
 		if (!hashExprs)
 			elog(ERROR, "could not find hash distribution key expressions in target list");
 
 		motion = make_hashed_motion(subplan,
 				  					hashExprs,
 				  					hashOpfamilies,
+				  					hashCollations,
 				  					numHashSegments);
 	}
 
@@ -9171,6 +9212,7 @@ cdbpathtoplan_create_motion_plan(PlannerInfo *root,
 	else if (CdbPathLocus_IsStrewn(path->path.locus))
 	{
 		motion = make_hashed_motion(subplan,
+									NIL,
 									NIL,
 									NIL,
 									numHashSegments);

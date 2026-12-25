@@ -835,7 +835,8 @@ ExecInitMotion(Motion *node, EState *estate, int eflags)
 		motionstate->cdbhash = makeCdbHash(
 				motionstate->numHashSegments,
 				nkeys,
-				node->hashFuncs);
+				node->hashFuncs,
+				node->hashCollations);
 
 		/*
 		 * Create hash API reference for workers.
@@ -847,7 +848,8 @@ ExecInitMotion(Motion *node, EState *estate, int eflags)
 			motionstate->cdbhashworkers = makeCdbHash(
 					motionstate->numHashSegments * motionstate->parallel_workers,
 					nkeys,
-					node->hashFuncs);
+					node->hashFuncs,
+					node->hashCollations);
 		}
 	}
 
