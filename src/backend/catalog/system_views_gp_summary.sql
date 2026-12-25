@@ -129,9 +129,11 @@ SELECT
     m.n_tup_upd,
     m.n_tup_del,
     m.n_tup_hot_upd,
+    m.n_tup_newpage_upd,
     m.n_live_tup,
     m.n_dead_tup,
     m.n_mod_since_analyze,
+    m.n_ins_since_vacuum,
     s.last_vacuum,
     s.last_autovacuum,
     s.last_analyze,
@@ -352,7 +354,7 @@ CREATE VIEW gp_statio_sys_tables_summary AS
           schemaname ~ '^pg_toast';
 
 CREATE VIEW gp_statio_user_tables_summary AS
-    SELECT * FROM gp_stat_all_tables_summary
+    SELECT * FROM gp_statio_all_tables_summary
     WHERE schemaname NOT IN ('pg_catalog', 'information_schema', 'pg_aoseg') AND
           schemaname !~ '^pg_toast';
 
