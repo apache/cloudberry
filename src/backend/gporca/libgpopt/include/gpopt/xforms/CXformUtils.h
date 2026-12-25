@@ -24,6 +24,7 @@
 #include "gpopt/operators/CLogicalIndexGet.h"
 #include "gpopt/operators/CLogicalIndexOnlyGet.h"
 #include "gpopt/operators/CLogicalJoin.h"
+#include "gpopt/operators/CPhysicalHashJoin.h"
 #include "gpopt/operators/CPhysicalJoin.h"
 #include "gpopt/operators/CPredicateUtils.h"
 #include "gpopt/optimizer/COptimizerConfig.h"
@@ -664,6 +665,15 @@ CXformUtils::AddHashOrMergeJoinAlternative(
 	T *op =
 		GPOS_NEW(mp) T(mp, pdrgpexprOuter, pdrgpexprInner, opfamilies,
 					   is_hash_join_null_aware, popLogicalJoin->OriginXform());
+	// An inner hash join needs DPE for the partitioned tables in its outer child. If
+	// this is only impossible for one child, then the join with swapped children is
+	// a valid alternative. Otherwise, we may need a plan without DPE.
+	if (COperator::EopPhysicalInnerHashJoin == op->Eopid() &&
+		(*pexprJoin)[0]->DerivePartitionInfo()->MayBlockDPE() &&
+		(*pexprJoin)[1]->DerivePartitionInfo()->MayBlockDPE())
+	{
+		CPhysicalHashJoin::PopConvert(op)->AddRequestWithoutDPE();
+	}
 	CExpression *pexprResult = GPOS_NEW(mp)
 		CExpression(mp, op, (*pexprJoin)[0], (*pexprJoin)[1], (*pexprJoin)[2]);
 	if (!CHintUtils::SatisfiesJoinTypeHints(
