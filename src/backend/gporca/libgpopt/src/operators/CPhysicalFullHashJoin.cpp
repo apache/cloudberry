@@ -14,6 +14,7 @@
 #include "gpos/base.h"
 
 #include "gpopt/base/CDistributionSpecHashed.h"
+#include "gpopt/base/CDistributionSpecRandom.h"
 #include "gpopt/base/CUtils.h"
 #include "gpopt/operators/CExpressionHandle.h"
 #include "gpopt/operators/CPhysical.h"
@@ -86,44 +87,40 @@ CPhysicalFullHashJoin::PdsDerive(CMemoryPool *mp,
 		CDistributionSpecHashed *pdshashedRight =
 			CDistributionSpecHashed::PdsConvert(pdsRight);
 
-		CDistributionSpecHashed *combined_hashed_spec = nullptr;
-		if (FSelfJoinWithMatchingJoinKeys(mp, exprhdl))
+		// both sides are nullable
+		CDistributionSpecHashed *pdshashedLeftCopy =
+			pdshashedLeft->PdshashedNullExtended(mp);
+		CDistributionSpecHashed *pdshashedRightCopy =
+			pdshashedRight->PdshashedNullExtended(mp);
+
+		if (nullptr == pdshashedLeftCopy && nullptr == pdshashedRightCopy)
 		{
-			// A self join on distributed spec columns will preserve the colocated
-			// nulls.
-			combined_hashed_spec = pdshashedRight->Combine(mp, pdshashedLeft);
-			if (nullptr != combined_hashed_spec)
-			{
-				return combined_hashed_spec;
-			}
+			return GPOS_NEW(mp) CDistributionSpecRandom();
+		}
+		if (nullptr == pdshashedLeftCopy)
+		{
+			return pdshashedRightCopy;
+		}
+		if (nullptr == pdshashedRightCopy)
+		{
+			return pdshashedLeftCopy;
 		}
 
-		CDistributionSpecHashed *pdshashedLeftCopy =
-			pdshashedLeft->Copy(mp, false);
 		if (pdshashedLeft->IsCoveredBy(PdrgpexprOuterKeys()) &&
 			pdshashedRight->IsCoveredBy(PdrgpexprInnerKeys()))
 		{
 			// If both sides are hashed on subsets of hash join keys, join's output is
 			// distributed on the right spec or (equivalently) on the left spec. So we
-			// create a new spec and mark outer and inner as equivalent. Since both
-			// sides are nullable, the combined spec's nulls aren't colocated.
-
-			CDistributionSpecHashed *pdshashedRightCopy =
-				pdshashedRight->Copy(mp, false);
-			combined_hashed_spec =
+			// create a new spec and mark outer and inner as equivalent.
+			CDistributionSpecHashed *combined_hashed_spec =
 				pdshashedLeftCopy->Combine(mp, pdshashedRightCopy);
-			pdshashedRightCopy->Release();
-		}
-
-		if (nullptr != combined_hashed_spec)
-		{
 			pdshashedLeftCopy->Release();
+			pdshashedRightCopy->Release();
 			return combined_hashed_spec;
 		}
-		else
-		{
-			return pdshashedLeftCopy;
-		}
+
+		pdshashedRightCopy->Release();
+		return pdshashedLeftCopy;
 	}
 
 	// We don't expect the right child to deliver tainted replicated

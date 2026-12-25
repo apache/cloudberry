@@ -21,6 +21,7 @@
 #include "gpopt/operators/CPhysicalMotionBroadcast.h"
 #include "gpopt/operators/CPhysicalMotionHashDistribute.h"
 #include "gpopt/operators/CPredicateUtils.h"
+#include "gpopt/operators/CScalarCast.h"
 #include "gpopt/operators/CScalarIdent.h"
 #include "naucrates/dxl/xml/dxltokens.h"
 #include "naucrates/traceflags/traceflags.h"
@@ -844,6 +845,41 @@ CDistributionSpecHashed::Copy(CMemoryPool *mp, BOOL fNullsColocated)
 
 	return result;
 }
+
+//---------------------------------------------------------------------------
+//	@function:
+//		CDistributionSpecHashed::PdshashedNullExtended
+//
+//	@doc:
+//		Copy of the spec of an outer join's child, for the output of the join.
+//		The rows that the join adds for unmatched rows of the other child have
+//		NULLs for the columns of this child, and can be on any segment. That is
+//		a spec without colocated NULLs, but only if the hashed expressions are
+//		NULL for these rows. This isn't true for e.g. COALESCE(a, 1), so accept
+//		only columns and their casts, if the cast of NULL is NULL.
+//
+//---------------------------------------------------------------------------
+CDistributionSpecHashed *
+CDistributionSpecHashed::PdshashedNullExtended(CMemoryPool *mp)
+{
+	for (CDistributionSpecHashed *pds = this; nullptr != pds;
+		 pds = pds->m_pdshashedEquiv)
+	{
+		for (ULONG ul = 0; ul < pds->m_pdrgpexpr->Size(); ul++)
+		{
+			CExpression *pexpr = (*pds->m_pdrgpexpr)[ul];
+			if (!CUtils::FScalarIdent(pexpr) &&
+				!(CScalarIdent::FCastedScId(pexpr) &&
+				  CScalarCast::PopConvert(pexpr->Pop())->FNullOnNullInput()))
+			{
+				return nullptr;
+			}
+		}
+	}
+
+	return Copy(mp, false /*fNullsColocated*/);
+}
+
 //---------------------------------------------------------------------------
 //	@function:
 //		CDistributionSpecHashed::OsPrint

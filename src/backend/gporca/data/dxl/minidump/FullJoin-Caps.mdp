@@ -232,7 +232,7 @@ explain select * from edges e1 full outer join edges e2 on (e1.grp = e2.grp and 
         </dxl:And>
       </dxl:LogicalJoin>
     </dxl:Query>
-    <dxl:Plan Id="0" SpaceSize="76">
+    <dxl:Plan Id="0" SpaceSize="50">
       <dxl:GatherMotion InputSegments="0,1,2" OutputSegments="-1">
         <dxl:Properties>
           <dxl:Cost StartupCost="0" TotalCost="862.001259" Rows="3.000000" Width="24"/>

@@ -522,9 +522,12 @@ CPhysicalUnionAll::PdshashedDerive(CMemoryPool *mp,
 	CDistributionSpecHashed *pdsHashed = pdsHashedFirstChild;
 	while (pdsHashed && nullptr == pdrgpulOuter)
 	{
-		pdrgpulOuter = PdrgpulMap(
-			mp, CDistributionSpecHashed::PdsConvert(pdsHashed)->Pdrgpexpr(),
-			0 /*child_index*/);
+		// PdsMatching() says that NULLs are colocated
+		if (pdsHashed->FNullsColocated())
+		{
+			pdrgpulOuter = PdrgpulMap(mp, pdsHashed->Pdrgpexpr(),
+									  0 /*child_index*/);
+		}
 		pdsHashed = pdsHashed->PdshashedEquiv();
 	}
 	if (nullptr == pdrgpulOuter)
@@ -549,8 +552,9 @@ CPhysicalUnionAll::PdshashedDerive(CMemoryPool *mp,
 							   ->Pdrgpexpr(),
 						   ulChild);
 			// match mapped column positions of current child with outer child
-			equi_hash_spec_matches =
-				(nullptr != pdrgpulChild) && Equals(pdrgpulOuter, pdrgpulChild);
+			equi_hash_spec_matches = pdsChildHashed->FNullsColocated() &&
+									 (nullptr != pdrgpulChild) &&
+									 Equals(pdrgpulOuter, pdrgpulChild);
 			CRefCount::SafeRelease(pdrgpulChild);
 			pdsChildHashed = pdsChildHashed->PdshashedEquiv();
 		}
@@ -768,30 +772,23 @@ CPhysicalUnionAll::PdrgpulMap(CMemoryPool *mp, CExpressionArray *pdrgpexpr,
 
 	CColRefArray *colref_array = (*PdrgpdrgpcrInput())[child_index];
 	const ULONG ulExprs = pdrgpexpr->Size();
-	const ULONG num_cols = colref_array->Size();
 	ULongPtrArray *pdrgpul = GPOS_NEW(mp) ULongPtrArray(mp);
 	for (ULONG ulExpr = 0; ulExpr < ulExprs; ulExpr++)
 	{
 		CExpression *pexpr = (*pdrgpexpr)[ulExpr];
-		if (COperator::EopScalarIdent != pexpr->Pop()->Eopid())
+		ULONG ulCol = gpos::ulong_max;
+		if (COperator::EopScalarIdent == pexpr->Pop()->Eopid())
 		{
-			continue;
+			ulCol = colref_array->IndexOf(
+				CScalarIdent::PopConvert(pexpr->Pop())->Pcr());
 		}
-		const CColRef *colref = CScalarIdent::PopConvert(pexpr->Pop())->Pcr();
-		for (ULONG ulCol = 0; ulCol < num_cols; ulCol++)
+		if (gpos::ulong_max == ulCol)
 		{
-			if ((*colref_array)[ulCol] == colref)
-			{
-				pdrgpul->Append(GPOS_NEW(mp) ULONG(ulCol));
-			}
+			// mapping failed, the result isn't hashed by only a part of the key
+			pdrgpul->Release();
+			return nullptr;
 		}
-	}
-
-	if (0 == pdrgpul->Size())
-	{
-		// mapping failed
-		pdrgpul->Release();
-		pdrgpul = nullptr;
+		pdrgpul->Append(GPOS_NEW(mp) ULONG(ulCol));
 	}
 
 	return pdrgpul;

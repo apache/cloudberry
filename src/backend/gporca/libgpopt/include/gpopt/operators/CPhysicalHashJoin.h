@@ -57,9 +57,24 @@ protected:
 
 	// helper for deriving hash join distribution from hashed children
 	CDistributionSpec *PdsDeriveFromHashedChildren(
-		CMemoryPool *mp, CExpressionHandle &exprhdl,
-		CDistributionSpec *pdsOuter, CDistributionSpec *pdsInner) const;
+		CMemoryPool *mp, CDistributionSpec *pdsOuter,
+		CDistributionSpec *pdsInner) const;
 
+	// do the children have to deliver colocated NULLs?
+	BOOL
+	FNeedsNullsColocated() const
+	{
+		return m_is_null_aware ||
+			   (COperator::EopPhysicalLeftOuterHashJoin != Eopid() &&
+				COperator::EopPhysicalRightOuterHashJoin != Eopid() &&
+				COperator::EopPhysicalFullHashJoin != Eopid());
+	}
+
+	BOOL
+	IsNullAware() const
+	{
+		return m_is_null_aware;
+	}
 
 	// compute required hashed distribution from the n-th child
 	CDistributionSpecHashed *PdshashedRequired(CMemoryPool *mp,
@@ -75,9 +90,6 @@ protected:
 
 	// create the set of redistribute requests to send to first hash join child
 	void CreateHashRedistributeRequests(CMemoryPool *mp);
-
-	BOOL FSelfJoinWithMatchingJoinKeys(CMemoryPool *mp,
-									   CExpressionHandle &exprhdl) const;
 
 private:
 	// create (non-singleton, replicate) optimization request
