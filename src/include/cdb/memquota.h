@@ -44,13 +44,18 @@ extern bool						*gp_resmanager_print_operator_memory_limits;
 #define LogResManagerMemory() (*gp_log_resmanager_memory == true)
 #define ResManagerPrintOperatorMemoryLimits() (*gp_resmanager_print_operator_memory_limits == true)
 
-extern void PolicyAutoAssignOperatorMemoryKB(PlannedStmt *stmt, uint64 memoryAvailable);
-extern void PolicyEagerFreeAssignOperatorMemoryKB(PlannedStmt *stmt, uint64 memoryAvailable);
+extern void PolicyAutoAssignOperatorMemoryKB(PlannedStmt *stmt, uint64 memoryAvailable, int eflags);
+extern void PolicyEagerFreeAssignOperatorMemoryKB(PlannedStmt *stmt, uint64 memoryAvailable, int eflags);
 
 /**
  * Inverse for explain analyze.
  */
-extern uint64 PolicyAutoStatementMemForNoSpill(PlannedStmt *stmt, uint64 minOperatorMemKB);
+extern uint64 PolicyAutoStatementMemForNoSpill(PlannedStmt *stmt, uint64 minOperatorMemKB, int eflags);
+
+#ifdef USE_ASSERT_CHECKING
+struct QueryDesc;
+extern void AssertOperatorMemoryLifetimes(struct QueryDesc *queryDesc);
+#endif
 
 /**
  * Is result node memory intensive?
