@@ -423,6 +423,7 @@ ExecHashJoinImpl(PlanState *pstate, bool parallel)
 				 * a NULL key on the inner side
 				 */
 				hashNode->hs_quit_if_hashkeys_null = (node->js.jointype == JOIN_LASJ_NOTIN);
+				hashNode->hs_hashkeys_null = false;
 
 				/*
 				 * Execute the Hash node, to build the hash table.  If using
@@ -551,6 +552,14 @@ ExecHashJoinImpl(PlanState *pstate, bool parallel)
 				/* FALL THRU */
 
 			case HJ_NEED_NEW_OUTER:
+
+				/*
+				 * A rescan may reuse the hash table. If a LASJ_NOTIN found a
+				 * null on the inner side, then the table is incomplete, and
+				 * the result is still empty.
+				 */
+				if (node->js.jointype == JOIN_LASJ_NOTIN && hashNode->hs_hashkeys_null)
+					return NULL;
 
 				/* For a rescannable hash table we might need to reload batch 0 during rescan */
 				if (hashtable->curbatch == -1 && !hashtable->first_pass)
