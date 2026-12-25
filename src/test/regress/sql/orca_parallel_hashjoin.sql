@@ -8,7 +8,7 @@
 -- optimizer_discard_redistribute_hashjoin.
 --
 -- All GUCs are set locally in this file; the plans must stay stable with
--- 3 segments and max_parallel_workers_per_gather = 2.
+-- 3 segments and max_parallel_workers_per_gather = 2 (4 where set).
 --
 create schema orca_parallel_hashjoin;
 set search_path = orca_parallel_hashjoin, public;
@@ -98,6 +98,22 @@ select count(*) from phj_w4;
 explain (costs off)
 select count(*) from phj_large l join phj_w4 w on l.c = w.a;
 select count(*) from phj_large l join phj_w4 w on l.c = w.a;
+
+--
+-- a parallel hash join is costed with the workers of its own slice, not with
+-- the workers of the scan below a motion on the probe side: the hash table is
+-- built on phj_w4, which is distributed on the join key, and only phj_w2 is
+-- moved, although it is scanned by fewer workers
+--
+create table phj_w2 (c int, d int)
+with (parallel_workers = 2) distributed by (d);
+insert into phj_w2 select i % 1000, i from generate_series(1, 10000) i;
+analyze phj_w2;
+set max_parallel_workers_per_gather = 4;
+explain (costs off)
+select count(*) from phj_w4 join phj_w2 on phj_w4.a = phj_w2.c;
+select count(*) from phj_w4 join phj_w2 on phj_w4.a = phj_w2.c;
+set max_parallel_workers_per_gather = 2;
 
 --
 -- optimizer_enable_parallel_hashjoin = off leaves the serial hash joins
