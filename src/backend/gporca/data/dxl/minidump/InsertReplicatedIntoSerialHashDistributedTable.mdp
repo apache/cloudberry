@@ -3,8 +3,8 @@
  <dxl:Comment><![CDATA[
 Objective: Inserting from a replicated table into a hash table distributed by a
 serial column should execute on a single segment and redistribute to other
-segments. Serial column uses volatile function nextval() which produces a
-tainted replicated distribution.
+segments. Serial column uses volatile function nextval(), so it is computed on
+one segment only.
 
 CREATE TABLE replicated_table(val1 VARCHAR, val2 VARCHAR) DISTRIBUTED REPLICATED;
 INSERT INTO replicated_table SELECT random()::text AS val1, random()::text AS val2 FROM generate_series(1, 100);
@@ -370,7 +370,7 @@ EXPLAIN (COSTS OFF) INSERT INTO distributed_table (val1, val2) SELECT val1, val2
             </dxl:HashExprList>
             <dxl:Result>
               <dxl:Properties>
-                <dxl:Cost StartupCost="0" TotalCost="431.023208" Rows="300.000000" Width="24"/>
+                <dxl:Cost StartupCost="0" TotalCost="431.023208" Rows="100.000000" Width="24"/>
               </dxl:Properties>
               <dxl:ProjList>
                 <dxl:ProjElem ColId="0" Alias="val1">
@@ -387,7 +387,7 @@ EXPLAIN (COSTS OFF) INSERT INTO distributed_table (val1, val2) SELECT val1, val2
               <dxl:OneTimeFilter/>
               <dxl:Result>
                 <dxl:Properties>
-                  <dxl:Cost StartupCost="0" TotalCost="431.023208" Rows="300.000000" Width="24"/>
+                  <dxl:Cost StartupCost="0" TotalCost="431.023208" Rows="100.000000" Width="24"/>
                 </dxl:Properties>
                 <dxl:ProjList>
                   <dxl:ProjElem ColId="9" Alias="_etl_id">

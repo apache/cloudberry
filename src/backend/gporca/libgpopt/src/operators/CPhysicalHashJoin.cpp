@@ -505,16 +505,25 @@ CPhysicalHashJoin::PdsDeriveForOuterJoin(CMemoryPool *mp,
 	}
 
 	CDistributionSpec *pds;
-	if (CDistributionSpec::EdtStrictReplicated == pdsOuter->Edt() ||
-		CDistributionSpec::EdtUniversal == pdsOuter->Edt())
+	if ((CDistributionSpec::EdtStrictReplicated == pdsOuter->Edt() ||
+		 CDistributionSpec::EdtUniversal == pdsOuter->Edt()) &&
+		CDistributionSpec::EdtUniversal != pdsInner->Edt())
 	{
-		// if outer is replicated/universal, return inner distribution
+		// if outer is replicated/universal and inner is not universal, return inner
+		// distribution
 		pds = pdsInner;
 	}
 	else
 	{
 		// otherwise, return outer distribution
 		pds = pdsOuter;
+	}
+
+	CDistributionSpec *pdsVolatile =
+		PdsVolatileOnReplicated(mp, exprhdl, pds, 2 /*child_index*/);
+	if (nullptr != pdsVolatile)
+	{
+		return pdsVolatile;
 	}
 
 	if (CDistributionSpec::EdtHashed == pds->Edt())

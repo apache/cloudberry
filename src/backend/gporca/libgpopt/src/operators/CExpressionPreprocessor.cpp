@@ -2460,6 +2460,18 @@ CExpressionPreprocessor::PexprPruneUnusedComputedColsRecursive(
 		pcrsReqd->Include(CLogical::PopConvert(pop)->PcrsLocalUsed());
 		// columns containing set-returning functions are needed for correct query results
 		pcrsReqd->Union(pcrsSetReturningFunction);
+		// volatile functions must run even if their result is not used, see
+		// remove_unused_subquery_outputs() for the same rule in the planner
+		for (ULONG ul = 0; ul < pexprProjList->Arity(); ul++)
+		{
+			CExpression *pexprPrEl = (*pexprProjList)[ul];
+			if (IMDFunction::EfsVolatile ==
+				pexprPrEl->DeriveScalarFunctionProperties()->Efs())
+			{
+				pcrsReqd->Include(
+					CScalarProjectElement::PopConvert(pexprPrEl->Pop())->Pcr());
+			}
+		}
 
 		CColRefSet *pcrsUnusedLocal = GPOS_NEW(mp) CColRefSet(mp);
 		pcrsUnusedLocal->Include(pcrsDefined);
@@ -3340,11 +3352,8 @@ CExpressionPreprocessor::PexprTransposeSelectAndProject(CMemoryPool *mp,
 				return pexpr;
 			}
 
-			CExpressionHandle exprhdl(mp);
-			exprhdl.Attach(pprojexpr);
-			exprhdl.DeriveProps(nullptr /*pdpctxt*/);
-
-			if (exprhdl.FChildrenHaveVolatileFunc())
+			if (IMDFunction::EfsVolatile ==
+				pprojexpr->DeriveScalarFunctionProperties()->Efs())
 			{
 				// Bail if project expression contains a volatile function
 				pdrgpexpr->Release();

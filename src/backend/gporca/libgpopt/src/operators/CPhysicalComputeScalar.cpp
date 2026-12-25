@@ -233,7 +233,15 @@ CPhysicalComputeScalar::PdsRequired(CMemoryPool *mp, CExpressionHandle &exprhdl,
 		return GPOS_NEW(mp) CDistributionSpecRandom();
 	}
 
-	if (0 == ulOptReq)
+	// a volatile function must run once per row, so a row must not be copied to
+	// other segments below it
+	const BOOL fVolatileBelowBroadcast =
+		(CDistributionSpec::EdtReplicated == edtRequired ||
+		 CDistributionSpec::EdtStrictReplicated == edtRequired) &&
+		IMDFunction::EfsVolatile ==
+			exprhdl.DeriveScalarFunctionProperties(1)->Efs();
+
+	if (0 == ulOptReq || fVolatileBelowBroadcast)
 	{
 		// Req0: required distribution will be enforced on top of ComputeScalar
 		return GPOS_NEW(mp) CDistributionSpecAny(this->Eopid());
@@ -356,12 +364,11 @@ CPhysicalComputeScalar::PdsDerive(CMemoryPool *mp,
 {
 	CDistributionSpec *pds = exprhdl.Pdpplan(0 /*child_index*/)->Pds();
 
-	if (CDistributionSpec::EdtStrictReplicated == pds->Edt() &&
-		IMDFunction::EfsVolatile ==
-			exprhdl.DeriveScalarFunctionProperties(1)->Efs())
+	CDistributionSpec *pdsVolatile =
+		PdsVolatileOnReplicated(mp, exprhdl, pds, 1 /*child_index*/);
+	if (nullptr != pdsVolatile)
 	{
-		return GPOS_NEW(mp) CDistributionSpecReplicated(
-			CDistributionSpec::EdtTaintedReplicated);
+		return pdsVolatile;
 	}
 
 	if (CDistributionSpec::EdtUniversal == pds->Edt() &&
@@ -395,20 +402,7 @@ CRewindabilitySpec *
 CPhysicalComputeScalar::PrsDerive(CMemoryPool *mp,
 								  CExpressionHandle &exprhdl) const
 {
-	CRewindabilitySpec *prsChild = PrsDerivePassThruOuter(mp, exprhdl);
-
-	if (exprhdl.DeriveHasNonScalarFunction(1) ||
-		IMDFunction::EfsVolatile ==
-			exprhdl.DeriveScalarFunctionProperties(1)->Efs())
-	{
-		// ComputeScalar is not rewindable if it has non-scalar/volatile functions in project list
-		CRewindabilitySpec *prs = GPOS_NEW(mp) CRewindabilitySpec(
-			CRewindabilitySpec::ErtRescannable, prsChild->Emht());
-		prsChild->Release();
-		return prs;
-	}
-
-	return prsChild;
+	return PrsDeriveProjList(mp, exprhdl);
 }
 
 

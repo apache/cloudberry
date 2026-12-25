@@ -100,6 +100,13 @@ CXformPushJoinBelowUnionAll::Transform(CXformContext *pxfctxt,
 		isLeftChildUnion = false;
 	}
 
+	// each join below the union all computes the other child again
+	if (IMDFunction::EfsVolatile ==
+		pexprOther->DeriveFunctionProperties()->Efs())
+	{
+		return;
+	}
+
 	CLogicalUnionAll *popUnionAll =
 		CLogicalUnionAll::PopConvert(pexprUnionAll->Pop());
 	CColRef2dArray *union_input_columns = popUnionAll->PdrgpdrgpcrInput();

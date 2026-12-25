@@ -59,6 +59,17 @@ CNormalizer::FPushThruOuterChild(CExpression *pexprLogical)
 }
 
 
+// A predicate with a subquery becomes a join. Volatile functions in the project
+// list must not run only for the rows that it selects, so don't push it below them.
+// The planner never pushes predicates with subplans, see qual_is_pushdown_safe().
+static BOOL
+FSubqueryAboveVolatile(CExpression *pexprPrL, CExpression *pexprPred)
+{
+	return pexprPred->DeriveHasSubquery() &&
+		   IMDFunction::EfsVolatile ==
+			   pexprPrL->DeriveScalarFunctionProperties()->Efs();
+}
+
 //---------------------------------------------------------------------------
 //	@function:
 //		CNormalizer::FPushableThruSeqPrjChild
@@ -81,7 +92,8 @@ CNormalizer::FPushableThruSeqPrjChild(CExpression *pexprSeqPrj,
 		CLogicalSequenceProject::PopConvert(pexprSeqPrj->Pop())->Pds();
 
 	BOOL fPushable = false;
-	if (CDistributionSpec::EdtHashed == pds->Edt())
+	if (CDistributionSpec::EdtHashed == pds->Edt() &&
+		!FSubqueryAboveVolatile((*pexprSeqPrj)[1], pexprPred))
 	{
 		GPOS_ASSERT(nullptr ==
 					CDistributionSpecHashed::PdsConvert(pds)->PdshashedEquiv());
@@ -661,10 +673,23 @@ CNormalizer::PushThruUnaryWithScalarChild(CMemoryPool *mp,
 	// break scalar expression to conjuncts
 	CExpressionArray *pdrgpexprConjuncts =
 		CPredicateUtils::PdrgpexprConjuncts(mp, pexprConj);
-
-	PushThru(mp, pexprLogicalChild, pdrgpexprConjuncts, &pexprNewLogicalChild,
-			 &pdrgpexprUnpushable);
+	CExpressionArray *pdrgpexprBelow = GPOS_NEW(mp) CExpressionArray(mp);
+	CExpressionArray *pdrgpexprAbove = GPOS_NEW(mp) CExpressionArray(mp);
+	for (ULONG ul = 0; ul < pdrgpexprConjuncts->Size(); ul++)
+	{
+		CExpression *pexprPred = (*pdrgpexprConjuncts)[ul];
+		pexprPred->AddRef();
+		(FSubqueryAboveVolatile(pexprScalarChild, pexprPred) ? pdrgpexprAbove
+															 : pdrgpexprBelow)
+			->Append(pexprPred);
+	}
 	pdrgpexprConjuncts->Release();
+
+	PushThru(mp, pexprLogicalChild, pdrgpexprBelow, &pexprNewLogicalChild,
+			 &pdrgpexprUnpushable);
+	pdrgpexprBelow->Release();
+	CUtils::AddRefAppend(pdrgpexprUnpushable, pdrgpexprAbove);
+	pdrgpexprAbove->Release();
 
 	// create a new logical expression based on recursion results
 	COperator *pop = pexprLogical->Pop();
@@ -1424,12 +1449,14 @@ CNormalizer::PexprPullUpProjectElements(
 
 		// a proj elem can be pulled up only if the defined column is not in
 		// pcrsUsed and its used columns are in pcrOutput
-		// NB we don't pull up projections that call set-returning functions
+		// NB we don't pull up projections that call set-returning or volatile functions
 		pexprPrEl->AddRef();
 
 		if (!pcrsUsed->FMember(pcrDefined) &&
 			pcrsOutput->ContainsAll(pcrsUsedByProjElem) &&
-			!pexprPrEl->DeriveHasNonScalarFunction())
+			!pexprPrEl->DeriveHasNonScalarFunction() &&
+			IMDFunction::EfsVolatile !=
+				pexprPrEl->DeriveScalarFunctionProperties()->Efs())
 		{
 			pdrgpexprPrElPullUp->Append(pexprPrEl);
 		}

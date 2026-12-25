@@ -228,6 +228,8 @@ CTranslatorExprToDXL::CTranslatorExprToDXL(CMemoryPool *mp,
 
 	m_phmcrdxlnIndexLookup = GPOS_NEW(m_mp) ColRefToDXLNodeMap(m_mp);
 
+	m_pcrsVolatileSubplans = GPOS_NEW(m_mp) CColRefSet(m_mp);
+
 	if (fInitColumnFactory)
 	{
 		// get column factory from optimizer context object
@@ -249,6 +251,7 @@ CTranslatorExprToDXL::~CTranslatorExprToDXL()
 	CRefCount::SafeRelease(m_pdrgpiSegments);
 	m_phmcrdxln->Release();
 	m_phmcrdxlnIndexLookup->Release();
+	m_pcrsVolatileSubplans->Release();
 	CRefCount::SafeRelease(m_pdpplan);
 }
 
@@ -3635,6 +3638,37 @@ CTranslatorExprToDXL::PdxlnResultFromConstTableGet(
 
 //---------------------------------------------------------------------------
 //	@function:
+//		CTranslatorExprToDXL::PcrsWithVolatileCols
+//
+//	@doc:
+//		The given columns plus those of the project list with volatile functions,
+//		which must be computed even if their result isn't used. The functions can
+//		also be in a subplan. Then the project list only has the subplan's column.
+//
+//---------------------------------------------------------------------------
+CColRefSet *
+CTranslatorExprToDXL::PcrsWithVolatileCols(
+	const CColRefSet *pcrs, const CExpression *pexprProjList) const
+{
+	CColRefSet *pcrsOutput = GPOS_NEW(m_mp) CColRefSet(m_mp, *pcrs);
+	for (ULONG ul = 0; nullptr != pexprProjList && ul < pexprProjList->Arity();
+		 ul++)
+	{
+		CExpression *pexprPrE = (*pexprProjList)[ul];
+		if (IMDFunction::EfsVolatile ==
+				pexprPrE->DeriveScalarFunctionProperties()->Efs() ||
+			!pexprPrE->DeriveUsedColumns()->IsDisjoint(m_pcrsVolatileSubplans))
+		{
+			pcrsOutput->Include(
+				CScalarProjectElement::PopConvert(pexprPrE->Pop())->Pcr());
+		}
+	}
+
+	return pcrsOutput;
+}
+
+//---------------------------------------------------------------------------
+//	@function:
 //		CTranslatorExprToDXL::PdxlnComputeScalar
 //
 //	@doc:
@@ -3659,7 +3693,7 @@ CTranslatorExprToDXL::PdxlnComputeScalar(
 
 	// compute required columns
 	GPOS_ASSERT(nullptr != pexprComputeScalar->Prpp());
-	CColRefSet *pcrsOutput = pexprComputeScalar->Prpp()->PcrsRequired();
+	CColRefSet *pcrsRequired = pexprComputeScalar->Prpp()->PcrsRequired();
 
 	// iterate the columns in the projection list, add the columns containing
 	// set-returning functions to the output columns
@@ -3675,9 +3709,12 @@ CTranslatorExprToDXL::PdxlnComputeScalar(
 		{
 			CScalarProjectElement *popScPrE =
 				CScalarProjectElement::PopConvert(pexprPrE->Pop());
-			pcrsOutput->Include(popScPrE->Pcr());
+			pcrsRequired->Include(popScPrE->Pcr());
 		}
 	}
+
+	CColRefSet *pcrsOutput =
+		PcrsWithVolatileCols(pcrsRequired, pexprProjList);
 
 	// translate project list expression
 	CDXLNode *pdxlnPrL = nullptr;
@@ -3689,6 +3726,7 @@ CTranslatorExprToDXL::PdxlnComputeScalar(
 	{
 		pdxlnPrL = PdxlnProjList(pexprProjList, pcrsOutput, colref_array);
 	}
+	pcrsOutput->Release();
 
 	// construct a result node
 	CDXLNode *pdxlnResult =
@@ -3857,9 +3895,13 @@ CTranslatorExprToDXL::PdxlnAggregate(CExpression *pexprAgg,
 	GPOS_ASSERT(nullptr != pexprAgg->Prpp());
 	CColRefSet *pcrsRequired = pexprAgg->Prpp()->PcrsRequired();
 
+	CColRefSet *pcrsOutput =
+		PcrsWithVolatileCols(pcrsRequired, pexprProjList);
+
 	// translate project list expression
 	CDXLNode *proj_list_dxlnode =
-		PdxlnProjList(pexprProjList, pcrsRequired, colref_array);
+		PdxlnProjList(pexprProjList, pcrsOutput, colref_array);
+	pcrsOutput->Release();
 
 	// mark the aggregates with ORDER BY whose input the scalar aggregate
 	// required to be sorted, see CPhysicalScalarAgg::PosPresorted
@@ -4780,6 +4822,16 @@ CTranslatorExprToDXL::PdxlnCorrelatedNLJoin(
 	}
 
 	COperator::EOperatorId op_id = pexpr->Pop()->Eopid();
+
+	if (IMDFunction::EfsVolatile ==
+			pexprInnerChild->DeriveFunctionProperties()->Efs() ||
+		IMDFunction::EfsVolatile ==
+			pexprScalar->DeriveScalarFunctionProperties()->Efs())
+	{
+		m_pcrsVolatileSubplans->Include(
+			CPhysicalNLJoin::PopConvert(pexpr->Pop())->PdrgPcrInner());
+	}
+
 	CDXLNode *pdxlnCond = nullptr;
 
 	// Create a subplan with a Boolean from the inner child if we have a Const True as a join condition.
@@ -7356,8 +7408,8 @@ CTranslatorExprToDXL::PdxlnWindow(CExpression *pexprSeqPrj,
 		pulNonGatherMotions, pfDML, false /*fRemap*/, false /*fRoot*/);
 
 	GPOS_ASSERT(nullptr != pexprSeqPrj->Prpp());
-	CColRefSet *pcrsOutput = GPOS_NEW(m_mp) CColRefSet(m_mp);
-	pcrsOutput->Include(pexprSeqPrj->Prpp()->PcrsRequired());
+	CColRefSet *pcrsOutput = PcrsWithVolatileCols(
+		pexprSeqPrj->Prpp()->PcrsRequired(), (*pexprSeqPrj)[1]);
 	if (nullptr != pdrgpexprPartCol)
 	{
 		CColRefSet *pcrs = CUtils::PcrsExtractColumns(m_mp, pdrgpexprPartCol);
@@ -8216,9 +8268,21 @@ CTranslatorExprToDXL::PdxlnProjList(const CExpression *pexprProjList,
 
 	// add required columns to the project list
 	CColRefArray *pdrgpcrCopy = GPOS_NEW(m_mp) CColRefArray(m_mp);
-	pdrgpcrCopy->AppendArray(colref_array);
 	CColRefSet *pcrsOutput = GPOS_NEW(m_mp) CColRefSet(m_mp);
-	pcrsOutput->Include(colref_array);
+	CColRefSet *pcrsVolatile =
+		PcrsWithVolatileCols(pcrsOutput, pexprProjList);
+	for (ULONG ul = 0; ul < colref_array->Size(); ul++)
+	{
+		CColRef *colref = (*colref_array)[ul];
+		// compute volatile functions only once, PdxlnRemapOutputColumns() adds a
+		// Result with the duplicates
+		if (!pcrsOutput->FMember(colref) || !pcrsVolatile->FMember(colref))
+		{
+			pdrgpcrCopy->Append(colref);
+		}
+		pcrsOutput->Include(colref);
+	}
+	pcrsVolatile->Release();
 	CColRefSetIter crsi(*pcrsRequired);
 	while (crsi.Advance())
 	{
@@ -8282,10 +8346,26 @@ CTranslatorExprToDXL::PdxlnProjList(const CExpression *pexprProjList,
 
 	if (nullptr != pexprProjList)
 	{
+		// can_replace_tlist() removes unused columns later, but not if there are
+		// volatile functions
+		CColRefSet *pcrsNone = GPOS_NEW(m_mp) CColRefSet(m_mp);
+		CColRefSet *pcrsVolatile =
+			PcrsWithVolatileCols(pcrsNone, pexprProjList);
+		const BOOL fSkipUnused = 0 < pcrsVolatile->Size();
+		pcrsVolatile->Release();
+		pcrsNone->Release();
+
 		// translate defined columns from project list
 		for (ULONG ul = 0; ul < pexprProjList->Arity(); ul++)
 		{
 			CExpression *pexprProjElem = (*pexprProjList)[ul];
+			if (fSkipUnused &&
+				!pcrsRequired->FMember(CScalarProjectElement::PopConvert(
+										   pexprProjElem->Pop())
+										   ->Pcr()))
+			{
+				continue;
+			}
 
 			// translate proj elem
 			CDXLNode *pdxlnProjElem = PdxlnProjElem(pexprProjElem);

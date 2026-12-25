@@ -376,6 +376,15 @@ CPhysicalSequence::PdsDerive(CMemoryPool *,	 // mp,
 	GPOS_ASSERT(1 <= arity);
 
 	CDistributionSpec *pds = exprhdl.Pdpplan(arity - 1 /*child_index*/)->Pds();
+	CDistributionSpec *pdsFirst = exprhdl.Pdpplan(0 /*child_index*/)->Pds();
+
+	// a replicated or universal last child satisfies a singleton request, but the
+	// first child still runs in one place only
+	if (pdsFirst->FSingletonOrStrictSingleton() &&
+		!pds->FSingletonOrStrictSingleton())
+	{
+		pds = pdsFirst;
+	}
 	pds->AddRef();
 
 	return pds;
