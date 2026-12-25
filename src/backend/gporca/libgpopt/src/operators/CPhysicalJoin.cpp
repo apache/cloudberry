@@ -335,6 +335,12 @@ CPhysicalJoin::PedInnerHashedFromOuterHashed(
 		const ULONG ulSize = pdrgpexprHashed->Size();
 
 		BOOL fSuccess = true;
+		for (ULONG ul = 0;
+			 !pdshashed->FNullsColocated() && ul < pdrgpexpr->Size(); ul++)
+		{
+			// NULLs match with INDF, but the outer NULLs can be on any segment
+			fSuccess = fSuccess && !CPredicateUtils::FINDF((*pdrgpexpr)[ul]);
+		}
 		for (ULONG ul = 0; fSuccess && ul < ulSize; ul++)
 		{
 			CExpression *pexpr = (*pdrgpexprHashed)[ul];

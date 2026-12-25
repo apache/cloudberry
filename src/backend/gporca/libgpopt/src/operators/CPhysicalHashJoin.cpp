@@ -331,102 +331,6 @@ CPhysicalHashJoin::PdsMatch(CMemoryPool *mp, CDistributionSpec *pds,
 
 //---------------------------------------------------------------------------
 //	@function:
-//		FIdenticalExpression
-//
-//	@doc:
-//		Check whether the expressions match based on column name, instead of
-//		column identifier. This is to accommodate the case of self-joins where
-//		column names match, but the column identifier may not.
-//---------------------------------------------------------------------------
-static BOOL
-FIdenticalExpression(CExpression *left, CExpression *right)
-{
-	if (left->Pop()->Eopid() == COperator::EopScalarIdent &&
-		right->Pop()->Eopid() == COperator::EopScalarIdent)
-	{
-		// skip colid check. just make sure that names are same.
-		return CWStringConst::Equals(
-			CScalarIdent::PopConvert(left->Pop())->Pcr()->Name().Pstr(),
-			CScalarIdent::PopConvert(right->Pop())->Pcr()->Name().Pstr());
-	}
-	else if (!left->Pop()->Matches(right->Pop()) ||
-			 left->Arity() != right->Arity())
-	{
-		return false;
-	}
-	else
-	{
-		for (ULONG ul = 0; ul < left->Arity(); ul++)
-		{
-			if (!FIdenticalExpression((*left)[ul], (*right)[ul]))
-			{
-				return false;
-			}
-		}
-		return true;
-	}
-}
-
-//---------------------------------------------------------------------------
-//	@function:
-//		FIdenticalExpressionArrays
-//
-//	@doc:
-//		Check whether the expressions in input arrays match, *not* including
-//		colid.
-//---------------------------------------------------------------------------
-static BOOL
-FIdenticalExpressionArrays(const CExpressionArray *outer,
-						   const CExpressionArray *inner)
-{
-	GPOS_ASSERT(outer->Size() == inner->Size());
-
-	for (ULONG ul = 0; ul < outer->Size(); ul++)
-	{
-		if (!FIdenticalExpression((*outer)[ul], (*inner)[ul]))
-		{
-			return false;
-		}
-	}
-	return true;
-}
-
-BOOL
-CPhysicalHashJoin::FSelfJoinWithMatchingJoinKeys(
-	CMemoryPool *mp, CExpressionHandle &exprhdl) const
-{
-	// There may be duplicate mdids because the hash key is unique on a
-	// combination of mdid and alias. Here we do not care about duplicate
-	// aliases because joining the same table with different alias is still a
-	// self-join.
-	CTableDescriptorHashSet *outertabs = CUtils::RemoveDuplicateMdids(
-		mp, exprhdl.DeriveTableDescriptor(0 /*child_index*/));
-	CTableDescriptorHashSet *innertabs = CUtils::RemoveDuplicateMdids(
-		mp, exprhdl.DeriveTableDescriptor(1 /*child_index*/));
-
-	BOOL result = false;
-
-	// Check that this is a self join. Size() of 1 means that there is 1 unique
-	// table on each side of the join. Check whether it is the same table.
-	if (outertabs->Size() == 1 && innertabs->Size() == 1 &&
-		outertabs->First()->MDId()->Equals(innertabs->First()->MDId()))
-	{
-		// Check that the join keys are identical
-		if (FIdenticalExpressionArrays(PdrgpexprInnerKeys(),
-									   PdrgpexprOuterKeys()))
-		{
-			result = true;
-		}
-	}
-	outertabs->Release();
-	innertabs->Release();
-
-	return result;
-}
-
-
-//---------------------------------------------------------------------------
-//	@function:
 //		CPhysicalHashJoin::PdsDeriveFromHashedChildren
 //
 //	@doc:
@@ -436,7 +340,7 @@ CPhysicalHashJoin::FSelfJoinWithMatchingJoinKeys(
 //---------------------------------------------------------------------------
 CDistributionSpec *
 CPhysicalHashJoin::PdsDeriveFromHashedChildren(
-	CMemoryPool *mp, CExpressionHandle &exprhdl, CDistributionSpec *pdsOuter,
+	CMemoryPool *mp, CDistributionSpec *pdsOuter,
 	CDistributionSpec *pdsInner) const
 {
 	GPOS_ASSERT(nullptr != pdsOuter);
@@ -447,24 +351,23 @@ CPhysicalHashJoin::PdsDeriveFromHashedChildren(
 	CDistributionSpecHashed *pdshashedInner =
 		CDistributionSpecHashed::PdsConvert(pdsInner);
 
-	if (FSelfJoinWithMatchingJoinKeys(mp, exprhdl))
-	{
-		// A self join on distributed spec columns will preserve the colocated
-		// nulls.
-		CDistributionSpecHashed *combined_hashed_spec =
-			pdshashedOuter->Combine(mp, pdshashedInner);
-		return combined_hashed_spec;
-	}
-
-	if (pdshashedOuter->IsCoveredBy(PdrgpexprOuterKeys()) &&
-		pdshashedInner->IsCoveredBy(PdrgpexprInnerKeys()))
+	// PdsDeriveForOuterJoin swaps the children of a right join
+	const BOOL fSwapped = EopPhysicalRightOuterHashJoin == Eopid();
+	if (pdshashedOuter->IsCoveredBy(fSwapped ? PdrgpexprInnerKeys()
+											 : PdrgpexprOuterKeys()) &&
+		pdshashedInner->IsCoveredBy(fSwapped ? PdrgpexprOuterKeys()
+											 : PdrgpexprInnerKeys()))
 	{
 		// if both sides are hashed on subsets of hash join keys, join's output can be
 		// seen as distributed on outer spec or (equivalently) on inner spec,
 		// so create a new spec and mark outer and inner as equivalent
 
 		CDistributionSpecHashed *pdshashedInnerCopy =
-			pdshashedInner->Copy(mp, false);
+			pdshashedInner->PdshashedNullExtended(mp);
+		if (nullptr == pdshashedInnerCopy)
+		{
+			return nullptr;
+		}
 		CDistributionSpecHashed *combined_hashed_spec =
 			pdshashedOuter->Combine(mp, pdshashedInnerCopy);
 		pdshashedInnerCopy->Release();
@@ -497,7 +400,7 @@ CPhysicalHashJoin::PdsDeriveForOuterJoin(CMemoryPool *mp,
 		CDistributionSpec::EdtHashed == pdsInner->Edt())
 	{
 		CDistributionSpec *pdsDerived =
-			PdsDeriveFromHashedChildren(mp, exprhdl, pdsOuter, pdsInner);
+			PdsDeriveFromHashedChildren(mp, pdsOuter, pdsInner);
 		if (nullptr != pdsDerived)
 		{
 			return pdsDerived;
@@ -622,20 +525,20 @@ CPhysicalHashJoin::PdshashedMatching(
 			}
 		}
 	}
-	// check if we failed to compute required distribution
-	if (pdrgpexpr->Size() != ulDlvrdSize)
+	// check if we failed to compute required distribution. If NULLs can match, the
+	// other child also can't follow a spec that doesn't say where they are.
+	if (pdrgpexpr->Size() != ulDlvrdSize ||
+		(m_is_null_aware && !pdshashed->FNullsColocated()))
 	{
 		pdrgpexpr->Release();
+		CRefCount::SafeRelease(opfamilies);
 		if (nullptr != pdshashed->PdshashedEquiv())
 		{
-			CRefCount::SafeRelease(opfamilies);
 			// try again using the equivalent hashed distribution
 			return PdshashedMatching(mp, pdshashed->PdshashedEquiv(),
 									 ulSourceChild);
 		}
-	}
-	if (pdrgpexpr->Size() != ulDlvrdSize)
-	{
+
 		// it should never happen, but instead of creating wrong spec, raise an exception
 		GPOS_RAISE(
 			CException::ExmaInvalid, CException::ExmiInvalid,
@@ -650,18 +553,8 @@ CPhysicalHashJoin::PdshashedMatching(
 	// For outer joins, this logic is only used for distribution requests, where we
 	// can safely waive the request for nulls colocation, as far as the join condition
 	// isn't null aware (not district from).
-	BOOL fNullsColocated = true;
-
-	if (!m_is_null_aware &&
-		(COperator::EopPhysicalLeftOuterHashJoin == Eopid() ||
-		 COperator::EopPhysicalRightOuterHashJoin == Eopid() ||
-		 COperator::EopPhysicalFullHashJoin == Eopid()))
-	{
-		fNullsColocated = false;
-	}
-
-	return GPOS_NEW(mp)
-		CDistributionSpecHashed(pdrgpexpr, fNullsColocated, opfamilies);
+	return GPOS_NEW(mp) CDistributionSpecHashed(
+		pdrgpexpr, FNeedsNullsColocated(), opfamilies);
 }
 
 
@@ -1116,15 +1009,21 @@ CPhysicalHashJoin::PedRightOrFullJoin(
 //
 //---------------------------------------------------------------------------
 CDistributionSpecHashed *
-CPhysicalHashJoin::PdshashedRequired(CMemoryPool *,	 // mp
-									 ULONG,			 // child_index
+CPhysicalHashJoin::PdshashedRequired(CMemoryPool *mp,
+									 ULONG,	 // child_index
 									 ULONG ulReqIndex) const
 {
 	GPOS_ASSERT(ulReqIndex < m_pdrgpdsRedistributeRequests->Size());
-	CDistributionSpec *pds = (*m_pdrgpdsRedistributeRequests)[ulReqIndex];
+	CDistributionSpecHashed *pds = CDistributionSpecHashed::PdsConvert(
+		(*m_pdrgpdsRedistributeRequests)[ulReqIndex]);
+
+	if (!FNeedsNullsColocated())
+	{
+		return pds->Copy(mp, false);
+	}
 
 	pds->AddRef();
-	return CDistributionSpecHashed::PdsConvert(pds);
+	return pds;
 }
 
 //---------------------------------------------------------------------------

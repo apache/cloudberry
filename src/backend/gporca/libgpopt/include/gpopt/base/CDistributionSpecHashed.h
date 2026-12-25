@@ -228,6 +228,10 @@ public:
 	// create a copy of the distribution spec with given nulls colocated value
 	CDistributionSpecHashed *Copy(CMemoryPool *mp, BOOL fNullsColocated);
 
+	// create a copy for the output of an outer join, which adds rows with NULLs
+	// for the columns of this spec; return NULL if the spec can't describe them
+	CDistributionSpecHashed *PdshashedNullExtended(CMemoryPool *mp);
+
 	// get distribution expr array from the current and its equivalent spec
 	CExpressionArrays *GetAllDistributionExprs(CMemoryPool *mp);
 

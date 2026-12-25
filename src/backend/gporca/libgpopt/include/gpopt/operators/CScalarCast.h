@@ -117,6 +117,13 @@ public:
 		return m_is_binary_coercible;
 	}
 
+	// is the result NULL if the input is NULL?
+	BOOL
+	FNullOnNullInput() const
+	{
+		return m_is_binary_coercible || m_returns_null_on_null_input;
+	}
+
 	// boolean expression evaluation
 	EBoolEvalResult
 	Eber(ULongPtrArray *pdrgpulChildren) const override
