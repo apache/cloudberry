@@ -27,6 +27,7 @@
 #include "utils/guc.h"
 #include "utils/logtape.h"
 #include "utils/memutils.h"
+#include "utils/wait_event.h"
 #include "utils/workfile_mgr.h"
 
 /* Number of Workfiles created during the "stress" workfile test */
@@ -42,6 +43,7 @@ int tests_total;
 /* Test definitions */
 static bool execworkfile_buffile_test(void);
 static bool buffile_size_test(void);
+static bool workfile_size_test(void);
 static bool buffile_large_file_test(void);
 static bool logicaltape_test(void);
 static bool execworkfile_create_one_MB_file(void);
@@ -75,6 +77,7 @@ static test_def test_defns[] = {
 		{"execworkfile_buffile_test", execworkfile_buffile_test},
 		{"atomic_test", atomic_test},
 		{"buffile_size_test", buffile_size_test},
+		{"workfile_size_test", workfile_size_test},
 		{"buffile_large_file_test", buffile_large_file_test},
 		{"logicaltape_test", logicaltape_test},
 		{"execworkfile_create_one_MB_file",execworkfile_create_one_MB_file},
@@ -842,6 +845,40 @@ workfile_create_and_individual_cleanup_with_pinned_workfile_set(void)
 
 	unit_test_result(!workfile_is_active(work_set));
 
+	return unit_test_summary();
+}
+
+/* A workfile must be charged for actual growth, including after errors. */
+static bool
+workfile_size_test(void)
+{
+	uint64		before = WorkfileSegspace_GetSize();
+	workfile_set *set = workfile_mgr_create_set("SizeTest", NULL, false);
+	File		file = OpenTemporaryFile(false, "size_test");
+	char		data[128] = {0};
+
+	FileSetIsWorkfile(file);
+	RegisterFileWithSet(file, set);
+	unit_test_reset();
+	unit_test_result(FileWrite(file, data, 100, 0, WAIT_EVENT_BUFFILE_WRITE) == 100);
+	unit_test_result(WorkfileSegspace_GetSize() == before + 100);
+
+	/* The requested end is 127, but pwrite rejects the negative offset. */
+	unit_test_result(FileWrite(file, data, sizeof(data), -1,
+							   WAIT_EVENT_BUFFILE_WRITE) == -1);
+	unit_test_result(FileSize(file) == 100);
+	unit_test_result(WorkfileSegspace_GetSize() == before + 100);
+
+	/* A zero-byte write past EOF must not extend the file either. */
+	unit_test_result(FileWrite(file, data, 0, 150, WAIT_EVENT_BUFFILE_WRITE) == 0);
+	unit_test_result(FileSize(file) == 100);
+	unit_test_result(WorkfileSegspace_GetSize() == before + 100);
+
+	unit_test_result(FileTruncate(file, 75, WAIT_EVENT_BUFFILE_TRUNCATE) == 0);
+	unit_test_result(FileSize(file) == 75);
+	unit_test_result(WorkfileSegspace_GetSize() == before + 75);
+	FileClose(file);
+	unit_test_result(WorkfileSegspace_GetSize() == before);
 	return unit_test_summary();
 }
 

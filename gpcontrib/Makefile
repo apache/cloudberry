@@ -56,6 +56,9 @@ ifeq "$(with_anser)" "yes"
 	recurse_targets += anser
 endif
 
+# The module is inert until explicitly preloaded and enabled.
+recurse_targets += catalogless
+
 $(call recurse,all install clean distclean, $(recurse_targets))
 
 all: gpcloud orafce
