@@ -234,6 +234,9 @@ RESET SESSION AUTHORIZATION;
 COMMIT;
 
 SELECT calls, rows, query FROM pg_stat_statements ORDER BY query COLLATE "C";
+-- Cloudberry: REFRESH skips a materialized view whose data is up to date,
+-- and then processes no rows.  Turn that off, to count the rows.
+SET gp_enable_refresh_fast_path = off;
 SELECT pg_stat_statements_reset();
 
 --

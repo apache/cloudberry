@@ -450,6 +450,11 @@ ifdef REGRESS
 endif
 ifdef ISOLATION
 	$(pg_isolation_regress_installcheck) $(ISOLATION_OPTS) $(ISOLATION)
+# Cloudberry: isolation tests run in utility mode, so their database exists
+# on the coordinator only.  Drop it on success, as src/test/isolation does,
+# so that it doesn't break later tests that visit every database on every
+# segment.
+	$(bindir)/dropdb --if-exists $(ISOLATION_TESTDB)
 endif
 ifdef TAP_TESTS
 	$(prove_installcheck)
