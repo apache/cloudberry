@@ -911,21 +911,35 @@ class gpshrink:
         self.statusLogger.set_status('SHRINK_PREPARE_DONE')
 
 
+    def _add_source_bytes(self, sql):
+        columns = """tables.dbname, tables.fq_name, tables.table_oid,
+       tables.root_partition_oid, tables.rank, tables.external_writable,
+       tables.undone_status, tables.shrink_started, tables.shrink_finished"""
+        if self.options.simple_progress:
+            return "SELECT %s, 0 as source_bytes FROM (%s) tables" % (columns, sql)
+
+        # Get all sizes with one dispatch; cbdb_relation_size requires unique OIDs.
+        return """WITH tables AS (%s)
+SELECT %s, sizes.size as source_bytes
+FROM tables
+LEFT JOIN pg_catalog.cbdb_relation_size(
+    ARRAY(SELECT DISTINCT table_oid FROM tables)) sizes
+    ON sizes.reloid = tables.table_oid
+""" % (sql, columns)
+
     def _populate_regular_tables(self, dbname):
         # FIXME: we process partition table as regular_table, because processing each leaf table 
         # like exapnd in shrink may result unsafe intermediate state and cannot roll back.
-        src_bytes_str = "0" if self.options.simple_progress else "pg_relation_size(quote_ident(n.nspname) || '.' || quote_ident(c.relname))"
         sql = """SELECT
-    current_database(),
+    current_database() as dbname,
     quote_ident(n.nspname) || '.' || quote_ident(c.relname) as fq_name,
-    c.oid as tableoid,
+    c.oid as table_oid,
     NULL as root_partition_oid,
     2 as rank,
     pe.writable is not null as external_writable,
     '%s' as undone_status,
     NULL as shrink_started,
-    NULL as shrink_finished,
-    %s as source_bytes
+    NULL as shrink_finished
 FROM
     pg_class c
     JOIN pg_namespace n ON (c.relnamespace=n.oid)
@@ -936,7 +950,8 @@ WHERE
     NOT c.relispartition
     AND n.nspname != 'pg_bitmapindex'
     AND c.relpersistence != 't'
-                  """ % (undone_status, src_bytes_str)
+                  """ % undone_status
+        sql = self._add_source_bytes(sql)
         self.logger.debug(sql)
         table_conn = self.connect_database(dbname)
 
