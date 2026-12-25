@@ -1035,6 +1035,10 @@ public:
 
 	static BOOL FContainsScalarIdentNullTest(CExpression *pexpr);
 
+	// Is there a partitioned table? The derived partition info can't tell, because
+	// it doesn't have the tables that can't be pruned from above.
+	static BOOL FHasPartitionedTable(CTableDescriptorHashSet *tabdescs);
+
 	static CTableDescriptorHashSet *RemoveDuplicateMdids(
 		CMemoryPool *mp, CTableDescriptorHashSet *tabdescs);
 
