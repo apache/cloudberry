@@ -10,7 +10,7 @@ from optparse import Option, OptionGroup, OptionParser, OptionValueError, SUPPRE
 
 from gppylib.gpparseopts import OptParser, OptChecker
 from gppylib.commands.gp import ModifyConfSetting, SegmentStart, SegmentStop
-from gppylib.commands.pg import PgBaseBackup, ensure_replication_slot_exists
+from gppylib.commands.pg import PgBaseBackup
 from gppylib.db import dbconn
 from gppylib.commands import unix
 from gppylib.commands.pg import DbStatus
@@ -134,20 +134,23 @@ class ConfExpSegCmd(Command):
                         self.progressFile = '%s/pg_basebackup.%s.dbid%s.out' % (gplog.get_logger_dir(),
                                                                                 datetime.datetime.today().strftime('%Y%m%d_%H%M%S'),
                                                                                 self.dbid)
-                    ensure_replication_slot_exists(
-                        self.syncWithSegmentHostname,
-                        self.syncWithSegmentPort,
-                        self.replicationSlotName)
-                    # Create a mirror based on the primary
-                    cmd = PgBaseBackup(target_datadir=self.datadir,
-                                       source_host=self.syncWithSegmentHostname,
-                                       source_port=str(self.syncWithSegmentPort),
-                                       create_slot = False,
-                                       replication_slot_name=self.replicationSlotName,
-                                       forceoverwrite=self.forceoverwrite,
-                                       target_gp_dbid=self.dbid,
-                                       logfile=self.progressFile)
+                    # Create a mirror based on the primary.
+                    #
+                    # Built inside the try: PgBaseBackup's constructor now asks
+                    # the source segment whether the replication slot exists, so
+                    # it can fail, and a failure out here would leave the command
+                    # with no result at all -- the pool then reports
+                    # "'NoneType' object has no attribute 'wasSuccessful'"
+                    # instead of saying what went wrong.
                     try:
+                        cmd = PgBaseBackup(target_datadir=self.datadir,
+                                           source_host=self.syncWithSegmentHostname,
+                                           source_port=str(self.syncWithSegmentPort),
+                                           create_slot=True,
+                                           replication_slot_name=self.replicationSlotName,
+                                           forceoverwrite=self.forceoverwrite,
+                                           target_gp_dbid=self.dbid,
+                                           progress_file=self.progressFile)
                         logger.info("Running pg_basebackup with progress output temporarily in %s" % self.progressFile)
                         cmd.run(validateAfter=True)
                         self.set_results(CommandResult(0, b'', b'', True, False))

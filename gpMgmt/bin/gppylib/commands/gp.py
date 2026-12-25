@@ -12,7 +12,6 @@ import base64
 import pickle
 import shlex
 import os.path
-import pipes
 import subprocess
 
 import re, socket
@@ -53,6 +52,11 @@ DEFAULT_COORDINATOR_NUM_WORKERS=16
 
 #max batch size of thread pool on coordinator
 MAX_COORDINATOR_NUM_WORKERS=64
+
+# Maximum replay lag (in GBs) allowed on mirror when rebalancing the segments
+# The default value for ALLOWED_REPLAY_LAG has been decided to be 10 GBs as mirror
+# took 5 mins to replay 10 GB lag on a local demo cluster.
+ALLOWED_REPLAY_LAG = 10
 
 # Application name used by the pg_rewind instance that gprecoverseg starts
 # during incremental recovery. gpstate uses this to figure out when incremental
@@ -859,7 +863,18 @@ class ModifyConfSetting(Command):
     def __init__(self, name, file, optName, optVal, optType='string', ctxt=LOCAL, remoteHost=None):
         cmdStr = None
         if optType == 'number':
-            cmdStr = "perl -p -i.bak -e 's/^%s[ ]*=[ ]*\\d+/%s=%d/' %s" % (optName, optName, optVal, file)
+            # Replace the whole value: valid integers can be signed, octal,
+            # hexadecimal, or quoted scientific notation. Matching only the
+            # initial digits can leave a suffix that corrupts the config.
+            # Keep trailing whitespace/comments (including CRLF line endings)
+            # and require a setting-name
+            # separator so similarly named parameters are not changed.
+            # \x27 is a quote inside the shell's single-quoted Perl program.
+            cmdStr = (
+                "perl -p -i.bak -e 's/^[ \\t]*%s(?:[ \\t]*=[ \\t]*|[ \\t]+)"
+                "(?:\\x27[^\\x27]*\\x27|[^\\s\\x27#]+)"
+                "(?=[ \\t]*(?:#|\\r?$))/%s=%d/i' %s"
+            ) % (optName, optName, optVal, file)
         elif optType == 'string':
             cmdStr = "perl -i -p -e \"s/^%s[ ]*=[ ]*'[^']*'/%s='%s'/\" %s" % (optName, optName, optVal, file)
         else:
@@ -939,7 +954,7 @@ class ConfigureNewSegment(Command):
                  batchSize=None, verbose=False,ctxt=LOCAL, remoteHost=None, validationOnly=False, writeGpIdFileOnly=False,
                  forceoverwrite=False):
 
-        cmdStr = '$GPHOME/bin/lib/gpconfigurenewsegment -c \"%s\" -l %s' % (confinfo, pipes.quote(logdir))
+        cmdStr = '$GPHOME/bin/lib/gpconfigurenewsegment -c \"%s\" -l %s' % (confinfo, shlex.quote(logdir))
 
         if newSegments:
             cmdStr += ' -n'
@@ -1035,13 +1050,13 @@ class GpSegRecovery(Command):
     """
     Format gpsegrecovery call for running pg_basebackup/pg_rewind on remoteHost for the segments passed in confinfo
     """
-    def __init__(self, name, confinfo, logdir, batchSize, verbose, remoteHost, forceoverwrite, era):
-        cmdStr = _get_cmd_for_recovery_wrapper('gpsegrecovery', confinfo, logdir, batchSize, verbose, forceoverwrite, era)
+    def __init__(self, name, confinfo, logdir, batchSize, verbose, remoteHost, forceoverwrite, era, maxRate):
+        cmdStr = _get_cmd_for_recovery_wrapper('gpsegrecovery', confinfo, logdir, batchSize, verbose, forceoverwrite, era, maxRate)
         Command.__init__(self, name, cmdStr, REMOTE, remoteHost, start_new_session=True)
 
 
-def _get_cmd_for_recovery_wrapper(wrapper_filename, confinfo, logdir, batchSize, verbose, forceoverwrite, era=None):
-    cmdStr = '$GPHOME/sbin/{}.py -c {} -l {}'.format(wrapper_filename, pipes.quote(confinfo), pipes.quote(logdir))
+def _get_cmd_for_recovery_wrapper(wrapper_filename, confinfo, logdir, batchSize, verbose, forceoverwrite, era=None, maxRate=None):
+    cmdStr = '$GPHOME/sbin/{}.py -c {} -l {}'.format(wrapper_filename, shlex.quote(confinfo), shlex.quote(logdir))
 
     if verbose:
         cmdStr += ' -v'
@@ -1051,6 +1066,8 @@ def _get_cmd_for_recovery_wrapper(wrapper_filename, confinfo, logdir, batchSize,
         cmdStr += " --force-overwrite"
     if era:
         cmdStr += " --era={}".format(era)
+    if maxRate:
+        cmdStr += " --max-rate {}".format(maxRate)
 
     return cmdStr
 
@@ -1670,6 +1687,22 @@ def createTempDirectoryName(coordinatorDataDirectory, tempDirPrefix):
                                 tempDirPrefix,
                                 datetime.datetime.now().strftime('%m%d%Y'),
                                 os.getpid())
+
+# Cherry-picked from Greenplum Database (greenplum-db/gpdb-archive @ 482967c1b4),
+# gpMgmt/bin/gppylib/commands/gp.py.
+def is_gprecoverseg_running():
+    gprecoverseg_pidfile = os.path.join(get_coordinatordatadir(), 'gprecoverseg.lock', 'PID')
+    try:
+        with open(gprecoverseg_pidfile) as pidfile:
+            # The file can still be empty while the lock owner writes its PID.
+            gprecoverseg_pid = int(pidfile.read())
+    except (OSError, ValueError):
+        return False
+
+    if gprecoverseg_pid <= 0:
+        return False
+
+    return check_pid(gprecoverseg_pid)
 
 #-------------------------------------------------------------------------
 class GpRecoverSeg(Command):

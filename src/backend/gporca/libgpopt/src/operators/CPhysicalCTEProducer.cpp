@@ -33,7 +33,7 @@ using namespace gpopt;
 CPhysicalCTEProducer::CPhysicalCTEProducer(CMemoryPool *mp, ULONG id,
 										   CColRefArray *colref_array,
 										   BOOL *umask)
-	: CPhysical(mp), m_id(id), m_pdrgpcr(nullptr), m_pcrs(nullptr), m_pdrgpcr_unused(nullptr), m_pidxmap(nullptr)
+	: CPhysical(mp), m_id(id), m_pdrgpcr(nullptr), m_pcrs(nullptr), m_pidxmap(nullptr)
 {
 	GPOS_ASSERT(nullptr != colref_array);
 
@@ -51,25 +51,24 @@ CPhysicalCTEProducer::CPhysicalCTEProducer(CMemoryPool *mp, ULONG id,
 
 	if (umask) {
 		ULONG colref_size = colref_array->Size();
-		ULONG unused_inc = 0;
 		m_pcrs = GPOS_NEW(mp) CColRefSet(mp);
 		m_pdrgpcr = GPOS_NEW(mp) CColRefArray(mp);
-		m_pdrgpcr_unused = GPOS_NEW(mp) ULongPtrArray(mp, colref_size);
 		m_pidxmap = GPOS_NEW(mp) ULongPtrArray(mp, colref_size);
 
 		for (ULONG ul = 0; ul < colref_size; ul++) {
 			CColRef *col_ref = (*colref_array)[ul];
-			m_pdrgpcr_unused->Append(GPOS_NEW(m_mp) ULONG(unused_inc));
 			if (umask[ul]) {
 				m_pidxmap->Append(GPOS_NEW(m_mp) ULONG(m_pdrgpcr->Size()));
 				m_pdrgpcr->Append(col_ref);
 				m_pcrs->Include(col_ref);
 			} else {
 				m_pidxmap->Append(GPOS_NEW(m_mp) ULONG(gpos::ulong_max));
-				unused_inc++;
 			}
 		}
-		
+
+		// Cloudberry: the kept columns were copied into m_pdrgpcr, so drop
+		// the reference the caller passed in.
+		colref_array->Release();
 	} else {
 		m_pdrgpcr = colref_array;
 		m_pcrs = GPOS_NEW(mp) CColRefSet(mp, m_pdrgpcr);
@@ -88,7 +87,6 @@ CPhysicalCTEProducer::~CPhysicalCTEProducer()
 {
 	m_pdrgpcr->Release();
 	m_pcrs->Release();
-	CRefCount::SafeRelease(m_pdrgpcr_unused);
 	CRefCount::SafeRelease(m_pidxmap);
 }
 
@@ -114,8 +112,12 @@ CPhysicalCTEProducer::PcrsRequired(CMemoryPool *mp, CExpressionHandle &exprhdl,
 	ULONG ccr_size = m_pdrgpcr->Size();
 	for (ULONG index = 0; index < ccr_size; index++) {
 		CColRef *col_ref = (*m_pdrgpcr)[index];
-		GPOS_ASSERT(col_ref->GetUsage() != CColRef::EUnknown);
-		if (col_ref->GetUsage() == CColRef::EUsed) {
+		// Cloudberry: a producer without a used mask, e.g. one an xform
+		// created whose columns are all used or none of them, or a
+		// GROUPING SETS CTE, can leave the usage of its columns unknown.
+		// Its shared scan emits every column and the consumers keep them
+		// all, so require every column not known to be unused.
+		if (col_ref->GetUsage() != CColRef::EUnused) {
 			pcrs->Include(col_ref);
 		}
 	}

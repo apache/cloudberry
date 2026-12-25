@@ -276,6 +276,14 @@ CPhysicalFullMergeJoin::PdsDerive(CMemoryPool *mp,
 		}
 	}
 
+	if (CDistributionSpec::EdtUniversal == pdsOuter->Edt())
+	{
+		// The outer distribution does not determine where unmatched inner
+		// rows reside. Preserve the inner distribution for the output.
+		pdsInner->AddRef();
+		return pdsInner;
+	}
+
 	// ... or both sides to be singleton/universal
 	GPOS_ASSERT(CDistributionSpec::EdtSingleton == pdsOuter->Edt() ||
 				CDistributionSpec::EdtStrictSingleton == pdsOuter->Edt() ||

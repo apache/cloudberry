@@ -114,8 +114,8 @@ RUN dnf makecache && \
     dnf install -y \
         apr-devel \
         bzip2-devel \
-        java-11-openjdk \
-        java-11-openjdk-devel \
+        java-17-openjdk \
+        java-17-openjdk-devel \
         krb5-devel \
         libcurl-devel \
         libssh2-devel \
@@ -127,6 +127,7 @@ RUN dnf makecache && \
         lz4 \
         lz4-devel \
         openldap-devel \
+        openssl \
         openssl-devel \
         pam-devel \
         perl-ExtUtils-Embed \
@@ -140,6 +141,8 @@ RUN dnf makecache && \
         liburing-devel \
         libuv-devel \
         libyaml-devel \
+        meson \
+        ninja-build \
         perl-IPC-Run \
         protobuf-devel && \
     dnf clean all && \
@@ -171,6 +174,26 @@ RUN dnf makecache && \
     ln -s "/usr/local/${GO_VERSION}" /usr/local/go && \
     rm -f "${GO_VERSION}.linux-${GO_ARCH}.tar.gz" && \
     echo 'export PATH=$PATH:/usr/local/go/bin' | tee -a /etc/profile.d/go.sh > /dev/null
+
+# --------------------------------------------------------------------
+# Install Apache Arrow and Parquet C++ for contrib/datalake_fdw
+# --------------------------------------------------------------------
+# From the Arrow project's own repository, pinned: datalake_fdw shares
+# its ABI with Arrow, so the version moves only with a change here.
+# EPEL and CRB carry what the packages depend on (re2, thrift, ...).
+# The repository is left disabled afterwards, as EPEL is.
+# The release package needs nothing from a repository, so it goes in
+# with them all disabled: loading their metadata under QEMU took eight
+# minutes of an arm64 build.
+# --------------------------------------------------------------------
+ARG ARROW_VERSION=26.0.0
+RUN dnf install -y --disablerepo='*' \
+        https://packages.apache.org/artifactory/arrow/almalinux/9/apache-arrow-release-latest.rpm && \
+    dnf install -y --enablerepo=epel --enablerepo=crb \
+        arrow-devel-${ARROW_VERSION}-1.el9 \
+        parquet-devel-${ARROW_VERSION}-1.el9 && \
+    dnf config-manager --disable 'apache-arrow-*' && \
+    dnf clean all
 
 # --------------------------------------------------------------------
 # Copy Configuration Files and Setup the Environment

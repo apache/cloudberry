@@ -107,6 +107,9 @@ appendonly_delete_hook_type appendonly_delete_hook = NULL;
 static void AppendOnlyScanDesc_UpdateTotalBytesRead(
 										AppendOnlyScanDesc scan);
 
+static void appendonly_parallelscan_init(AppendOnlyScanDesc scan);
+static bool appendonly_parallelscan_next_block(AppendOnlyScanDesc scan);
+
 /* ----------------
  *		initscan - scan code common to appendonly_beginscan and appendonly_rescan
  * ----------------
@@ -125,6 +128,7 @@ initscan(AppendOnlyScanDesc scan, ScanKey key)
 	scan->aos_need_new_segfile = true;	/* need to assign a file to be scanned */
 	scan->aos_done_all_segfiles = false;
 	scan->needNextBuffer = true;
+	scan->cur_seg = -1;
 
 	if (scan->initedStorageRoutines)
 		AppendOnlyExecutorReadBlock_ResetCounts(
@@ -147,15 +151,6 @@ SetNextFileSegForRead(AppendOnlyScanDesc scan)
 	int			formatversion = -2; /* some invalid value */
 	bool		finished_all_files = true;	/* assume */
 	int32		fileSegNo;
-	bool 		isParallel = false;
-	ParallelBlockTableScanDesc pbscan = NULL;
-
-	if (scan->rs_base.rs_parallel != NULL)
-	{
-		isParallel = true;
-		pbscan = (ParallelBlockTableScanDesc) scan->rs_base.rs_parallel;
-	}
-
 
 	Assert(scan->aos_need_new_segfile); /* only call me when last segfile
 										 * completed */
@@ -166,7 +161,6 @@ SetNextFileSegForRead(AppendOnlyScanDesc scan)
 	if (!scan->initedStorageRoutines)
 	{
 		PGFunction *fns = NULL;
-		RelationOpenSmgr(reln);
 
 		AppendOnlyStorageRead_Init(
 								   &scan->storageRead,
@@ -176,7 +170,8 @@ SetNextFileSegForRead(AppendOnlyScanDesc scan)
 								   RelationGetRelid(scan->aos_rd),
 								   scan->title,
 								   &scan->storageAttributes,
-								   &scan->aos_rd->rd_node, reln->rd_smgr->smgr_ao);
+								   &scan->aos_rd->rd_locator,
+								   RelationGetSmgr(reln)->smgr_ao);
 
 		/*
 		 * There is no guarantee that the current memory context will be
@@ -233,16 +228,7 @@ SetNextFileSegForRead(AppendOnlyScanDesc scan)
 	int idx; /* fetch segfile idx */
 	while (scan->aos_segfiles_processed < scan->aos_total_segfiles)
 	{
-		if (isParallel)
-		{
-			idx = pg_atomic_fetch_add_u64(&pbscan->phs_nallocated, 1);
-			if (idx >= pbscan->phs_nblocks)
-				break;
-		}
-		else
-		{
-			idx = scan->aos_segfiles_processed;
-		}
+		idx = scan->aos_segfiles_processed;
 
 		FileSegInfo *fsinfo = scan->aos_segfile_arr[idx];
 
@@ -313,9 +299,9 @@ SetNextFileSegForRead(AppendOnlyScanDesc scan)
 		   "Append-only scan initialize for table '%s', %u/%u/%u, segment file %u, EOF " INT64_FORMAT ", "
 		   "(compression = %s, usable blocksize %d)",
 		   NameStr(scan->aos_rd->rd_rel->relname),
-		   scan->aos_rd->rd_node.spcNode,
-		   scan->aos_rd->rd_node.dbNode,
-		   scan->aos_rd->rd_node.relNode,
+		   scan->aos_rd->rd_locator.spcOid,
+		   scan->aos_rd->rd_locator.dbOid,
+		   scan->aos_rd->rd_locator.relNumber,
 		   segno,
 		   eof,
 		   (scan->storageAttributes.compress ? "true" : "false"),
@@ -323,6 +309,32 @@ SetNextFileSegForRead(AppendOnlyScanDesc scan)
 
 
 	return true;
+}
+
+/*
+ * Similar to SetNextFileSegForRead(), except that we explicitly specify the
+ * seg to be read (via 'fsInfoIdx', an index into the scan's segfile array).
+ *
+ * We return true if we are successfully able to open the target segment.
+ *
+ * Since SetNextFileSegForRead() opens the next segment starting from
+ * aoscan->aos_segfiles_processed, skipping empty/awaiting-drop segs, we also
+ * check if the seg opened isn't the one we targeted. If it isn't, then the
+ * target seg was empty/awaiting-drop, and we return false.
+ */
+static bool
+SetSegFileForRead(AppendOnlyScanDesc aoscan, int fsInfoIdx)
+{
+	Assert(fsInfoIdx >= 0 && fsInfoIdx < aoscan->aos_total_segfiles);
+
+	/*
+	 * Advance aos_segfiles_processed pointer to target segment, so that it
+	 * is considered as the "next" segment.
+	 */
+	aoscan->aos_segfiles_processed = fsInfoIdx;
+
+	return SetNextFileSegForRead(aoscan) &&
+		(aoscan->aos_segfiles_processed - fsInfoIdx == 1);
 }
 
 /*
@@ -347,7 +359,7 @@ errcontext_appendonly_insert_block_user_limit(AppendOnlyInsertDesc aoInsertDesc)
 static void
 SetCurrentFileSegForWrite(AppendOnlyInsertDesc aoInsertDesc)
 {
-	RelFileNodeBackend rnode;
+	RelFileLocatorBackend rnode;
 
 	FileSegInfo *fsinfo;
 	int64		eof;
@@ -355,7 +367,7 @@ SetCurrentFileSegForWrite(AppendOnlyInsertDesc aoInsertDesc)
 	int64		varblockcount;
 	int32		fileSegNo;
 
-	rnode.node = aoInsertDesc->aoi_rel->rd_node;
+	rnode.locator = aoInsertDesc->aoi_rel->rd_locator;
 	rnode.backend = aoInsertDesc->aoi_rel->rd_backend;
 
 	/* Make the 'segment' file name */
@@ -704,6 +716,16 @@ AppendOnlyExecutorReadBlock_GetBlockInfo(AppendOnlyStorageRead *storageRead,
 	executorReadBlock->headerOffsetInFile =
 		AppendOnlyStorageRead_CurrentHeaderOffsetInFile(storageRead);
 
+	/* Start curLargestAttnum from 1, this will be updated in AppendOnlyExecutorReadBlock_BindingInit() */
+	executorReadBlock->curLargestAttnum = 1;
+
+	/* mt_bind should be recreated for the new block */
+	if (executorReadBlock->mt_bind)
+	{
+		destroy_memtuple_binding(executorReadBlock->mt_bind);
+		executorReadBlock->mt_bind = NULL;
+	}
+
 	/* UNDONE: Check blockFirstRowNum */
 
 	return true;
@@ -749,6 +771,11 @@ AppendOnlyExecutorReadBlock_Init(AppendOnlyExecutorReadBlock *executorReadBlock,
 	executorReadBlock->storageRead = storageRead;
 	executorReadBlock->memoryContext = memoryContext;
 
+	Assert(relation); /* should have a valid relation */
+	/* NULL: ao_row checks this once per block in BindingInit(), not per row */
+	executorReadBlock->attnum_to_rownum = GetAttnumToLastrownumMapping(RelationGetRelid(relation),
+												RelationGetNumberOfAttributes(relation), NULL);
+
 	MemoryContextSwitchTo(oldcontext);
 }
 
@@ -775,6 +802,12 @@ AppendOnlyExecutorReadBlock_Finish(AppendOnlyExecutorReadBlock *executorReadBloc
 		pfree(executorReadBlock->mt_bind);
 		executorReadBlock->mt_bind = NULL;
 	}
+
+	if (executorReadBlock->attnum_to_rownum)
+	{
+		pfree(executorReadBlock->attnum_to_rownum);
+		executorReadBlock->attnum_to_rownum = NULL;
+	}
 }
 
 static void
@@ -783,22 +816,79 @@ AppendOnlyExecutorReadBlock_ResetCounts(AppendOnlyExecutorReadBlock *executorRea
 	executorReadBlock->totalRowsScanned = 0;
 }
 
+/*
+ * Initialize the memtuple attribute bindings.
+ *
+ * Here, we figure out how many attributes are physically stored in the
+ * memtuple based on the row number. Any row with a row number larger than
+ * the pg_attribute_encoding.lastrownums number associated with the attribute
+ * and current segno should have the attribute physically stored in memtuple.
+ * For example, imagine we have this attnum-to-rownum mapping for segno=1:
+ * 	(attnum=1, lastrownums=100)
+ * 	(attnum=2, lastrownums=200)
+ * 	(attnum=3, lastrownums=1000)
+ * 	(attnum=4, lastrownums=2000)
+ * And assume we are reading a memtuple with row number = 1500, we will know that
+ * the first three attribute should be physically stored in the memtuple, but the
+ * fourth attribute and onwards are not.
+ *
+ * So if lastrownum=0 for an attribute and segment pair, it effectively indicates
+ * that all rows in the segment carry that attribute in the on-disk memtuple.
+ *
+ * Note that, the attnum_to_row array is first divided based on attribute numbers,
+ * so the above mapping will be represented in attnum_to_row as (assume there's no
+ * other segno being used):
+ *     [
+ *       0, 100, 0, ...(125 zeroes)...,       <-- for attnum=1
+ *       0, 200, 0, ...(125 zeroes)...,       <-- for attnum=2
+ *       0, 1000, 0, ...(125 zeroes)...,      <-- for attnum=3
+ *       0, 2000, 0, ...(125 zeroes)...,      <-- for attnum=4
+ *       0, ...(all zeroes)...
+ *     ]
+ */
 static void
-AOExecutorReadBlockBindingInit(AppendOnlyExecutorReadBlock *executorReadBlock,
-									   TupleTableSlot *slot)
+AppendOnlyExecutorReadBlock_BindingInit(AppendOnlyExecutorReadBlock *executorReadBlock,
+									   TupleTableSlot *slot,
+									   int64 rowNum)
 {
+	int segno = executorReadBlock->segmentFileNum;
+	int largestAttnum = executorReadBlock->curLargestAttnum;
 	MemoryContext oldContext;
+
+	Assert(executorReadBlock->attnum_to_rownum != NULL);
+
+	if (slot->tts_tupleDescriptor->natts == 0)
+		return;
+
+	/* Find the number of attributes that are not missing in the row. */
+	while (largestAttnum < slot->tts_tupleDescriptor->natts &&
+			!AO_ATTR_VAL_IS_MISSING(rowNum, largestAttnum, segno, executorReadBlock->attnum_to_rownum))
+		largestAttnum++;
+
+	/*
+	 * If we already created the bindings and also the largest attnum have not changed, 
+	 * we do not need to recreate the bindings again.
+	 */
+	if (executorReadBlock->mt_bind && largestAttnum == executorReadBlock->curLargestAttnum)
+		return;
+
+	/* Otherwise, we have to create/recreate bindings */
+	oldContext = MemoryContextSwitchTo(executorReadBlock->memoryContext);
+
+	/* destroy the previous bindings */
+	if (executorReadBlock->mt_bind)
+		destroy_memtuple_binding(executorReadBlock->mt_bind);
+
 	/*
 	 * MemTupleBinding should be created from the slot's tuple descriptor
-	 * and not from the tuple descriptor in the relation.  These could be
-	 * different.  One example is alter table rewrite.
+	 * (plus the expected largest attnum that we calculated above). We should
+	 * not using the tuple descriptor in the relation which could be different
+	 * in case like alter table rewrite.
 	 */
-	if (!executorReadBlock->mt_bind)
-	{
-		oldContext = MemoryContextSwitchTo(executorReadBlock->memoryContext);
-		executorReadBlock->mt_bind = create_memtuple_binding(slot->tts_tupleDescriptor);
-		MemoryContextSwitchTo(oldContext);
-	}
+	executorReadBlock->mt_bind = create_memtuple_binding(slot->tts_tupleDescriptor, largestAttnum);
+	MemoryContextSwitchTo(oldContext);
+
+	executorReadBlock->curLargestAttnum = largestAttnum;
 }
 
 
@@ -822,38 +912,47 @@ AppendOnlyExecutorReadBlock_ProcessTuple(AppendOnlyExecutorReadBlock *executorRe
 
 	AOTupleIdInit(aoTupleId, executorReadBlock->segmentFileNum, rowNum);
 
-	if (slot)
-		AOExecutorReadBlockBindingInit(executorReadBlock, slot);
-
 	/*
 	 * Is it legal to call this function with NULL slot?  The
 	 * HeapKeyTestUsingSlot call below assumes that the slot is not NULL.
 	 */
 	Assert (slot);
+
+	AppendOnlyExecutorReadBlock_BindingInit(executorReadBlock, slot, rowNum);
+	
+	ExecClearTuple(slot);
+
 	{
-		bool		shouldFree = false;
-
-		Assert(executorReadBlock->mt_bind);
-
-		ExecClearTuple(slot);
-		memtuple_deform(tuple, executorReadBlock->mt_bind, slot->tts_values, slot->tts_isnull);
-		slot->tts_tid = fake_ctid;
-
-		if (shouldFree)
+		/*
+		 * Hand the tuple to the slot as it is.  Attributes are fetched from
+		 * it only as the executor asks for them, so a query over a wide table
+		 * does not pay for the columns it never reads.
+		 *
+		 * The tuple points into the read buffer and stays valid until the
+		 * next block is read, which is why the slot does not own it.
+		 *
+		 * GPDB_PORT: upstream asserts mt_bind here.  A relation whose columns
+		 * have all been dropped has no memtuple binding and nothing to
+		 * deform, so take the expand-up-front path, which handles that.
+		 */
+		if (TTS_IS_MEMTUPLE(slot) && executorReadBlock->mt_bind)
+		{
+			ExecStoreMemTuple(tuple, executorReadBlock->mt_bind, slot, false);
+			slot->tts_tid = fake_ctid;
+		}
+		else
 		{
 			/*
-			 * Store the converted memtuple in slot->data, so that it gets free'd
-			 * automatically when it's no longer needed.
+			 * A caller that brought its own slot type gets the tuple expanded
+			 * up front, which is all a virtual slot can represent.
 			 */
-			Assert(TTS_IS_VIRTUAL(slot));
-			VirtualTupleTableSlot *vslot = (VirtualTupleTableSlot *) slot;
-			Assert(vslot->data == NULL);
-			Assert(!TTS_SHOULDFREE(slot));
-
-			slot->tts_flags |= TTS_FLAG_SHOULDFREE;
-			vslot->data = (char *) tuple;
+			ExecClearTuple(slot);
+			if (executorReadBlock->mt_bind)
+				memtuple_deform(tuple, executorReadBlock->mt_bind,
+								slot->tts_values, slot->tts_isnull);
+			slot->tts_tid = fake_ctid;
+			ExecStoreVirtualTuple(slot);
 		}
-		ExecStoreVirtualTuple(slot);
 	}
 
 	/* skip visibility test, all tuples are visible */
@@ -1076,6 +1175,9 @@ AppendOnlyExecutorReadBlock_FetchTuple(AppendOnlyExecutorReadBlock *executorRead
 static bool
 getNextBlock(AppendOnlyScanDesc scan)
 {
+	if (scan->rs_base.rs_parallel != NULL)
+		return appendonly_parallelscan_next_block(scan);
+
 	if (scan->aos_need_new_segfile)
 	{
 		/*
@@ -1103,11 +1205,10 @@ getNextBlock(AppendOnlyScanDesc scan)
 	if (scan->blockDirectory)
 	{
 		AppendOnlyBlockDirectory_InsertEntry(
-											 scan->blockDirectory, 0,
-											 scan->executorReadBlock.blockFirstRowNum,
-											 scan->executorReadBlock.headerOffsetInFile,
-											 scan->executorReadBlock.rowCount,
-											 false);
+			scan->blockDirectory, 0,
+			scan->executorReadBlock.blockFirstRowNum,
+			scan->executorReadBlock.headerOffsetInFile,
+			scan->executorReadBlock.rowCount);
 	}
 
 	AppendOnlyExecutorReadBlock_GetContents(
@@ -1601,12 +1702,11 @@ finishWriteBlock(AppendOnlyInsertDesc aoInsertDesc)
 
 	/* Insert an entry to the block directory */
 	AppendOnlyBlockDirectory_InsertEntry(
-										 &aoInsertDesc->blockDirectory,
-										 0,
-										 aoInsertDesc->blockFirstRowNum,
-										 AppendOnlyStorageWrite_LogicalBlockStartOffset(&aoInsertDesc->storageWrite),
-										 itemCount,
-										 false);
+		&aoInsertDesc->blockDirectory,
+		0,
+		aoInsertDesc->blockFirstRowNum,
+		AppendOnlyStorageWrite_LogicalBlockStartOffset(&aoInsertDesc->storageWrite),
+		itemCount);
 
 	Assert(aoInsertDesc->nonCompressedData == NULL);
 	Assert(!AppendOnlyStorageWrite_IsBufferAllocated(&aoInsertDesc->storageWrite));
@@ -1792,6 +1892,9 @@ appendonly_beginrangescan_internal(Relation relation,
 
 	scan->totalBytesRead = 0;
 
+	if (scan->rs_base.rs_parallel != NULL)
+		appendonly_parallelscan_init(scan);
+
 	return scan;
 }
 
@@ -1923,6 +2026,41 @@ appendonly_rescan(TableScanDesc scan, ScanKey key,
 	initscan(aoscan, key);
 }
 
+/*
+ * Position an AO scan to start from a segno specified by the 'fsInfoIdx' in
+ * the scan's segfile array, and offset specified by blkdir entry 'dirEntry'.
+ *
+ * If we are unable to position the scan, we return false.
+ */
+bool
+appendonly_positionscan(AppendOnlyScanDesc aoscan,
+						AppendOnlyBlockDirectoryEntry *dirEntry,
+						int fsInfoIdx)
+{
+	int64 	beginFileOffset = dirEntry->range.fileOffset;
+	int64 	afterFileOffset = dirEntry->range.afterFileOffset;
+
+	Assert(dirEntry);
+
+	if (!SetSegFileForRead(aoscan, fsInfoIdx))
+	{
+		/* target segment is empty/awaiting-drop */
+		return false;
+	}
+
+	if (beginFileOffset > aoscan->storageRead.logicalEof)
+	{
+		/* position maps to a hole at the end of the segfile */
+		return false;
+	}
+
+	AppendOnlyStorageRead_SetTemporaryStart(&aoscan->storageRead,
+											beginFileOffset,
+											afterFileOffset);
+
+	return true;
+}
+
 /* ----------------
  *		appendonly_endscan	- end relation scan
  * ----------------
@@ -1946,6 +2084,9 @@ appendonly_endscan(TableScanDesc scan)
 
 		pfree(aoscan->aos_segfile_arr);
 	}
+
+	if (aoscan->seg_first_chunk)
+		pfree(aoscan->seg_first_chunk);
 
 	CloseScannedFileSeg(aoscan);
 
@@ -2453,8 +2594,6 @@ appendonly_fetch_init(Relation relation,
 		aoFetchDesc->lastSequence[segno] = ReadLastSequence(aoFormData.segrelid, segno);
 	}
 
-	RelationOpenSmgr(relation);
-
 	AppendOnlyStorageRead_Init(
 							   &aoFetchDesc->storageRead,
 							   aoFetchDesc->initContext,
@@ -2463,7 +2602,8 @@ appendonly_fetch_init(Relation relation,
 							   RelationGetRelid(aoFetchDesc->relation),
 							   aoFetchDesc->title,
 							   &aoFetchDesc->storageAttributes,
-							   &relation->rd_node, relation->rd_smgr->smgr_ao);
+							   &relation->rd_locator,
+							   RelationGetSmgr(relation)->smgr_ao);
 
 
 	fns = get_funcs_for_compression(NameStr(aoFormData.compresstype));
@@ -2535,7 +2675,7 @@ appendonly_fetch(AppendOnlyFetchDesc aoFetchDesc,
 		ereport(ERROR,
 				(errcode(ERRCODE_INTERNAL_ERROR),
 				 errmsg("Row No. %ld in segment file No. %d is out of scanning scope for target relfilenode %u.",
-				 		rowNum, segmentFileNum, aoFetchDesc->relation->rd_node.relNode)));
+				 		rowNum, segmentFileNum, aoFetchDesc->relation->rd_locator.relNumber)));
 
 	/*
 	 * This is an improvement for brin. BRIN index stores ranges of TIDs in
@@ -2689,7 +2829,8 @@ appendonly_fetch(AppendOnlyFetchDesc aoFetchDesc,
 										   &aoFetchDesc->blockDirectory,
 										   aoTupleId,
 										   0,
-										   &aoFetchDesc->currentBlock.blockDirectoryEntry))
+										   &aoFetchDesc->currentBlock.blockDirectoryEntry,
+										   NULL))
 	{
 		if (slot != NULL)
 		{
@@ -2884,7 +3025,7 @@ appendonly_insert_init(Relation rel, int segno)
 	 */
 	aoInsertDesc->appendOnlyMetaDataSnapshot = RegisterSnapshot(GetCatalogSnapshot(InvalidOid));
 
-	aoInsertDesc->mt_bind = create_memtuple_binding(RelationGetDescr(rel));
+	aoInsertDesc->mt_bind = create_memtuple_binding(RelationGetDescr(rel), RelationGetNumberOfAttributes(rel));
 
 	aoInsertDesc->appendFile = -1;
 	aoInsertDesc->appendFilePathNameMaxLen = AOSegmentFilePathNameLen(rel) + 1;
@@ -2981,8 +3122,6 @@ appendonly_insert_init(Relation rel, int segno)
 					 RelationGetRelationName(aoInsertDesc->aoi_rel));
 	aoInsertDesc->title = titleBuf.data;
 
-	RelationOpenSmgr(rel);
-
 	AppendOnlyStorageWrite_Init(
 								&aoInsertDesc->storageWrite,
 								NULL,
@@ -2991,7 +3130,8 @@ appendonly_insert_init(Relation rel, int segno)
 								RelationGetRelid(aoInsertDesc->aoi_rel),
 								aoInsertDesc->title,
 								&aoInsertDesc->storageAttributes,
-								XLogIsNeeded() && RelationNeedsWAL(aoInsertDesc->aoi_rel), rel->rd_smgr->smgr_ao);
+								XLogIsNeeded() && RelationNeedsWAL(aoInsertDesc->aoi_rel),
+								RelationGetSmgr(rel)->smgr_ao);
 
 	aoInsertDesc->storageWrite.compression_functions = fns;
 	aoInsertDesc->storageWrite.compressionState = cs;
@@ -3374,6 +3514,264 @@ appendonly_predicate_pushdown_prepare(AppendOnlyScanDesc aoscan,
 	 * with seqscan node.
 	 */
 	return NULL;
+}
+
+/*
+ * Return the number of rows of a segment file that a parallel scan reads.
+ * AWAITING_DROP segment files are skipped, as in SetNextFileSegForRead().
+ */
+static inline int64
+appendonly_segfile_scan_rows(FileSegInfo *seginfo)
+{
+	if (seginfo->state == AOSEG_STATE_AWAITING_DROP)
+		return 0;
+
+	if (seginfo->total_tupcount == 0 && seginfo->eof > 0)
+		elog(ERROR, "inconsistent segment state for segment file %d,"
+			 " eof " INT64_FORMAT ", tuple count 0",
+			 seginfo->segno, (int64) seginfo->eof);
+
+	return seginfo->total_tupcount;
+}
+
+/*
+ * Return the number of rows in each chunk of a parallel scan.  The last chunk
+ * of a segment file may be shorter.
+ *
+ * The average row size is the uncompressed size of the segment files the scan
+ * reads, divided by their number of rows.
+ */
+static int64
+appendonly_parallelscan_rows_per_chunk(FileSegInfo **seginfo, int total_seg)
+{
+	int64		total_rows = 0;
+	int64		total_bytes = 0;
+
+	for (int i = 0; i < total_seg; i++)
+	{
+		int64		rows = appendonly_segfile_scan_rows(seginfo[i]);
+
+		if (rows == 0)
+			continue;
+
+		total_rows += rows;
+		total_bytes += seginfo[i]->eof_uncompressed;
+	}
+
+	return AppendOnlyParallelScan_RowsPerChunk(total_rows, total_bytes);
+}
+
+/*
+ * Return the number of chunks of a segment file.  Empty and AWAITING_DROP
+ * segment files have none.
+ */
+static inline uint64
+appendonly_segfile_chunks(FileSegInfo *seginfo, int64 rows_per_chunk)
+{
+	return (appendonly_segfile_scan_rows(seginfo) + rows_per_chunk - 1) / rows_per_chunk;
+}
+
+/*
+ * Return the number of chunks of a parallel scan.
+ *
+ * Called from table_parallelscan_initialize() by the process that initializes
+ * the shared state, which stores the result in phs_nblocks.
+ */
+BlockNumber
+appendonly_parallelscan_compute_chunks(Relation rel, FileSegInfo **seginfo,
+									   int total_seg)
+{
+	int64		rows_per_chunk;
+	uint64		total_chunks = 0;
+
+	rows_per_chunk = appendonly_parallelscan_rows_per_chunk(seginfo, total_seg);
+	for (int i = 0; i < total_seg; i++)
+		total_chunks += appendonly_segfile_chunks(seginfo[i], rows_per_chunk);
+
+	if (total_chunks > MaxBlockNumber)
+		elog(ERROR, "too many chunks for parallel scan of relation \"%s\"",
+			 RelationGetRelationName(rel));
+
+	elog(DEBUG1, "parallel scan of AO relation \"%s\": %d segment files, "
+		 INT64_FORMAT " rows per chunk, " UINT64_FORMAT " chunks",
+		 RelationGetRelationName(rel), total_seg, rows_per_chunk, total_chunks);
+
+	return (BlockNumber) total_chunks;
+}
+
+/*
+ * Compute this process's copy of the chunk layout, and check that it agrees
+ * with the number of chunks in the shared state.
+ */
+static void
+appendonly_parallelscan_init(AppendOnlyScanDesc scan)
+{
+	ParallelBlockTableScanDesc bpscan;
+	uint64		total_chunks = 0;
+
+	bpscan = (ParallelBlockTableScanDesc) scan->rs_base.rs_parallel;
+	scan->rows_per_chunk = appendonly_parallelscan_rows_per_chunk(scan->aos_segfile_arr,
+																  scan->aos_total_segfiles);
+	scan->seg_first_chunk = (uint64 *)
+		palloc(Max(scan->aos_total_segfiles, 1) * sizeof(uint64));
+
+	/*
+	 * seg_first_chunk[i] is the number of the first chunk of
+	 * aos_segfile_arr[i].  A segment file without chunks gets the same number
+	 * as the next one.  appendonly_parallelscan_next_chunk() picks the last
+	 * segment file whose first chunk is not after the chunk number, so it
+	 * never picks such a segment file.
+	 */
+	for (int i = 0; i < scan->aos_total_segfiles; i++)
+	{
+		scan->seg_first_chunk[i] = total_chunks;
+		total_chunks += appendonly_segfile_chunks(scan->aos_segfile_arr[i],
+							  scan->rows_per_chunk);
+	}
+
+	/*
+	 * All processes of the scan use the same snapshot, so they must see the
+	 * same segment files.  Otherwise rows would be skipped or returned twice.
+	 */
+	if (total_chunks != bpscan->phs_nblocks)
+		elog(ERROR, "parallel scan of relation \"%s\" has " UINT64_FORMAT
+			 " chunks in this process, but %u in the shared state",
+			 RelationGetRelationName(scan->aos_rd), total_chunks,
+			 bpscan->phs_nblocks);
+}
+
+/*
+ * Claim the next chunk of a parallel scan, and open its segment file if it is
+ * not the one of the previous chunk.
+ *
+ * Returns false if all chunks have been handed out.
+ *
+ * Chunks are numbered in segment file order and phs_nallocated only grows, so
+ * a process's next chunk in the same segment file is always after the blocks
+ * it has already read or skipped, and the file is never read backwards.
+ */
+static bool
+appendonly_parallelscan_next_chunk(AppendOnlyScanDesc scan)
+{
+	ParallelBlockTableScanDesc bpscan;
+	uint64		chunk;
+	int			seg;
+
+	bpscan = (ParallelBlockTableScanDesc) scan->rs_base.rs_parallel;
+	chunk = pg_atomic_fetch_add_u64(&bpscan->phs_nallocated, 1);
+	if (chunk >= bpscan->phs_nblocks)
+	{
+		CloseScannedFileSeg(scan);
+		scan->aos_need_new_segfile = false;
+		scan->aos_done_all_segfiles = true;
+		return false;
+	}
+
+	seg = AppendOnlyParallelScan_ChunkSegment(scan->seg_first_chunk,
+											  scan->aos_total_segfiles, chunk);
+
+	if (seg != scan->cur_seg)
+	{
+		CloseScannedFileSeg(scan);
+
+		/* make SetNextFileSegForRead() open aos_segfile_arr[seg] */
+		scan->aos_segfiles_processed = seg;
+		if (!SetNextFileSegForRead(scan) || scan->aos_segfiles_processed != seg + 1)
+			elog(ERROR, "inconsistent segment state for relation %s, segment %d, tuple count " INT64_FORMAT,
+				 RelationGetRelationName(scan->aos_rd),
+				 scan->aos_segfile_arr[seg]->segno,
+				 scan->aos_segfile_arr[seg]->total_tupcount);
+
+		scan->cur_seg = seg;
+		scan->segrowsprocessed = 0;
+	}
+
+	scan->chunk_start_row = (int64) (chunk - scan->seg_first_chunk[seg]) *
+		scan->rows_per_chunk;
+
+	/*
+	 * The last chunk of a segment file is read to the end of the file, as a
+	 * serial scan does, so that rows are not skipped even if tupcount were
+	 * too small.  The layout is still computed from tupcount.
+	 */
+	if (scan->chunk_start_row + scan->rows_per_chunk >=
+		scan->aos_segfile_arr[seg]->total_tupcount)
+		scan->chunk_end_row = PG_INT64_MAX;
+	else
+		scan->chunk_end_row = scan->chunk_start_row + scan->rows_per_chunk;
+
+	return true;
+}
+
+/*
+ * Get the next block of a parallel scan.  getNextBlock() calls this for
+ * parallel scans.
+ *
+ * Returns false when all chunks have been handed out.
+ */
+static bool
+appendonly_parallelscan_next_block(AppendOnlyScanDesc scan)
+{
+	AppendOnlyExecutorReadBlock *varblock = &scan->executorReadBlock;
+
+	/* building a block directory needs to see every block, in order */
+	Assert(scan->blockDirectory == NULL);
+
+	for (;;)
+	{
+		bool		mine;
+
+		CHECK_FOR_INTERRUPTS();
+
+		/* the current chunk is done, or there is no chunk yet */
+		if (scan->cur_seg < 0 || scan->segrowsprocessed >= scan->chunk_end_row)
+		{
+			if (!appendonly_parallelscan_next_chunk(scan))
+				return false;
+			continue;
+		}
+
+		/*
+		 * The next block starts at ordinal segrowsprocessed, which is inside
+		 * the current chunk.  The end of the file ends the last chunk of the
+		 * segment file; any other chunk must have a block here.
+		 */
+		if (!AppendOnlyExecutorReadBlock_GetBlockInfo(&scan->storageRead, varblock))
+		{
+			FileSegInfo *fsinfo = scan->aos_segfile_arr[scan->cur_seg];
+
+			if (scan->chunk_end_row == PG_INT64_MAX)
+			{
+				if (!appendonly_parallelscan_next_chunk(scan))
+					return false;
+				continue;
+			}
+
+			elog(ERROR, "unexpected end of segment file %d of relation \"%s\" in parallel scan, "
+				 "after " INT64_FORMAT " of " INT64_FORMAT " rows",
+				 fsinfo->segno, RelationGetRelationName(scan->aos_rd),
+				 scan->segrowsprocessed, fsinfo->total_tupcount);
+		}
+
+		Assert(varblock->rowCount > 0);
+		mine = (scan->segrowsprocessed >= scan->chunk_start_row);
+		scan->segrowsprocessed += varblock->rowCount;
+
+		if (mine)
+		{
+			AppendOnlyExecutorReadBlock_GetContents(varblock);
+			AppendOnlyScanDesc_UpdateTotalBytesRead(scan);
+			return true;
+		}
+
+		/*
+		 * The block belongs to an earlier chunk.  Skip it without
+		 * decompressing it, and keep the row numbers of the blocks that
+		 * follow right; they are not stored in older block formats.
+		 */
+		AppendOnlyExecutionReadBlock_FinishedScanBlock(varblock);
+		AppendOnlyStorageRead_SkipCurrentBlock(&scan->storageRead);
+	}
 }
 
 /* end of file */

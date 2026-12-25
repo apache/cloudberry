@@ -263,7 +263,7 @@ extern DatumStreamWrite *create_datumstreamwrite(
 						Oid reloid,
 						char *title,
 						bool needsWAL,
-						RelFileNodeBackend *rnode,
+						RelFileLocatorBackend *rnode,
 						const struct f_smgr_ao *smgrAO);
 
 extern DatumStreamRead *create_datumstreamread(
@@ -275,7 +275,7 @@ extern DatumStreamRead *create_datumstreamread(
 					   char *relname,
 					   Oid reloid,
 					   char *title,
-					   RelFileNode *relFileNode,
+					   RelFileLocator *relFileNode,
 					   const struct f_smgr_ao *smgrAO);
 
 extern void datumstreamwrite_open_file(
@@ -283,7 +283,7 @@ extern void datumstreamwrite_open_file(
 						   char *fn,
 						   int64 eof,
 						   int64 eofUncompressed,
-						   RelFileNodeBackend *relFileNode,
+						   RelFileLocatorBackend *relFileNode,
 						   int32 segmentFileNum,
 						   int version);
 
@@ -292,8 +292,6 @@ extern void datumstreamread_open_file(
 						  char *fn,
 						  int64 eof,
 						  int64 eofUncompressed,
-						  RelFileNode relFileNode,
-						  int32 segmentFileNum,
 						  int version);
 
 extern void datumstreamwrite_close_file(DatumStreamWrite * ds);
@@ -302,15 +300,15 @@ extern void destroy_datumstreamwrite(DatumStreamWrite * ds);
 extern void destroy_datumstreamread(DatumStreamRead * ds);
 
 /* Read and Write op */
-extern int64 datumstreamwrite_block(DatumStreamWrite *ds,
-									AppendOnlyBlockDirectory *blockDirectory,
-									int columnGroupNo,
-									bool addColAction);
-extern int64 datumstreamwrite_lob(DatumStreamWrite *ds,
-								  Datum d,
-								  AppendOnlyBlockDirectory *blockDirectory,
-								  int columnGroupNo,
-								  bool addColAction);
+extern int64
+datumstreamwrite_block(DatumStreamWrite *acc,
+					   AppendOnlyBlockDirectory *blockDirectory,
+					   int columnGroupNo);
+extern int64
+datumstreamwrite_lob(DatumStreamWrite *acc,
+					 Datum d,
+					 AppendOnlyBlockDirectory *blockDirectory,
+					 int colGroupNo);
 extern int	datumstreamread_block(DatumStreamRead * ds,
 								  AppendOnlyBlockDirectory *blockDirectory,
 								  int colGroupNo);

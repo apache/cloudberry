@@ -56,3 +56,6 @@ select sum(tfloat4[1])::boolean   from dtype;  -- float4   (float8 above)
 select sum(tfloat8[1])::boolean   from dtype;  -- float8
 select sum(tnumeric[1])::boolean  from dtype;  -- numeric
 
+-- NULL elements must be rejected when the initial aggregate state is NULL.
+select sum(array_fill(NULL::integer, ARRAY[1000000]));
+

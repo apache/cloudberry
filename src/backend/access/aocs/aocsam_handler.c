@@ -28,8 +28,10 @@
 #include "catalog/index.h"
 #include "catalog/pg_am.h"
 #include "catalog/pg_appendonly.h"
+#include "catalog/pg_attribute_encoding.h"
 #include "catalog/storage.h"
 #include "catalog/storage_xlog.h"
+#include "cdb/cdbappendonlyam.h"
 #include "cdb/cdbaocsam.h"
 #include "cdb/cdbvars.h"
 #include "commands/defrem.h"
@@ -424,31 +426,23 @@ get_insert_descriptor(const Relation relation)
 	* AppendOnlyBlockDirectory_InsertPlaceholder() for details.
 	*
 	* Note: For AOCO tables, we need to only insert a placeholder block
-	* directory row for the 1st non-dropped column. This is because
-	* during a uniqueness check, only the first non-dropped column's block
-	* directory entry is consulted. (See AppendOnlyBlockDirectory_CoversTuple())
+	* directory row for the column that uniqueness checks consult, as
+	* determined by aocs_unique_check_col().
+	* (See AppendOnlyBlockDirectory_CoversTuple())
 	*/
 	if (relationHasUniqueIndex(relation) && !state->insertDesc->placeholderInserted)
 	{
-		int 				firstNonDroppedColumn = -1;
+		int 				uniqueCheckCol;
 		int64 				firstRowNum;
 		DatumStreamWrite 	*dsw;
 		BufferedAppend 		*bufferedAppend;
 		int64 				fileOffset;
 		AOCSInsertDesc 		insertDesc;
 
-
-		for(int i = 0; i < relation->rd_att->natts; i++)
-		{
-			if (!relation->rd_att->attrs[i].attisdropped) {
-				firstNonDroppedColumn = i;
-				break;
-			}
-		}
-		Assert(firstNonDroppedColumn != -1);
+		uniqueCheckCol = aocs_unique_check_col(relation);
 
 		insertDesc = state->insertDesc;
-		dsw = insertDesc->ds[firstNonDroppedColumn];
+		dsw = insertDesc->ds[uniqueCheckCol];
 		firstRowNum = dsw->blockFirstRowNum;
 		bufferedAppend = &dsw->ao_write.bufferedAppend;
 		fileOffset = BufferedAppendNextBufferPosition(bufferedAppend);
@@ -456,7 +450,7 @@ get_insert_descriptor(const Relation relation)
 		AppendOnlyBlockDirectory_InsertPlaceholder(&insertDesc->blockDirectory,
 												firstRowNum,
 												fileOffset,
-												firstNonDroppedColumn);
+												uniqueCheckCol);
 		insertDesc->placeholderInserted = true;
 	}
 	MemoryContextSwitchTo(oldcxt);
@@ -613,6 +607,7 @@ aoco_beginscan_extractcolumns(Relation rel, Snapshot snapshot, int nkeys, struct
 							  ParallelTableScanDesc parallel_scan,
 							  PlanState *ps, uint32 flags)
 {
+	AOCSProjectionKind projKind = AOCS_PROJ_SOME;
 	AOCSScanDesc	aoscan;
 	AttrNumber		natts = RelationGetNumberOfAttributes(rel);
 	List *targetlist = ps->plan->targetlist;
@@ -628,18 +623,24 @@ aoco_beginscan_extractcolumns(Relation rel, Snapshot snapshot, int nkeys, struct
 	/*
 	 * In some cases (for example, count(*)), targetlist and qual may be null,
 	 * extractcolumns_walker will return immediately, so no columns are specified.
-	 * We always scan the first column.
+	 * We will pass no proj and defer the choice of the column later.
 	 */
 	if (!found)
-		cols[0] = true;
+	{
+		projKind = AOCS_PROJ_ANY;
+		pfree(cols);
+		cols = NULL;
+	}
 
 	aoscan = aocs_beginscan(rel,
 							snapshot,
 							parallel_scan,
 							cols,
+							projKind,
 							flags);
 
-	pfree(cols);
+	if (cols)
+		pfree(cols);
 
 	if (gp_enable_predicate_pushdown)
 		ps->qual = aocs_predicate_pushdown_prepare(aoscan, qual, ps->qual, ps->ps_ExprContext, ps);
@@ -715,7 +716,8 @@ aoco_beginscan(Relation relation,
 	aoscan = aocs_beginscan(relation,
 							snapshot,
 							pscan,
-							NULL,
+							NULL, /* proj */
+							AOCS_PROJ_ALL,
 							flags);
 
 	return (TableScanDesc) aoscan;
@@ -1138,7 +1140,7 @@ static TM_Result
 aoco_tuple_update(Relation relation, ItemPointer otid, TupleTableSlot *slot,
 				  CommandId cid, Snapshot snapshot, Snapshot crosscheck,
 				  bool wait, TM_FailureData *tmfd,
-				  LockTupleMode *lockmode, bool *update_indexes)
+				  LockTupleMode *lockmode, TU_UpdateIndexes *update_indexes)
 {
 	AOCSInsertDesc insertDesc;
 	AOCSDeleteDesc deleteDesc;
@@ -1165,9 +1167,9 @@ aoco_tuple_update(Relation relation, ItemPointer otid, TupleTableSlot *slot,
 
 	aocs_insert(insertDesc, slot);
 
-	pgstat_count_heap_update(relation, false);
+	pgstat_count_heap_update(relation, false, false);
 	/* No HOT updates with AO tables. */
-	*update_indexes = true;
+	*update_indexes = TU_All;
 
 	return result;
 }
@@ -1310,7 +1312,7 @@ aoco_index_delete_tuples(Relation rel,
  */
 static void
 aoco_relation_set_new_filenode(Relation rel,
-							   const RelFileNode *newrnode,
+							   const RelFileLocator *newrnode,
 							   char persistence,
 							   TransactionId *freezeXid,
 							   MultiXactId *minmulti)
@@ -1330,7 +1332,7 @@ aoco_relation_set_new_filenode(Relation rel,
 	 *
 	 * Segment files will be created when / if needed.
 	 */
-	srel = RelationCreateStorage(*newrnode, persistence, SMGR_AO, rel);
+	srel = RelationCreateStorage(*newrnode, persistence, true, SMGR_AO, rel);
 
 	/*
 	 * If required, set up an init fork for an unlogged table so that it can
@@ -1385,10 +1387,13 @@ aoco_relation_nontransactional_truncate(Relation rel)
 	heap_truncate_one_relid(aoseg_relid);
 	heap_truncate_one_relid(aoblkdir_relid);
 	heap_truncate_one_relid(aovisimap_relid);
+
+	/* Also clear pg_attribute_encoding.lastrownums */
+	ClearAttributeEncodingLastrownums(RelationGetRelid(rel));
 }
 
 static void
-aoco_relation_copy_data(Relation rel, const RelFileNode *newrnode)
+aoco_relation_copy_data(Relation rel, const RelFileLocator *newrnode)
 {
 	SMgrRelation dstrel;
 
@@ -1397,7 +1402,6 @@ aoco_relation_copy_data(Relation rel, const RelFileNode *newrnode)
 	 * implementation
 	 */
 	dstrel = smgropen(*newrnode, rel->rd_backend, SMGR_AO, rel);
-	RelationOpenSmgr(rel);
 
 	/*
 	 * Create and copy all forks of the relation, and schedule unlinking of
@@ -1406,9 +1410,9 @@ aoco_relation_copy_data(Relation rel, const RelFileNode *newrnode)
 	 * NOTE: any conflict in relfilenode value will be caught in
 	 * RelationCreateStorage().
 	 */
-	RelationCreateStorage(*newrnode, rel->rd_rel->relpersistence, SMGR_AO, rel);
+	RelationCreateStorage(*newrnode, rel->rd_rel->relpersistence, true, SMGR_AO, rel);
 
-	copy_append_only_data(rel->rd_node, *newrnode, rel->rd_smgr, dstrel, rel->rd_backend, rel->rd_rel->relpersistence);
+	copy_append_only_data(rel->rd_locator, *newrnode, RelationGetSmgr(rel), dstrel, rel->rd_backend, rel->rd_rel->relpersistence);
 
 	/*
 	 * For append-optimized tables, no forks other than the main fork should
@@ -1417,7 +1421,7 @@ aoco_relation_copy_data(Relation rel, const RelFileNode *newrnode)
 	 */
 	if (rel->rd_rel->relpersistence == RELPERSISTENCE_UNLOGGED)
 	{
-		Assert (smgrexists(rel->rd_smgr, INIT_FORKNUM));
+		Assert (smgrexists(RelationGetSmgr(rel), INIT_FORKNUM));
 
 		/*
 		 * INIT_FORK is empty, creating it is sufficient, no need to copy
@@ -1449,6 +1453,19 @@ aoco_vacuum_rel(Relation onerel, VacuumParams *params,
 }
 
 static void
+aoco_relation_add_columns(Relation rel, List *newvals, TupleDesc oldDesc)
+{
+	aocs_writecol_add(RelationGetRelid(rel), newvals, oldDesc);
+}
+
+static void
+aoco_relation_rewrite_columns(Relation rel, List *newvals, List *constraints,
+							  TupleDesc oldDesc)
+{
+	aocs_writecol_rewrite(RelationGetRelid(rel), newvals, constraints, oldDesc);
+}
+
+static void
 aoco_relation_copy_for_cluster(Relation OldHeap, Relation NewHeap,
                                      Relation OldIndex, bool use_sort,
                                      TransactionId OldestXmin,
@@ -1463,8 +1480,6 @@ aoco_relation_copy_for_cluster(Relation OldHeap, Relation NewHeap,
 	int			natts;
 	Datum	   *values;
 	bool	   *isnull;
-	TransactionId FreezeXid;
-	MultiXactId MultiXactCutoff;
 	Tuplesortstate *tuplesort;
 	PGRUsage	ru0;
 
@@ -1524,29 +1539,12 @@ aoco_relation_copy_for_cluster(Relation OldHeap, Relation NewHeap,
 	Assert(RelationGetTargetBlock(NewHeap) == InvalidBlockNumber);
 
 	/*
-	 * Compute sane values for FreezeXid and CutoffMulti with regular
-	 * VACUUM machinery to avoidconfising existing CLUSTER code.
+	 * AO/AOCO tables have no per-tuple xmin/xmax, so freeze limits don't
+	 * apply. Return Invalid values so that relfrozenxid and relminmxid
+	 * remain unchanged after CLUSTER.
 	 */
-	vacuum_set_xid_limits(OldHeap, 0, 0, 0, 0,
-						  &OldestXmin, &FreezeXid, NULL, &MultiXactCutoff,
-						  NULL);
-
-	/*
-	 * FreezeXid will become the table's new relfrozenxid, and that mustn't go
-	 * backwards, so take the max.
-	 */
-	if (TransactionIdPrecedes(FreezeXid, OldHeap->rd_rel->relfrozenxid))
-		FreezeXid = OldHeap->rd_rel->relfrozenxid;
-
-	/*
-	 * MultiXactCutoff, similarly, shouldn't go backwards either.
-	 */
-	if (MultiXactIdPrecedes(MultiXactCutoff, OldHeap->rd_rel->relminmxid))
-		MultiXactCutoff = OldHeap->rd_rel->relminmxid;
-
-	/* return selected values to caller */
-	*xid_cutoff = FreezeXid;
-	*multi_cutoff = MultiXactCutoff;
+	*xid_cutoff = InvalidTransactionId;
+	*multi_cutoff = InvalidMultiXactId;
 
 	tuplesort = tuplesort_begin_cluster(oldTupDesc, OldIndex,
 											maintenance_work_mem, NULL, false);
@@ -1564,6 +1562,7 @@ aoco_relation_copy_for_cluster(Relation OldHeap, Relation NewHeap,
 	scan = aocs_beginscan(OldHeap, GetActiveSnapshot(),
 						  NULL /* parallel_scan */,
 						  NULL /* proj */,
+						  AOCS_PROJ_ALL,
 						  0 /* flags */);
 
 	while (aocs_getnext(scan, ForwardScanDirection, slot))
@@ -1681,7 +1680,7 @@ aoco_acquire_sample_rows(Relation onerel, int elevel, HeapTuple *rows,
 	{
 		aocoscan->targrow = RowSampler_Next(&rs);
 
-		vacuum_delay_point();
+		vacuum_delay_point(true);
 
 		if (aocs_get_target_tuple(aocoscan, aocoscan->targrow, slot))
 		{
@@ -1741,14 +1740,13 @@ aoco_index_build_range_scan(Relation heapRelation,
 	int64 total_blockcount = 0; 
 	BlockNumber lastBlock = start_blockno;
 	int64 blockcounts = 0;
-#if 0
 	bool		need_create_blk_directory = false;
-	List	   *tlist = NIL;
-	List	   *qual = indexInfo->ii_Predicate;
-#endif
 	Oid			blkdirrelid;
 	Oid			blkidxrelid;
+	AppendOnlyBlockDirectory existingBlkdir;
+	bool        partialScanWithBlkdir = false;
 	int64 		previous_blkno = -1;
+	AppendOnlyBlockDirectoryEntry *dirEntries = NULL;
 
 	/*
 	 * sanity checks
@@ -1788,6 +1786,21 @@ aoco_index_build_range_scan(Relation heapRelation,
 	/* Set up execution state for predicate, if any. */
 	predicate = ExecPrepareQual(indexInfo->ii_Predicate, estate);
 
+	/*
+	 * If the block directory is empty, it has to be built along with the index,
+	 * which means scanning every column.  Otherwise we can restrict the scan to
+	 * the indexed columns.  This has to be settled before beginning the scan.
+	 */
+	{
+		Relation	blkdirrel;
+
+		GetAppendOnlyEntryAuxOids(heapRelation, NULL,
+								  &blkdirrelid, &blkidxrelid, NULL, NULL);
+		blkdirrel = relation_open(blkdirrelid, AccessShareLock);
+		need_create_blk_directory = (RelationGetNumberOfBlocks(blkdirrel) == 0);
+		relation_close(blkdirrel, NoLock);
+	}
+
 	if (!scan)
 	{
 		/*
@@ -1799,11 +1812,11 @@ aoco_index_build_range_scan(Relation heapRelation,
 		snapshot = SnapshotAny;
 
 		scan = table_beginscan_strat(heapRelation,	/* relation */
-		                             snapshot,	/* snapshot */
-		                             0, /* number of keys */
-		                             NULL,	/* scan key */
-		                             true,	/* buffer access strategy OK */
-		                             allow_sync);	/* syncscan OK? */
+									 snapshot,	/* snapshot */
+									 0, /* number of keys */
+									 NULL,	/* scan key */
+									 true,	/* buffer access strategy OK */
+									 allow_sync);	/* syncscan OK? */
 	}
 	else
 	{
@@ -1821,11 +1834,55 @@ aoco_index_build_range_scan(Relation heapRelation,
 
 	aocoscan = (AOCSScanDesc) scan;
 
+	aocoscan->partialScan = true;
+
 	/*
-	 * If block directory is empty, it must also be built along with the index.
+	 * GPDB_PORT: when the block directory already exists we only need the
+	 * columns the index refers to.  Upstream gets this by passing a target list
+	 * to table_beginscan_es(), but cbdb's version of that takes a PlanState, so
+	 * set the scan's column projection directly instead -- it is still NULL
+	 * here and would otherwise be lazily filled in with every column.
+	 *
+	 * Without this an AOCO partial scan positions and reads every column of the
+	 * relation rather than just the indexed ones, which is what the
+	 * CBDB_FIXME below referred to.
 	 */
-	GetAppendOnlyEntryAuxOids(heapRelation, NULL,
-							  &blkdirrelid, &blkidxrelid, NULL, NULL);
+	if (!need_create_blk_directory && aocoscan->columnScanInfo.num_proj_atts == 0)
+	{
+		AttrNumber	natts = RelationGetNumberOfAttributes(heapRelation);
+		bool	   *idxproj = palloc0(natts * sizeof(bool));
+
+		for (int i = 0; i < indexInfo->ii_NumIndexAttrs; i++)
+		{
+			AttrNumber attrnum = indexInfo->ii_IndexAttrNumbers[i];
+
+			/* 0 means an expression index: its columns come from ii_Expressions */
+			if (attrnum > 0)
+				idxproj[attrnum - 1] = true;
+		}
+		if (indexInfo->ii_Expressions)
+			extractcolumns_from_node((Node *) indexInfo->ii_Expressions, idxproj, natts);
+		if (indexInfo->ii_Predicate)
+			extractcolumns_from_node((Node *) indexInfo->ii_Predicate, idxproj, natts);
+
+		/*
+		 * beginscan already allocated proj_atts; only the contents and the
+		 * projection kind need setting.  Without AOCS_PROJ_SOME,
+		 * initscan_with_colinfo() would overwrite this with every column.
+		 */
+		aocoscan->columnScanInfo.projKind = AOCS_PROJ_SOME;
+		aocoscan->columnScanInfo.num_proj_atts = 0;
+		for (AttrNumber i = 0; i < natts; i++)
+		{
+			if (idxproj[i])
+				aocoscan->columnScanInfo.proj_atts[aocoscan->columnScanInfo.num_proj_atts++] = i;
+		}
+		/* A constant-only index still needs an anchor column to scan tuples. */
+		if (aocoscan->columnScanInfo.num_proj_atts == 0)
+			aocoscan->columnScanInfo.projKind = AOCS_PROJ_ANY;
+		pfree(idxproj);
+	}
+
 	/*
 	 * Note that block directory is created during creation of the first
 	 * index.  If it is found empty, it means the block directory was created
@@ -1835,38 +1892,227 @@ aoco_index_build_range_scan(Relation heapRelation,
 	 * blocked.  We can rest assured of exclusive access to the block
 	 * directory relation.
 	 */
-	Relation blkdir = relation_open(blkdirrelid, AccessShareLock);
-	if (RelationGetNumberOfBlocks(blkdir) == 0)
+	if (need_create_blk_directory)
 	{
 		/*
 		 * Allocate blockDirectory in scan descriptor to let the access method
-		 * know that it needs to also build the block directory while
-		 * scanning.
+		 * know that it needs to also build the block directory while scanning.
 		 */
 		Assert(aocoscan->blockDirectory == NULL);
 		aocoscan->blockDirectory = palloc0(sizeof(AppendOnlyBlockDirectory));
 	}
-	relation_close(blkdir, NoLock);
+	else if (numblocks != InvalidBlockNumber)
+	{
+		/*
+		 * We are performing a partial scan of the base relation. We already
+		 * have a non-empty blkdir to help guide our partial scan.
+		 */
+		bool	*proj;
+		int		relnatts = RelationGetNumberOfAttributes(heapRelation);
+		bool 		needs_second_phase_positioning = true;
+		int64 		common_start_rownum = 0;
+		int64 		targetRownum = AOHeapBlockGet_startRowNum(start_blockno);
+		int 		targetSegno = AOSegmentGet_segno(start_blockno);
 
+		/* The range is contained within one seg. */
+		Assert(AOSegmentGet_segno(start_blockno) ==
+				   AOSegmentGet_segno(start_blockno + numblocks - 1));
+
+		/* Reverse engineer a proj bool array from the scan proj info */
+		proj = palloc0(relnatts * sizeof(bool));
+		for (int i = 0; i < aocoscan->columnScanInfo.num_proj_atts; i++)
+		{
+			AttrNumber colno = aocoscan->columnScanInfo.proj_atts[i];
+			proj[colno] = true;
+		}
+
+		partialScanWithBlkdir = true;
+		AppendOnlyBlockDirectory_Init_forSearch(&existingBlkdir,
+												snapshot,
+												(FileSegInfo **) aocoscan->seginfo,
+												aocoscan->total_seg,
+												heapRelation,
+												relnatts,
+												true,
+												proj);
+
+		if (aocoscan->columnScanInfo.relationTupleDesc == NULL)
+		{
+			aocoscan->columnScanInfo.relationTupleDesc = RelationGetDescr(aocoscan->rs_base.rs_rd);
+			/* Pin it! ... and of course release it upon destruction / rescan */
+			PinTupleDesc(aocoscan->columnScanInfo.relationTupleDesc);
+			initscan_with_colinfo(aocoscan);
+		}
+
+		/*
+		 * The first phase positioning.
+		 *
+		 * position to the start of a desired block, or just the start of
+		 * a segment. We keep the directory entry returned to calculate
+		 * a common starting rownum among those blocks which we will use
+		 * to do the second phase positioning to later.
+		 */
+		dirEntries = palloc0(sizeof(AppendOnlyBlockDirectoryEntry) * aocoscan->columnScanInfo.num_proj_atts);
+		for (int colIdx = 0; colIdx < aocoscan->columnScanInfo.num_proj_atts; colIdx++)
+		{
+			int		fsInfoIdx;
+			int 	columnGroupNo = aocoscan->columnScanInfo.proj_atts[colIdx];
+
+			/*
+			 * If the target rownum is missing in this column, no point searching
+			 * blkdir for it. Do nothing here, because later when we do the scan
+			 * we won't need to scan varblock for the target rownum for this column.
+			 * When we actually start to scan a rownum that is not missing, we will
+			 * open the first varblock of this column which starts with that rownum.
+			 */
+			if (AO_ATTR_VAL_IS_MISSING(targetRownum, columnGroupNo, targetSegno,
+								aocoscan->columnScanInfo.attnum_to_rownum))
+				continue;
+
+			if (AppendOnlyBlockDirectory_GetEntryForPartialScan(&existingBlkdir,
+																start_blockno,
+																columnGroupNo,
+																&dirEntries[colIdx],
+																&fsInfoIdx))
+			{
+				/*
+				 * Since we found a block directory entry near start_blockno, we
+				 * can use it to position our scan.
+				 */
+				if (!aocs_positionscan(aocoscan, &dirEntries[colIdx], colIdx, fsInfoIdx))
+				{
+					/*
+					 * If we have failed to position our scan, that can mean that
+					 * the start_blockno does not exist in the segfile.
+					 *
+					 * This could be either because the segfile itself is
+					 * empty/awaiting-drop or the directory entry's fileOffset
+					 * is beyond the seg's eof.
+					 *
+					 * In such a case, we can bail early. There is no need to scan
+					 * this segfile or any others.
+					 */
+					reltuples = 0;
+					goto cleanup;
+				}
+			}
+			else
+			{
+				/*
+				 * We should only reach here for the first column. Since we've
+				 * skipped any missing columns, we shouldn't have another case
+				 * where some column has blkdir entry but the other doesn't.
+				 */
+				Assert(colIdx == 0);
+
+				/*
+				 * We were unable to find a block directory row
+				 * encompassing/preceding the start block. This represents an
+				 * edge case where the start block of the range maps to a hole
+				 * at the very beginning of the segfile (and before the first
+				 * minipage entry of the first minipage corresponding to this
+				 * segfile).
+				 *
+				 * Do nothing in this case. The scan will start anyway from the
+				 * beginning of the segfile (offset = 0), i.e. from the first row
+				 * present in the segfile (see BufferedReadInit()).
+				 * This will ensure that we don't skip the other possibly extant
+				 * blocks in the range.
+				 */
+				needs_second_phase_positioning = false;
+				break;
+			}
+		}
+
+		/*
+		 * The second phase positioning.
+		 *
+		 * Position to a common start rownum for every column.
+		 *
+		 * The common start rownum is just the max first rownum of all the
+		 * selected varblocks. It should be within the range of all the
+		 * varblocks in any possible cases:
+		 * 
+		 *   - Case 1: the target rownum does not fall into a hole.
+		 *       In this case, we return varblocks which contain the target row
+		 *       (see AppendOnlyBlockDirectory_GetEntryForPartialScan) and so 
+		 *       the first row num of each varblock will be lesser or equal to
+		 *       the target row num we are seeking. By extension, so will the
+		 *       max of all of those first row nums.
+		 *
+		 *   - Case 2a: the target row falls into a hole and we return varblocks
+		 *       immediately *succeeding* the hole (see 
+		 *       AppendOnlyBlockDirectory_GetEntryForPartialScan). By property 
+		 *       of the gp_fastsequence holes, all varblocks immediately
+		 *       succeeding the hole will have the same *first* row number.
+		 *
+		 *   - Case 2b: the target row falls into a hole and we return varblocks
+		 *       immediately *preceding* the hole (see 
+		 *       AppendOnlyBlockDirectory_GetEntryForPartialScan). By property 
+		 *       of the gp_fastsequence holes, all varblocks immediately
+		 *       preceding the hole will have the same *last* row number.
+		 *       So in this case the max first row number of all these varblocks
+		 *       should be smaller than the last row number.
+		 */
+		if (needs_second_phase_positioning)
+		{
+			/* find the common start rownum */
+			for (int colIdx = 0; colIdx < aocoscan->columnScanInfo.num_proj_atts; colIdx++)
+				common_start_rownum = Max(common_start_rownum, dirEntries[colIdx].range.firstRowNum);
+
+			/* position every column to that rownum */
+			for (int colIdx = 0; colIdx < aocoscan->columnScanInfo.num_proj_atts; colIdx++)
+			{
+				int 			err;
+				AttrNumber		attno = aocoscan->columnScanInfo.proj_atts[colIdx];
+				int32 			rowNumInBlock;
+
+				/* no need to position if we don't have a varblock for it */
+				if (dirEntries[colIdx].range.firstRowNum == 0)
+					continue;
+
+				/* otherwise, the blkdir entry we found must have a valid firstRowNum */
+				Assert(dirEntries[colIdx].range.firstRowNum > 0);
+
+				/* The common start rownum has to fall in the range of every block directory entry */
+				Assert(common_start_rownum >= dirEntries[colIdx].range.firstRowNum
+								&& common_start_rownum <= dirEntries[colIdx].range.lastRowNum);
+
+				/* read the varblock we've just positioned to */
+				err = datumstreamread_block(aocoscan->columnScanInfo.ds[attno], NULL, attno);
+				Assert(err >= 0); /* since it's a valid block, we must be able to read it */
+
+				rowNumInBlock = common_start_rownum - dirEntries[colIdx].range.firstRowNum;
+				Assert(rowNumInBlock >= 0);
+				/*
+				 * Position each column to point to the target row *minus one*. Reason for
+				 * the minus one is that, we are not going to read that row immediately.
+				 * What happens next is to call aocs_getnext which will advance to the target
+				 * row and then read from it. So we need to arrive to the *previous* row here.
+				 */
+				datumstreamread_find(aocoscan->columnScanInfo.ds[attno], rowNumInBlock - 1);
+			}
+		}
+	}
 
 	/* Publish number of blocks to scan */
 	if (progress)
 	{
 
-	/* CBDB_FIXME: fixme after block directory support cherry-picked */ 
-#if 0
 		FileSegTotals	*fileSegTotals;
-		BlockNumber		totalBlocks;
-
-		/* XXX: How can we report for builds with parallel scans? */
-		Assert(!aocoscan->rs_base.rs_parallel);
 
 		/*
 		 * We will need to scan the entire table if we need to create a block
 		 * directory, otherwise we need to scan only the columns projected. So,
 		 * calculate the total blocks accordingly.
 		 */
-		if (need_create_blk_directory)
+		/*
+		 * A constant-only index has no projected attributes.  The AOCS scan
+		 * will choose an anchor column when it is initialized, but use the
+		 * whole-relation total for progress reporting before then.
+		 */
+		if (need_create_blk_directory ||
+			aocoscan->columnScanInfo.num_proj_atts == 0)
 			fileSegTotals = GetAOCSSSegFilesTotals(heapRelation,
 												   aocoscan->appendOnlyMetaDataSnapshot);
 		else
@@ -1876,11 +2122,6 @@ aoco_index_build_range_scan(Relation heapRelation,
 														   aocoscan->columnScanInfo.num_proj_atts);
 
 		Assert(fileSegTotals->totalbytes >= 0);
-		totalBlocks = RelationGuessNumberOfBlocksFromSize(fileSegTotals->totalbytes);
-#endif
-		FileSegTotals	*fileSegTotals;
-		fileSegTotals = GetAOCSSSegFilesTotals(heapRelation,
-												   aocoscan->appendOnlyMetaDataSnapshot);
 
 		pgstat_progress_update_param(PROGRESS_SCAN_BLOCKS_TOTAL,
 									RelationGuessNumberOfBlocksFromSize(fileSegTotals->totalbytes));
@@ -1915,14 +2156,19 @@ aoco_index_build_range_scan(Relation heapRelation,
 			++blockcounts;
 		}
 
-		/*
-		 * GPDB_12_MERGE_FIXME: How to properly do a partial scan? Currently,
-		 * we scan the whole table, and throw away tuples that are not in the
-		 * range. That's clearly very inefficient.
-		 */
-		if (currblockno < start_blockno ||
-			(numblocks != InvalidBlockNumber && currblockno >= (start_blockno + numblocks)))
+		if (currblockno < start_blockno)
+		{
+			/*
+			 * If the scan returned some tuples lying before the start of our
+			 * desired range, ignore the current tuple, and keep scanning.
+			 */
 			continue;
+		}
+		else if (partialScanWithBlkdir && currblockno >= (start_blockno + numblocks))
+		{
+			/* The scan has gone beyond our range bound. Time to stop. */
+			break;
+		}
 
 		/* Report scan progress, if asked to. */
 		if (progress)
@@ -1997,6 +2243,7 @@ aoco_index_build_range_scan(Relation heapRelation,
 
 	}
 
+cleanup:
 	if (progress)
 	{
 		pgstat_progress_update_param(PROGRESS_SCAN_BLOCKS_DONE,
@@ -2008,7 +2255,14 @@ aoco_index_build_range_scan(Relation heapRelation,
 		}
 	}
 
+	if (dirEntries)
+		pfree(dirEntries);
+
+
 	table_endscan(scan);
+
+	if (partialScanWithBlkdir)
+		AppendOnlyBlockDirectory_End_forSearch(&existingBlkdir);
 
 	ExecDropSingleTupleTableSlot(slot);
 
@@ -2644,10 +2898,12 @@ static TableAmRoutine ao_column_methods = {
 	.tuple_satisfies_snapshot = aoco_tuple_satisfies_snapshot,
 	.index_delete_tuples = aoco_index_delete_tuples,
 
-	.relation_set_new_filenode = aoco_relation_set_new_filenode,
+	.relation_set_new_filelocator = aoco_relation_set_new_filenode,
 	.relation_nontransactional_truncate = aoco_relation_nontransactional_truncate,
 	.relation_copy_data = aoco_relation_copy_data,
 	.relation_copy_for_cluster = aoco_relation_copy_for_cluster,
+	.relation_add_columns = aoco_relation_add_columns,
+	.relation_rewrite_columns = aoco_relation_rewrite_columns,
 	.relation_vacuum = aoco_vacuum_rel,
 	.scan_analyze_next_block = aoco_scan_analyze_next_block,
 	.scan_analyze_next_tuple = aoco_scan_analyze_next_tuple,

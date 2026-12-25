@@ -346,6 +346,18 @@ cdbCopyGetData(CdbCopy *c, bool copy_cancel, uint64 *rows_processed)
 				(*rows_processed)++;
 
 				PQfreemem(buffer);
+
+				if (c->copy_out_one_row)
+				{
+					/*
+					 * Move this segment, the first in the list, to the end,
+					 * so that the next call reads from another one.
+					 */
+					if (list_length(c->seglist) > 1)
+						c->seglist = lappend_int(list_delete_first(c->seglist),
+												 source_seg);
+					return false;
+				}
 			}
 
 			/*
@@ -450,7 +462,6 @@ cdbCopyEndInternal(CdbCopy *c, char *abort_msg,
 	struct pollfd	*pollRead;
 	bool		io_errors = false;
 	StringInfoData io_err_msg;
-	List           *oidList = NIL;
 	int				nest_level;
 
 	SIMPLE_FAULT_INJECTOR("cdb_copy_end_internal_start");
@@ -576,8 +587,6 @@ cdbCopyEndInternal(CdbCopy *c, char *abort_msg,
 				if (!first_error)
 					first_error = cdbdisp_get_PQerror(res);
 			}
-
-			pgstat_combine_one_qe_result(&oidList, res, nest_level, q->segindex);
 
 			if (q->conn->wrote_xlog)
 			{

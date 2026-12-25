@@ -2,17 +2,16 @@
 *
 * heap_checksum_helper.c
 *
-* DENTIFICATION
+* IDENTIFICATION
 *	src/test/heap_checksum/heap_checksum_helper.c
 *--------------------------------------------------------------------------
 */
-#include "c.h"
 #include "postgres.h"
-#include "funcapi.h"
-#include "nodes/pg_list.h"
-#include "storage/buf_internals.h"
+
+#include "access/xlogutils.h"
+#include "fmgr.h"
 #include "storage/bufmgr.h"
-#include "access/xlog.h"
+#include "storage/smgr.h"
 
 #ifdef PG_MODULE_MAGIC
 PG_MODULE_MAGIC;
@@ -24,22 +23,26 @@ PG_FUNCTION_INFO_V1(invalidate_buffers);
 Datum
 invalidate_buffers(PG_FUNCTION_ARGS)
 {
-	SMgrRelation reln = (SMgrRelation) palloc(sizeof(SMgrRelationData));
-	RelFileNodeBackend  rnodebackend;
-	ForkNumber forknum = MAIN_FORKNUM;
+	RelFileLocator rlocator;
+	SMgrRelation reln;
+	ForkNumber	forknum = MAIN_FORKNUM;
 	BlockNumber firstDelBlock = 0;
 
-	rnodebackend.node.spcNode = PG_GETARG_OID(0);
-	rnodebackend.node.dbNode  = PG_GETARG_OID(1);
-	rnodebackend.node.relNode = PG_GETARG_OID(2);
+	rlocator.spcOid = PG_GETARG_OID(0);
+	rlocator.dbOid = PG_GETARG_OID(1);
+	rlocator.relNumber = (RelFileNumber) PG_GETARG_INT64(2);
 
-	rnodebackend.backend = InvalidBackendId; /* not temporary/local */
-	Assert(!InRecovery); /* can't be used in recovery mode */
-	reln->smgr_rnode = rnodebackend;
+	Assert(!InRecovery);		/* can't be used in recovery mode */
 
-	DropRelFileNodeBuffers(reln, &forknum, 1, &firstDelBlock);
-	pfree(reln);
+	/*
+	 * Cloudberry: drop every buffer of the relation's main fork, so that the
+	 * next read comes from the (corrupted) file on disk.  Dirty buffers are
+	 * discarded, not written, so checkpoint first any change that must reach
+	 * the file.  The test only corrupts heap and index files, so the md
+	 * storage manager is the right one.
+	 */
+	reln = smgropen(rlocator, InvalidBackendId, SMGR_MD, NULL);
+	DropRelationBuffers(reln, &forknum, 1, &firstDelBlock);
 
 	PG_RETURN_BOOL(true);
 }
-

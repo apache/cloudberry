@@ -28,6 +28,7 @@
 #endif
 
 #include <sys/param.h>			/* for MAXHOSTNAMELEN */
+#include <sys/resource.h>
 
 #include "access/genam.h"
 #include "common/ip.h"
@@ -51,6 +52,7 @@
 #include "cdb/cdbfts.h"
 #include "storage/ipc.h"
 #include "storage/proc.h"
+#include "storage/procarray.h"
 #include "postmaster/fts.h"
 #include "postmaster/postmaster.h"
 #include "catalog/namespace.h"
@@ -79,6 +81,64 @@
 
 MemoryContext CdbComponentsContext = NULL;
 static CdbComponentDatabases *cdb_component_dbs = NULL;
+
+/*
+ * Locate the CdbComponentDatabaseInfo for a segment (contentId >= 0).
+ *
+ * segment_db_info is sorted by (segindex, active primary first), see
+ * CdbComponentDatabaseInfoCompare().  Do NOT assume that every content has
+ * exactly one entry (no mirrors) or exactly two entries (fully mirrored):
+ * while mirrors are being registered one by one, e.g. by gpinitsystem's
+ * REGISTER_MIRRORS or a manual gp_add_segment_mirror(), the catalog
+ * legitimately contains N primaries plus k < N mirrors.  Indexing the array
+ * with 2 * contentId in that state reads past the end of the array and
+ * crashes any dispatching process, such as the dtx recovery bgworker.
+ *
+ * Binary-search the first entry of the content instead, then prefer the
+ * entry whose role matches what the caller wants.  If no entry matches, the
+ * last entry of the content is returned, which preserves the historical
+ * behaviour of falling back to the peer.
+ */
+static CdbComponentDatabaseInfo *
+findSegmentComponentInfo(CdbComponentDatabases *cdbs, int contentId,
+						 bool wantPrimary)
+{
+	CdbComponentDatabaseInfo *cdbInfo;
+	int			lo = 0;
+	int			hi = cdbs->total_segment_dbs;
+
+	Assert(contentId >= 0 && contentId < cdbs->total_segments);
+
+	/* lower bound: first entry with segindex >= contentId */
+	while (lo < hi)
+	{
+		int			mid = lo + (hi - lo) / 2;
+
+		if (cdbs->segment_db_info[mid].config->segindex < contentId)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+
+	/* getCdbComponentInfo() guarantees every content in [0, N) is present */
+	if (lo >= cdbs->total_segment_dbs ||
+		cdbs->segment_db_info[lo].config->segindex != contentId)
+		ereport(FATAL,
+				(errcode(ERRCODE_DATA_EXCEPTION),
+				 errmsg("content id %d not found in segment configuration",
+						contentId)));
+
+	cdbInfo = &cdbs->segment_db_info[lo];
+	while (SEGMENT_IS_ACTIVE_PRIMARY(cdbInfo) != wantPrimary &&
+		   lo + 1 < cdbs->total_segment_dbs &&
+		   cdbs->segment_db_info[lo + 1].config->segindex == contentId)
+	{
+		lo++;
+		cdbInfo = &cdbs->segment_db_info[lo];
+	}
+
+	return cdbInfo;
+}
 
 #ifdef USE_INTERNAL_FTS
 
@@ -894,6 +954,20 @@ cleanupQE(SegmentDatabaseDescriptor *segdbDesc)
 	if (cdbconn_isBadConnection(segdbDesc))
 		return false;
 
+	/*
+	 * Unflushed output bytes at cleanup time can only be a partially
+	 * delivered asynchronous payload (an Anser sideband message; command
+	 * traffic is fully flushed before cleanup runs).  The peer may already
+	 * have read a prefix of it, and nobody will flush the rest now that the
+	 * command is over (checkDispatchResult only flushes connections whose
+	 * command is still running), so the connection is poisoned for reuse:
+	 * the next dispatch would overwrite the remainder of the buffer
+	 * (PQsendGpQuery_shared) and the peer would misread its stream.  Decline
+	 * to recycle it; a fresh connection is created on the next dispatch.
+	 */
+	if (segdbDesc->conn->outCount > 0)
+		return false;
+
 	/* if segment is down, the gang can not be reused */
 	if (FtsIsSegmentDown(segdbDesc->segment_database_info))
 		return false;
@@ -1059,21 +1133,11 @@ cdbcomponent_getComponentInfo(int contentId)
 		return cdbInfo;
 	}
 
-	/* with mirror, segment_db_info is sorted by content id */
-	if (cdbs->total_segment_dbs != cdbs->total_segments)
-	{
-		Assert(cdbs->total_segment_dbs == cdbs->total_segments * 2);
-		cdbInfo = &cdbs->segment_db_info[2 * contentId];
-
-		/* use the other segment if it is not what the QD wants */
-		if ((IS_HOT_STANDBY_QD() && SEGMENT_IS_ACTIVE_PRIMARY(cdbInfo)) 
-						|| (!IS_HOT_STANDBY_QD() && !SEGMENT_IS_ACTIVE_PRIMARY(cdbInfo)))
-			cdbInfo = &cdbs->segment_db_info[2 * contentId + 1];
-
-		return cdbInfo;
-	}
-
-	return cdbInfo;
+	/*
+	 * With mirrors (possibly only some of them registered yet): a standby QD
+	 * wants the mirror, a regular QD wants the active primary.
+	 */
+	return findSegmentComponentInfo(cdbs, contentId, !IS_HOT_STANDBY_QD());
 }
 
 static void
@@ -1368,8 +1432,6 @@ getDnsCachedAddress(char *name, int port, int elevel, bool use_cache)
 			}
 		}
 
-#ifdef HAVE_IPV6
-
 		/*
 		 * IPv6 probably would work fine, we'd just need to make sure all the
 		 * data structures are big enough for the IPv6 address.  And on some
@@ -1396,7 +1458,6 @@ getDnsCachedAddress(char *name, int port, int elevel, bool use_cache)
 				memcpy(e->hostinfo, hostinfo, sizeof(hostinfo));
 			}
 		}
-#endif
 
 		if (use_cache)
 			MemoryContextSwitchTo(oldContext);
@@ -1406,7 +1467,7 @@ getDnsCachedAddress(char *name, int port, int elevel, bool use_cache)
 
 	/* return a pointer to our cache. */
 	if (use_cache)
-		return e->hostinfo;
+		return e ? e->hostinfo : NULL;
 
 	return pstrdup(hostinfo);
 }
@@ -1833,10 +1894,16 @@ cdbcomponent_getCdbComponentsList(void)
 }
 
 
-int16 
-cdbcomponent_get_maxdbid(void)
+/*
+ * The planner only needs the shared lock while scanning the catalog, so release
+ * it when the scan ends. Segment allocation must retain its exclusive lock
+ * until transaction end to serialize with other allocators.
+ */
+int16
+cdbcomponent_get_maxdbid(bool exclusive)
 {
-	Relation	rel = table_open(GpSegmentConfigRelationId, AccessExclusiveLock);
+	Relation	rel = table_open(GpSegmentConfigRelationId,
+							 exclusive ? AccessExclusiveLock : AccessShareLock);
 	int16		dbid = 0;
 	HeapTuple	tuple;
 	SysScanDesc sscan;
@@ -1848,7 +1915,7 @@ cdbcomponent_get_maxdbid(void)
 				   ((Form_gp_segment_configuration) GETSTRUCT(tuple))->dbid);
 	}
 	systable_endscan(sscan);
-	table_close(rel, NoLock);
+	table_close(rel, exclusive ? NoLock : AccessShareLock);
 
 	return dbid;
 }
@@ -1990,8 +2057,9 @@ IsOnConflictUpdate(PlannedStmt *ps)
 void
 AvoidCorefileGeneration()
 {
-#if defined(HAVE_GETRLIMIT) && defined(RLIMIT_CORE)
+#if defined(HAVE_GETRLIMIT)
 	struct rlimit lim;
+
 	getrlimit(RLIMIT_CORE, &lim);
 	lim.rlim_cur = 0;
 	if (setrlimit(RLIMIT_CORE, &lim) != 0)
@@ -2012,18 +2080,16 @@ PG_FUNCTION_INFO_V1(gp_get_suboverflowed_backends);
 Datum
 gp_get_suboverflowed_backends(PG_FUNCTION_ARGS)
 {
-	int 			i;
+	List	   *pids;
+	ListCell   *lc;
 	ArrayBuildState *astate = NULL;
 
-	LWLockAcquire(ProcArrayLock, LW_SHARED);
-	for (i = 0; i < ProcGlobal->allProcCount; i++)
-	{
-		if (ProcGlobal->subxidStates[i].overflowed)
-			astate = accumArrayResult(astate,
-									  Int32GetDatum(ProcGlobal->allProcs[i].pid),
-									  false, INT4OID, CurrentMemoryContext);
-	}
-	LWLockRelease(ProcArrayLock);
+	pids = ListSuboverflowedPids();
+	foreach(lc, pids)
+		astate = accumArrayResult(astate,
+								  Int32GetDatum(lfirst_int(lc)),
+								  false, INT4OID, CurrentMemoryContext);
+	list_free(pids);
 
 	if (astate)
 		PG_RETURN_DATUM(makeArrayResult(astate,
@@ -3315,6 +3381,20 @@ cleanupQE(SegmentDatabaseDescriptor *segdbDesc)
 	if (cdbconn_isBadConnection(segdbDesc))
 		return false;
 
+	/*
+	 * Unflushed output bytes at cleanup time can only be a partially
+	 * delivered asynchronous payload (an Anser sideband message; command
+	 * traffic is fully flushed before cleanup runs).  The peer may already
+	 * have read a prefix of it, and nobody will flush the rest now that the
+	 * command is over (checkDispatchResult only flushes connections whose
+	 * command is still running), so the connection is poisoned for reuse:
+	 * the next dispatch would overwrite the remainder of the buffer
+	 * (PQsendGpQuery_shared) and the peer would misread its stream.  Decline
+	 * to recycle it; a fresh connection is created on the next dispatch.
+	 */
+	if (segdbDesc->conn->outCount > 0)
+		return false;
+
 	/* if segment is down, the gang can not be reused */
 	if (FtsIsSegmentDown(segdbDesc->segment_database_info))
 		return false;
@@ -3469,21 +3549,8 @@ cdbcomponent_getComponentInfo(int contentId)
 		return cdbInfo;
 	}
 
-	/* with mirror, segment_db_info is sorted by content id */
-	if (cdbs->total_segment_dbs != cdbs->total_segments)
-	{
-		Assert(cdbs->total_segment_dbs == cdbs->total_segments * 2);
-		cdbInfo = &cdbs->segment_db_info[2 * contentId];
-
-		if (!SEGMENT_IS_ACTIVE_PRIMARY(cdbInfo))
-		{
-			cdbInfo = &cdbs->segment_db_info[2 * contentId + 1];
-		}
-
-		return cdbInfo;
-	}
-
-	return cdbInfo;
+	/* with mirrors (possibly only some of them registered yet) */
+	return findSegmentComponentInfo(cdbs, contentId, true);
 }
 
 static void
@@ -3750,8 +3817,6 @@ getDnsCachedAddress(char *name, int port, int elevel, bool use_cache)
 			}
 		}
 
-#ifdef HAVE_IPV6
-
 		/*
 		 * IPv6 probably would work fine, we'd just need to make sure all the
 		 * data structures are big enough for the IPv6 address.  And on some
@@ -3778,7 +3843,6 @@ getDnsCachedAddress(char *name, int port, int elevel, bool use_cache)
 				memcpy(e->hostinfo, hostinfo, sizeof(hostinfo));
 			}
 		}
-#endif
 
 		if (use_cache)
 			MemoryContextSwitchTo(oldContext);
@@ -3788,7 +3852,7 @@ getDnsCachedAddress(char *name, int port, int elevel, bool use_cache)
 
 	/* return a pointer to our cache. */
 	if (use_cache)
-		return e->hostinfo;
+		return e ? e->hostinfo : NULL;
 
 	return pstrdup(hostinfo);
 }
@@ -4034,14 +4098,16 @@ contentid_get_dbid(int16 contentid, char role, bool getPreferredRoleNotCurrentRo
 	return dbid;
 }
 
-int16 
-cdbcomponent_get_maxdbid(void)
+int16
+cdbcomponent_get_maxdbid(bool exclusive)
 {
 	int16		dbid = 0;
 	int total_dbs;
 	GpSegConfigEntry *configs = NULL;
 	GpSegConfigEntry *config = NULL;
 
+	/* ETCD-backed configurations do not use a relation lock. */
+	(void) exclusive;
 	configs = readGpSegConfigFromETCD(&total_dbs, false);
 
 	for (int i = 0; i < total_dbs; i++)
@@ -4205,7 +4271,7 @@ IsOnConflictUpdate(PlannedStmt *ps)
 void
 AvoidCorefileGeneration()
 {
-#if defined(HAVE_GETRLIMIT) && defined(RLIMIT_CORE)
+#if defined(HAVE_GETRLIMIT)
 	struct rlimit lim;
 	getrlimit(RLIMIT_CORE, &lim);
 	lim.rlim_cur = 0;
@@ -4227,18 +4293,16 @@ PG_FUNCTION_INFO_V1(gp_get_suboverflowed_backends);
 Datum
 gp_get_suboverflowed_backends(PG_FUNCTION_ARGS)
 {
-	int 			i;
+	List	   *pids;
+	ListCell   *lc;
 	ArrayBuildState *astate = NULL;
 
-	LWLockAcquire(ProcArrayLock, LW_SHARED);
-	for (i = 0; i < ProcGlobal->allProcCount; i++)
-	{
-		if (ProcGlobal->subxidStates[i].overflowed)
-			astate = accumArrayResult(astate,
-									  Int32GetDatum(ProcGlobal->allProcs[i].pid),
-									  false, INT4OID, CurrentMemoryContext);
-	}
-	LWLockRelease(ProcArrayLock);
+	pids = ListSuboverflowedPids();
+	foreach(lc, pids)
+		astate = accumArrayResult(astate,
+								  Int32GetDatum(lfirst_int(lc)),
+								  false, INT4OID, CurrentMemoryContext);
+	list_free(pids);
 
 	if (astate)
 		PG_RETURN_DATUM(makeArrayResult(astate,

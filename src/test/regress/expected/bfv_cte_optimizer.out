@@ -511,7 +511,12 @@ DETAIL:  Falling back to Postgres-based planner because GPORCA does not support 
 -- s/One-Time Filter: \(gp_execution_segment\(\) =\d+\)/One-Time Filter: \(gp_execution_segment\(\) =#\)/
 -- end_matchsubs
 -- Filter out irrelevant LOG messages from segments other than seg2.
-\! cat /tmp/bfv_cte.out | grep -P '^(?!LOG)|^(LOG.*seg2)' | grep -vP 'LOG.*fault|decreased xslice state refcount'
+-- The SISC READER LOGs come from different QE processes (slice2 and slice4),
+-- so their arrival order at the QD is not deterministic: sort them.
+\! cat /tmp/bfv_cte.out | grep -P '^(?!LOG)|^(LOG.*seg2)' | grep -vP 'LOG.*fault|decreased xslice state refcount' | awk '/SISC READER|SISC \(shareid=0, slice=[24]\): initialized/ { fflush(); print | "LC_ALL=C sort"; next } { close("LC_ALL=C sort"); print }'
+SET
+SET
+SET
 LOG:  SISC (shareid=0, slice=2): initialized xslice state  (seg2 slice2 127.0.1.1:7004 pid=1048240)
 LOG:  SISC READER (shareid=0, slice=2): wrote notify_done  (seg2 slice2 127.0.1.1:7004 pid=1048240)
 LOG:  SISC READER (shareid=0, slice=4): wrote notify_done  (seg2 slice4 127.0.1.1:7004 pid=1048252)
@@ -519,6 +524,7 @@ LOG:  SISC WRITER (shareid=0, slice=1): No tuplestore yet, creating tuplestore  
 LOG:  SISC WRITER (shareid=0, slice=1): wrote notify_ready  (seg2 slice1 127.0.1.1:7004 pid=1048234)
 LOG:  SISC WRITER (shareid=0, slice=1): got DONE message from 2 readers  (seg2 slice1 127.0.1.1:7004 pid=1048234)
 LOG:  SISC (shareid=0, slice=1): removed xslice state  (seg2 slice1 127.0.1.1:7004 pid=1048234)
+SET
  a | a 
 ---+---
  1 | 2

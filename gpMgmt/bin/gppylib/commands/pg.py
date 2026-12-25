@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 #
-# Copyright (c) Greenplum Inc 2008. All Rights Reserved.
+# Copyright (c) Greenplum Inc 2008. All Rights Reserved. 
 #
 
-from contextlib import closing
 import os
-import pipes
+import shlex
 
 from gppylib.gplog import *
 from gppylib.gparray import *
 from gppylib.db import dbconn
+from contextlib import closing
+from pgdb import DatabaseError
 from .base import *
 from .unix import *
 from gppylib.commands.base import *
@@ -18,30 +19,6 @@ from gppylib.commands.gp import RECOVERY_REWIND_APPNAME
 logger = get_default_logger()
 
 GPHOME=os.environ.get('GPHOME')
-
-
-def ensure_replication_slot_exists(source_host, source_port,
-                                   replication_slot_name):
-    if not replication_slot_name:
-        return False
-
-    escaped_slot_name = replication_slot_name.replace("'", "''")
-    dburl = dbconn.DbURL(hostname=source_host, port=source_port,
-                         dbname='template1')
-    with closing(dbconn.connect(dburl, utility=True)) as conn:
-        slot_exists = dbconn.querySingleton(
-            conn,
-            "SELECT count(*) FROM pg_catalog.pg_replication_slots "
-            "WHERE slot_name = '{}'".format(escaped_slot_name))
-        if slot_exists > 0:
-            return False
-
-        dbconn.execSQL(
-            conn,
-            "SELECT pg_catalog.pg_create_physical_replication_slot('{}')"
-            .format(escaped_slot_name))
-
-    return True
 
 class DbStatus(Command):
     def __init__(self,name,db,ctxt=LOCAL,remoteHost=None):
@@ -226,15 +203,72 @@ class PgRewind(Command):
         # pg_rewind prints progress updates to stdout, but it also prints
         # errors relating to relevant failures(like it will not rewind due to
         # a corrupted pg_control file) to stderr.
-        rewind_cmd = rewind_cmd + " > {} 2>&1".format(pipes.quote(progress_file))
+        rewind_cmd = rewind_cmd + " > {} 2>&1".format(shlex.quote(progress_file))
         self.cmdStr = rewind_cmd
 
         Command.__init__(self, name, self.cmdStr, LOCAL)
 
+# cherry-pick from Greenplum Database
+# greenplum-db/gpdb-archive @ 482967c1b4, gpMgmt/bin/gppylib/commands/pg.py
+class PgReplicationSlot:
+    """
+    PgReplicationSlot have utility function related to replication slot
+    """
+    def __init__(self, host, port, slot_name):
+        """
+        @param host
+        @param port
+        @param slot_name
+        """
+        self.host = host
+        self.port = port
+        self.name = slot_name
+
+    def slot_exists(self):
+        count = -1
+        logger.debug('Checking if slot {} exists for host:{}, port:{}'.format(self.name, self.host, self.port))
+        sql = "SELECT count(*) FROM pg_catalog.pg_replication_slots WHERE slot_name = '{}'". format(self.name)
+        try:
+            dburl = dbconn.DbURL(hostname=self.host, port=self.port)
+            with closing(dbconn.connect(dburl, utility=True, encoding='UTF8')) as conn:
+                count = dbconn.querySingleton(conn, sql)
+        except Exception as ex:
+            raise Exception("Failed to query pg_replication_slots for host:{}, port:{}: {}".
+                            format(self.host, self.port, str(ex)))
+
+        if count == 0:
+            logger.debug("Slot {} does not exist for host:{}, port:{}".
+                         format(self.name, self.host, self.port))
+            return False
+
+        return True
+
+    def drop_slot(self):
+        logger.debug("Dropping slot {} for host:{}, port:{}".format(self.name, self.host, self.port))
+        sql = "SELECT pg_drop_replication_slot('{}');".format(self.name)
+        try:
+            dburl = dbconn.DbURL(hostname=self.host, port=self.port)
+            with closing(dbconn.connect(dburl, utility=True, encoding='UTF8')) as conn:
+                dbconn.query(conn, sql)
+        except DatabaseError as e:
+            # one of the case can be where slot is present but currently in active state
+            logger.exception("Failed to query pg_drop_replication_slot for host:{}, port:{}: {}".
+                             format(self.host, self.port, str(e)))
+            return False
+        except Exception as ex:
+            raise Exception("Failed to drop replication slot for host:{}, port:{} : {}".
+                            format(self.host, self.port, str(ex)))
+
+        logger.debug("Successfully dropped replication slot {} for host:{}, port:{}".
+                     format(self.name, self.host, self.port))
+
+        return True
+
+
 class PgBaseBackup(Command):
     def __init__(self, target_datadir, source_host, source_port, create_slot=False, replication_slot_name=None,
                  excludePaths=[], ctxt=LOCAL, remoteHost=None, forceoverwrite=False, target_gp_dbid=0,
-                 progress_file=None, recovery_mode=True):
+                 progress_file=None, recovery_mode=True, max_rate=None):
         cmd_tokens = ['pg_basebackup', '-c', 'fast']
         cmd_tokens.append('-D')
         cmd_tokens.append(target_datadir)
@@ -243,8 +277,19 @@ class PgBaseBackup(Command):
         cmd_tokens.append('-p')
         cmd_tokens.append(source_port)
 
+        # if there is already slot present and create-slot arg is true it will give error,
+        # there is no option available in upstream postgres so that existing slot can be reused
+        # it's good choice to drop a existing available slot and recreate the new one
+        # if the slot does not already exist or drop slot is success we will create a new slot
+        # but if we are not able to drop the slot in that case,
+        # we will consider it as an error and will avoid creating a new slot
         if create_slot:
-            cmd_tokens.append('--create-slot')
+            pg_slot = PgReplicationSlot(source_host, source_port, replication_slot_name)
+            if pg_slot.slot_exists():
+                if pg_slot.drop_slot():
+                    cmd_tokens.append('--create-slot')
+            else:
+                cmd_tokens.append('--create-slot')
 
         cmd_tokens.extend(self._xlog_arguments(replication_slot_name))
 
@@ -274,16 +319,22 @@ class PgBaseBackup(Command):
             cmd_tokens.append('./db_dumps')
             cmd_tokens.append('-E')
             cmd_tokens.append('./promote')
+            cmd_tokens.append('-E')
+            cmd_tokens.append('./db_analyze')
         else:
             for path in excludePaths:
                 cmd_tokens.append('-E')
                 cmd_tokens.append(path)
 
+        if max_rate:
+            cmd_tokens.append('--max-rate')
+            cmd_tokens.append(max_rate)
+
         cmd_tokens.append('--progress')
         cmd_tokens.append('--verbose')
 
         if progress_file:
-            cmd_tokens.append('> %s 2>&1' % pipes.quote(progress_file))
+            cmd_tokens.append('> %s 2>&1' % shlex.quote(progress_file))
 
         cmd_str = ' '.join(cmd_tokens)
 

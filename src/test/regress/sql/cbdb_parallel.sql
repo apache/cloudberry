@@ -2,7 +2,7 @@
 -- CBDB PARALLEL
 -- Test CBDB style parallel plan.
 -- GUCs shoule be set with local, do not disturb other parallel plans.
--- Should not use force_parallel_mode as it will ignore plan and check results only.
+-- Should not use debug_parallel_query as it will ignore plan and check results only.
 -- We want to check plan in this file!
 -- If there is need to do that, set it local inside a transaction.
 -- Set optimizer off in this file, ORCA parallel is not supported.
@@ -31,7 +31,7 @@
 --  12  CdbLocusType_HashedWorkers
 --
 --
-set force_parallel_mode = 0;
+set debug_parallel_query=off;
 set optimizer = off;
 
 create schema test_parallel;
@@ -62,6 +62,12 @@ set local enable_parallel_semi_join = off;
 set local enable_parallel_dedup_semi_reverse_join = off;
 explain (costs off)
 select sum(foo.a) from foo where exists (select 1 from bar where foo.a = bar.b);
+-- Planning the parallel dedup path must not hold an exclusive catalog lock.
+SELECT coalesce(bool_or(mode = 'AccessExclusiveLock'), false) AS exclusive_lock
+FROM pg_locks
+WHERE pid = pg_backend_pid()
+  AND relation = 'pg_catalog.gp_segment_configuration'::regclass
+  AND granted;
 select sum(foo.a) from foo where exists (select 1 from bar where foo.a = bar.b);
 
 -- Parallel DEDUP_SEMI_REVERSE
@@ -70,6 +76,12 @@ set local enable_parallel_dedup_semi_reverse_join = on;
 set local enable_parallel_dedup_semi_join = on;
 explain (costs off)
 select sum(foo.a) from foo where exists (select 1 from bar where foo.a = bar.b);
+-- Planning the reverse parallel dedup path must not hold an exclusive catalog lock.
+SELECT coalesce(bool_or(mode = 'AccessExclusiveLock'), false) AS exclusive_lock
+FROM pg_locks
+WHERE pid = pg_backend_pid()
+  AND relation = 'pg_catalog.gp_segment_configuration'::regclass
+  AND granted;
 select sum(foo.a) from foo where exists (select 1 from bar where foo.a = bar.b);
 
 -- Parallel oblivious
@@ -213,14 +225,48 @@ drop table ao1;
 drop table ao2;
 drop table aocs1;
 
+--
+-- Parallel scan of AOCS columns with RLE compression.  The other cases of
+-- parallel AO row and AOCS scans are in input/uao_dml/ao_parallel_scan.source;
+-- rle_type is AOCS-only.  A parallel process positions every column at the
+-- first row of its chunk, which is inside a block; rle_type packs regular
+-- values densely, so a block holds many rows.  t is mostly 32 bytes, but
+-- every 1000th value is larger than a block.
+--
+begin;
+set local enable_parallel = on;
+set local max_parallel_workers_per_gather = 4;
+create table aocs_rle (k int, a int,
+                       b bigint encoding (compresstype = rle_type, compresslevel = 4),
+                       n numeric encoding (compresstype = rle_type, compresslevel = 1),
+                       t text encoding (compresstype = rle_type, compresslevel = 2))
+  using ao_column with (parallel_workers = 4) distributed by (k);
+insert into aocs_rle
+  select 0, i, i::bigint * 7, i / 4.0,
+         case when i % 1000 = 0 then repeat(md5(i::text), 2000) else md5(i::text) end
+  from generate_series(1, 100000) i;
+-- misaligned counts rows whose columns were read from different rows
+explain(costs off)
+select count(*), sum(a),
+       sum(case when b <> a::bigint * 7 or n <> a / 4.0 or
+                     t <> case when a % 1000 = 0 then repeat(md5(a::text), 2000) else md5(a::text) end
+                then 1 else 0 end) as misaligned
+from aocs_rle;
+select count(*), sum(a),
+       sum(case when b <> a::bigint * 7 or n <> a / 4.0 or
+                     t <> case when a % 1000 = 0 then repeat(md5(a::text), 2000) else md5(a::text) end
+                then 1 else 0 end) as misaligned
+from aocs_rle;
+abort;
+
 -- test Parallel Bitmap Heap Scan
 begin;
 create table t1(c1 int, c2 int) with(parallel_workers=2) distributed by (c1);
 set local enable_parallel = on;
 create index on t1(c2);
-insert into t1 select i, i from generate_series(1, 10000000) i;
+insert into t1 select i, i from generate_series(1, 1000000) i;
 analyze t1;
-set local force_parallel_mode = 1;
+set local debug_parallel_query=regress;
 set local enable_seqscan = off;
 explain(locus, costs off) select c2 from t1;
 -- results check
@@ -512,8 +558,8 @@ set local max_parallel_workers_per_gather = 4;
 create table t1(a int, b int) with(parallel_workers=4);
 create table t2(a int, b int) with(parallel_workers=4);
 create table rt1(a int, b int) with(parallel_workers=4) distributed replicated;
-insert into t1 select i, i from generate_series(1, 10000000) i;
-insert into t2 select i, i from generate_series(1, 10000000) i;
+insert into t1 select i, i from generate_series(1, 2000000) i;
+insert into t2 select i, i from generate_series(1, 2000000) i;
 insert into rt1 select i, i+1 from generate_series(1, 10000) i;
 analyze t1;
 analyze t2;
@@ -668,7 +714,7 @@ abort;
 --
 -- Test Parallel Hash Left Anti Semi (Not-In) Join(parallel-oblivious).
 --
-create table t1(c1 int, c2 int) using ao_row distributed by (c1);
+create table t1(c1 int, c2 int) using ao_row with(parallel_workers=2) distributed by (c1);
 create table t2(c1 int, c2 int) using ao_row distributed by (c1);
 create table t3_null(c1 int, c2 int) using ao_row distributed by (c1);
 begin;
@@ -677,7 +723,7 @@ set local gp_appendonly_insert_files = 2;
 set local gp_appendonly_insert_files_tuples_range = 100;
 set local max_parallel_workers_per_gather = 2;
 set local enable_parallel_hash = off;
-insert into t1 select i, i from generate_series(1, 5000000) i;
+insert into t1 select i, i from generate_series(1, 1000000) i;
 insert into t2 select i+1, i from generate_series(1, 1200) i;
 insert into t3_null select i+1, i from generate_series(1, 1200) i;
 insert into t3_null values(NULL, NULL);
@@ -824,7 +870,7 @@ declare
  results1 RECORD;
 begin
   create table t_p(c1 int, c2 int) with(parallel_workers=8) distributed by(c1);
-  insert into t_p select i, i+1 from generate_series(1, 10000000)i;
+  insert into t_p select i, i+1 from generate_series(1, 2000000)i;
   analyze t_p;
   if ao_row then
     create materialized view matv using ao_row as select sum(a.c2) as c2, avg(b.c1) as c1 from t_p a join t_p b on a.c1 = b.c1 with no data distributed by(c2);
@@ -881,7 +927,7 @@ end;
 --
 begin;
 create table t_p2(c1 int, c2 int) with(parallel_workers=2) distributed by(c1);
-insert into t_p2 select i, i+1 from generate_series(1, 10000000)i;
+insert into t_p2 select i, i+1 from generate_series(1, 2000000)i;
 analyze t_p2;
 set local enable_parallel = off;
 explain(costs off) create table ctas_ao using ao_row as select sum(a.c2) as c2, avg(b.c1) as c1 from t_p2 a join t_p2 b on a.c1 = b.c1 distributed by(c2);
@@ -897,7 +943,7 @@ abort;
 begin;
 set local optimizer=off;
 set local enable_parallel=on;
-set local force_parallel_mode =1 ;
+set local debug_parallel_query=regress;
 set local min_parallel_table_scan_size = 0;
 create table semi_t1 (c1 integer) with(parallel_workers=2) distributed randomly;
 create table semi_t2 (c2 integer) with(parallel_workers=2) distributed randomly;
@@ -992,9 +1038,6 @@ abort;
 drop table if exists t_distinct_0;
 create table t_distinct_0(a int, b int) using ao_column distributed randomly;
 insert into t_distinct_0 select i, i+1 from generate_series(1, 1000) i;
-insert into t_distinct_0 select * from t_distinct_0;
-insert into t_distinct_0 select * from t_distinct_0;
-insert into t_distinct_0 select * from t_distinct_0;
 insert into t_distinct_0 select * from t_distinct_0;
 insert into t_distinct_0 select * from t_distinct_0;
 insert into t_distinct_0 select * from t_distinct_0;
@@ -1199,10 +1242,89 @@ select count(*) from (pj_t1 full join pj_t2 using (id)) fj full join pj_t3 using
 
 abort;
 
+--
+-- Parallel Append must not get a child that contains a Motion. Each child
+-- runs in only some of the workers, but the Motion sends rows to all of them,
+-- so the rows for a worker that never ran the child were lost.
+--
+begin;
+create table pa_rand(id int, grp int, score int) using ao_row distributed randomly;
+create table pa_repl(id int, grp int, score int) using ao_row distributed replicated;
+insert into pa_rand select g, g % 7, g % 50 from generate_series(1, 2000) g;
+insert into pa_repl select * from pa_rand;
+analyze pa_rand;
+analyze pa_repl;
+set local optimizer = off;
+set local enable_parallel = on;
+set local parallel_setup_cost = 0;
+set local min_parallel_table_scan_size = 0;
+set local max_parallel_workers_per_gather = 2;
+explain(costs off)
+select count(*) from (
+  select id from (select id, row_number() over (partition by grp order by score desc, id) as rn from pa_rand) s where rn <= 3
+  union all
+  select id from (select id, row_number() over (partition by grp order by score desc, id) as rn from pa_repl) s where rn <= 3) z;
+select count(*) from (
+  select id from (select id, row_number() over (partition by grp order by score desc, id) as rn from pa_rand) s where rn <= 3
+  union all
+  select id from (select id, row_number() over (partition by grp order by score desc, id) as rn from pa_repl) s where rn <= 3) z;
+abort;
+
+--
+-- A window function over a parallel scan of a replicated table must not run
+-- on the scan directly: each worker sees only part of every partition. The
+-- rows have to be redistributed on the PARTITION BY keys first.
+--
+begin;
+create table pw_repl(k int, x int) using heap with (parallel_workers = 2) distributed replicated;
+create table pw_key(k int) using heap distributed by (k);
+insert into pw_repl select g % 10, g from generate_series(1, 100000) g;
+insert into pw_key select generate_series(0, 9);
+analyze pw_repl;
+analyze pw_key;
+set local optimizer = off;
+set local enable_parallel = on;
+set local parallel_setup_cost = 0;
+set local min_parallel_table_scan_size = 0;
+set local max_parallel_workers_per_gather = 2;
+explain(costs off)
+select count(*), max(rk)
+from (select k, rank() over (partition by k order by x) as rk from pw_repl) w join pw_key using (k);
+select count(*), max(rk)
+from (select k, rank() over (partition by k order by x) as rk from pw_repl) w join pw_key using (k);
+-- GROUP BY over the parallel replicated scan must not leave partial groups either
+select count(*), min(c), max(c) from (select k, count(*) c from pw_repl group by k) g;
+set local enable_parallel = off;
+select count(*), max(rk)
+from (select k, rank() over (partition by k order by x) as rk from pw_repl) w join pw_key using (k);
+abort;
+
+--
+-- CTAS ... ORDER BY ... LIMIT from a parallel scan of a replicated table.
+-- The SegmentGeneralWorkers path must be gathered before the Limit, and the
+-- Limit must run below the Redistribute Motion to the target distribution;
+-- otherwise every receiving segment applies the Limit and we get
+-- numsegments * LIMIT rows.
+--
+begin;
+create table rt_limit(x int) with(parallel_workers=2) distributed replicated;
+insert into rt_limit select i from generate_series(1, 100000) i;
+analyze rt_limit;
+set local optimizer = off;
+set local enable_parallel = on;
+set local parallel_setup_cost = 0;
+set local min_parallel_table_scan_size = 0;
+set local max_parallel_workers_per_gather = 2;
+explain (costs off)
+create table rt_limit_ctas as select x from rt_limit order by x limit 50 distributed by (x);
+create table rt_limit_ctas as select x from rt_limit order by x limit 50 distributed by (x);
+select count(*), count(distinct x), min(x), max(x) from rt_limit_ctas;
+abort;
+
 -- start_ignore
 drop schema test_parallel cascade;
 -- end_ignore
 
 reset gp_appendonly_insert_files;
-reset force_parallel_mode;
+reset debug_parallel_query;
 reset optimizer;

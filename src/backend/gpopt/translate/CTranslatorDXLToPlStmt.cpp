@@ -59,6 +59,7 @@ extern "C" {
 #include "naucrates/dxl/operators/CDXLNode.h"
 #include "naucrates/dxl/operators/CDXLPhysicalAgg.h"
 #include "naucrates/dxl/operators/CDXLPhysicalAppend.h"
+#include "naucrates/dxl/operators/CDXLPhysicalParallelAppend.h"
 #include "naucrates/dxl/operators/CDXLPhysicalAssert.h"
 #include "naucrates/dxl/operators/CDXLPhysicalBitmapTableScan.h"
 #include "naucrates/dxl/operators/CDXLPhysicalCTAS.h"
@@ -246,6 +247,7 @@ CTranslatorDXLToPlStmt::GetPlannedStmtFromDXL(const CDXLNode *dxlnode,
 	planned_stmt->planGen = PLANGEN_OPTIMIZER;
 
 	planned_stmt->rtable = m_dxl_to_plstmt_context->GetRTableEntriesList();
+	planned_stmt->permInfos = m_dxl_to_plstmt_context->GetPermInfosList();
 	planned_stmt->subplans = m_dxl_to_plstmt_context->GetSubplanEntriesList();
 	planned_stmt->planTree = plan;
 
@@ -442,6 +444,12 @@ CTranslatorDXLToPlStmt::TranslateDXLOperatorToPlan(
 									  ctxt_translation_prev_siblings);
 			break;
 		}
+		case EdxlopPhysicalParallelAppend:
+		{
+			plan = TranslateDXLParallelAppend(dxlnode, output_context,
+									 		  ctxt_translation_prev_siblings);
+			break;
+		}
 		case EdxlopPhysicalMaterialize:
 		{
 			plan = TranslateDXLMaterialize(dxlnode, output_context,
@@ -549,34 +557,6 @@ CTranslatorDXLToPlStmt::TranslateDXLOperatorToPlan(
 	return plan;
 }
 
-//---------------------------------------------------------------------------
-//	@function:
-//		CTranslatorDXLToPlStmt::SetParamIds
-//
-//	@doc:
-//		Set the bitmapset with the param_ids defined in the plan
-//
-//---------------------------------------------------------------------------
-void
-CTranslatorDXLToPlStmt::SetParamIds(Plan *plan)
-{
-	List *params_node_list = gpdb::ExtractNodesPlan(
-		plan, T_Param, true /* descend_into_subqueries */);
-
-	ListCell *lc = nullptr;
-
-	Bitmapset *bitmapset = nullptr;
-
-	ForEach(lc, params_node_list)
-	{
-		Param *param = (Param *) lfirst(lc);
-		bitmapset = gpdb::BmsAddMember(bitmapset, param->paramid);
-	}
-
-	plan->extParam = bitmapset;
-	plan->allParam = bitmapset;
-}
-
 List *
 CTranslatorDXLToPlStmt::TranslatePartOids(IMdIdArray *parts, INT lockmode)
 {
@@ -671,9 +651,27 @@ CTranslatorDXLToPlStmt::TranslateDXLTblScan(
 
 		// The postgres_fdw wrapper does not support row level security. So
 		// passing only the query_quals while creating the foreign scan node.
+		// A foreign partition of a partitioned table with row level security
+		// would lose the policies: fall back.
+		CheckNoSecurityQuals(dxl_table_descr);
+
+		// BuildForeignScan internally calls build_simple_rel which looks up
+		// RTEPermissionInfo via root->parse->rteperminfos.  The RTE here was
+		// newly created by ORCA with its own perminfoindex numbering, which
+		// may not match m_orig_query->rteperminfos (e.g. after the rewriter
+		// expands external-table ON SELECT rules into subqueries the outer
+		// query's rteperminfos shrinks).  Temporarily swap in ORCA's own
+		// perminfos list so the indices are consistent.
+		Query *orig_query = m_dxl_to_plstmt_context->m_orig_query;
+		List *saved_perminfos = orig_query->rteperminfos;
+		orig_query->rteperminfos =
+			m_dxl_to_plstmt_context->GetPermInfosList();
+
 		ForeignScan *foreign_scan =
 			gpdb::CreateForeignScan(oidRel, index, query_quals, targetlist,
-									m_dxl_to_plstmt_context->m_orig_query, rte);
+									orig_query, rte);
+
+		orig_query->rteperminfos = saved_perminfos;
 		foreign_scan->scan.scanrelid = index;
 		plan = &(foreign_scan->scan.plan);
 		plan_return = (Plan *) foreign_scan;
@@ -681,8 +679,8 @@ CTranslatorDXLToPlStmt::TranslateDXLTblScan(
 	else
 	{
 		SeqScan *seq_scan = MakeNode(SeqScan);
-		seq_scan->scanrelid = index;
-		plan = &(seq_scan->plan);
+		seq_scan->scan.scanrelid = index;
+		plan = &(seq_scan->scan.plan);
 		plan_return = (Plan *) seq_scan;
 
 		plan->targetlist = targetlist;
@@ -691,10 +689,10 @@ CTranslatorDXLToPlStmt::TranslateDXLTblScan(
 		// quals.
 		List *security_query_quals = NIL;
 
-		// Fetching the RTE of the relation from the rewritten parse tree
-		// based on the oidRel and adding the security quals of the RTE in
+		// Adding the security quals of the RTE the scan was created for in
 		// the security_query_quals list.
-		AddSecurityQuals(oidRel, &security_query_quals, &index);
+		AddSecurityQuals(dxl_table_descr, oidRel, &security_query_quals,
+						 &index);
 
 		// The security quals should always be executed first when
 		// compared to other quals. So appending query quals to the
@@ -713,8 +711,6 @@ CTranslatorDXLToPlStmt::TranslateDXLTblScan(
 
 	// translate operator costs
 	TranslatePlanCosts(tbl_scan_dxlnode, plan);
-
-	SetParamIds(plan);
 
 	return plan_return;
 }
@@ -776,8 +772,8 @@ CTranslatorDXLToPlStmt::TranslateDXLParallelTblScan(
 
 	// Parallel table scans are always sequential scans (not foreign scans)
 	SeqScan *seq_scan = MakeNode(SeqScan);
-	seq_scan->scanrelid = index;
-	plan = &(seq_scan->plan);
+	seq_scan->scan.scanrelid = index;
+	plan = &(seq_scan->scan.plan);
 	plan_return = (Plan *) seq_scan;
 
 	// Set parallel execution flags
@@ -791,10 +787,9 @@ CTranslatorDXLToPlStmt::TranslateDXLParallelTblScan(
 	// quals.
 	List *security_query_quals = NIL;
 
-	// Fetching the RTE of the relation from the rewritten parse tree
-	// based on the oidRel and adding the security quals of the RTE in
+	// Adding the security quals of the RTE the scan was created for in
 	// the security_query_quals list.
-	AddSecurityQuals(oidRel, &security_query_quals, &index);
+	AddSecurityQuals(dxl_table_descr, oidRel, &security_query_quals, &index);
 
 	// The security quals should always be executed first when
 	// compared to other quals. So appending query quals to the
@@ -818,8 +813,6 @@ CTranslatorDXLToPlStmt::TranslateDXLParallelTblScan(
 	{
 		plan->plan_rows = ceil(plan->plan_rows / parallel_workers);
 	}
-
-	SetParamIds(plan);
 
 	return plan_return;
 }
@@ -957,6 +950,7 @@ CTranslatorDXLToPlStmt::TranslateDXLIndexScan(
 	GPOS_ASSERT(dxl_table_descr->LockMode() != -1);
 	gpdb::GPDBLockRelationOid(mdid->Oid(), dxl_table_descr->LockMode());
 
+	CheckNoSecurityQuals(dxl_table_descr);
 	Index index = ProcessDXLTblDescr(dxl_table_descr, &base_table_context);
 
 	IndexScan *index_scan = nullptr;
@@ -1011,8 +1005,6 @@ CTranslatorDXLToPlStmt::TranslateDXLIndexScan(
 	 * As of 8.4, the indexstrategy and indexsubtype fields are no longer
 	 * available or needed in IndexScan. Ignore them.
 	 */
-	SetParamIds(plan);
-
 	return (Plan *) index_scan;
 }
 
@@ -1112,6 +1104,7 @@ CTranslatorDXLToPlStmt::TranslateDXLIndexOnlyScan(
 	const IMDRelation *md_rel = m_md_accessor->RetrieveRel(
 		physical_idx_scan_dxlop->GetDXLTableDescr()->MDId());
 
+	CheckNoSecurityQuals(table_desc);
 	Index index = ProcessDXLTblDescr(table_desc, &base_table_context);
 
 	IndexOnlyScan *index_scan = MakeNode(IndexOnlyScan);
@@ -1157,8 +1150,6 @@ CTranslatorDXLToPlStmt::TranslateDXLIndexOnlyScan(
 	}
 
 	index_scan->indexqual = index_cond;
-	SetParamIds(plan);
-
 	return (Plan *) index_scan;
 }
 
@@ -1497,8 +1488,6 @@ CTranslatorDXLToPlStmt::TranslateDXLLimit(
 		limit->limitOffset = limit_offset;
 	}
 
-	SetParamIds(plan);
-
 	// cleanup
 	child_contexts->Release();
 
@@ -1735,8 +1724,6 @@ CTranslatorDXLToPlStmt::TranslateDXLHashJoin(
 
 	plan->lefttree = left_plan;
 	plan->righttree = right_plan;
-	SetParamIds(plan);
-
 	// cleanup
 	translation_context_arr_with_siblings->Release();
 	child_contexts->Release();
@@ -1828,8 +1815,6 @@ CTranslatorDXLToPlStmt::TranslateDXLTvf(
 	}
 	func_scan->functions = ListMake1(rtfunc);
 
-	SetParamIds(plan);
-
 	return (Plan *) func_scan;
 }
 
@@ -1872,7 +1857,7 @@ CTranslatorDXLToPlStmt::TranslateDXLTvfToRangeTblEntry(
 			CTranslatorUtils::CreateMultiByteCharStringFromWCString(
 				dxl_proj_elem->GetMdNameAlias()->GetMDName()->GetBuffer());
 
-		Value *val_colname = gpdb::MakeStringValue(col_name_char_array);
+		String *val_colname = gpdb::MakeStringValue(col_name_char_array);
 		alias->colnames = gpdb::LAppend(alias->colnames, val_colname);
 
 		// save mapping col id -> index in translate context
@@ -1963,6 +1948,7 @@ CTranslatorDXLToPlStmt::TranslateDXLTvfToRangeTblEntry(
 	rte->functions = ListMake1(rtfunc);
 
 	rte->inFromCl = true;
+	rte->perminfoindex = 0;
 
 	rte->eref = alias;
 	return rte;
@@ -1985,8 +1971,8 @@ CTranslatorDXLToPlStmt::TranslateDXLValueScanToRangeTblEntry(
 	rte->rtekind = RTE_VALUES;
 	rte->inh = false; /* never true for values RTEs */
 	rte->inFromCl = true;
-	rte->requiredPerms = 0;
-	rte->checkAsUser = InvalidOid;
+	/* No permission checks */
+	rte->perminfoindex = 0;
 
 	Alias *alias = MakeNode(Alias);
 	alias->colnames = NIL;
@@ -2010,7 +1996,7 @@ CTranslatorDXLToPlStmt::TranslateDXLValueScanToRangeTblEntry(
 			CTranslatorUtils::CreateMultiByteCharStringFromWCString(
 				dxl_proj_elem->GetMdNameAlias()->GetMDName()->GetBuffer());
 
-		Value *val_colname = gpdb::MakeStringValue(col_name_char_array);
+		String *val_colname = gpdb::MakeStringValue(col_name_char_array);
 		alias->colnames = gpdb::LAppend(alias->colnames, val_colname);
 
 		// save mapping col id -> index in translate context
@@ -2201,8 +2187,6 @@ CTranslatorDXLToPlStmt::TranslateDXLNLJoin(
 	}
 	plan->lefttree = left_plan;
 	plan->righttree = right_plan;
-	SetParamIds(plan);
-
 	// cleanup
 	translation_context_arr_with_siblings->Release();
 	child_contexts->Release();
@@ -2314,8 +2298,6 @@ CTranslatorDXLToPlStmt::TranslateDXLMergeJoin(
 
 	plan->lefttree = left_plan;
 	plan->righttree = right_plan;
-	SetParamIds(plan);
-
 	merge_join->mergeFamilies =
 		(Oid *) gpdb::GPDBAlloc(sizeof(Oid) * num_join_conds);
 	merge_join->mergeStrategies =
@@ -2420,8 +2402,6 @@ CTranslatorDXLToPlStmt::TranslateDXLHash(
 	plan->righttree = nullptr;
 	plan->qual = NIL;
 	hash->rescannable = false;
-
-	SetParamIds(plan);
 
 	return (Plan *) hash;
 }
@@ -2717,8 +2697,6 @@ CTranslatorDXLToPlStmt::TranslateDXLMotion(
 		plan->plan_rows = ceil(plan->plan_rows / sendslice->parallel_workers);
 	}
 
-	SetParamIds(plan);
-
 	return (Plan *) motion;
 }
 
@@ -2850,8 +2828,6 @@ CTranslatorDXLToPlStmt::TranslateDXLRedistributeMotionToResultHashFilters(
 
 	plan->lefttree = child_plan;
 
-	SetParamIds(plan);
-
 	Plan *child_result = (Plan *) result;
 
 	if (targetlist_modified)
@@ -2902,8 +2878,6 @@ CTranslatorDXLToPlStmt::TranslateDXLRedistributeMotionToResultHashFilters(
 
 		plan->qual = NIL;
 		plan->lefttree = child_result;
-
-		SetParamIds(plan);
 
 		return (Plan *) result;
 	}
@@ -2980,10 +2954,10 @@ CTranslatorDXLToPlStmt::TranslateAggFillInfo(CContextDXLToPlStmt *ctx,
 	}
 	else
 	{
-		AggInfo *agginfo = (AggInfo *) gpdb::GPDBAlloc(sizeof(AggInfo));
+		AggInfo *agginfo = makeNode(AggInfo);
 
 		agginfo->finalfn_oid = aggfinalfn;
-		agginfo->representative_aggref = aggref;
+		agginfo->aggrefs = list_make1(aggref);
 		agginfo->shareable = shareable;
 
 		aggno = gpdb::ListLength(ctx->GetAggInfos());
@@ -3177,8 +3151,6 @@ CTranslatorDXLToPlStmt::TranslateDXLAgg(
 	}
 
 	m_dxl_to_plstmt_context->ResetAggInfosAndTransInfos();
-
-	SetParamIds(plan);
 
 	// cleanup
 	child_contexts->Release();
@@ -3508,8 +3480,6 @@ CTranslatorDXLToPlStmt::TranslateDXLWindowAgg(
 		}
 	}
 
-	SetParamIds(plan);
-
 	// cleanup
 	child_contexts->Release();
 
@@ -3712,8 +3682,6 @@ CTranslatorDXLToPlStmt::TranslateDXLWindowHashAgg(
 		}
 	}
 
-	SetParamIds(plan);
-
 	// cleanup
 	child_contexts->Release();
 
@@ -3785,8 +3753,6 @@ CTranslatorDXLToPlStmt::TranslateDXLSort(
 
 	TranslateSortCols(sort_col_list_dxl, &child_context, sort->sortColIdx,
 					  sort->sortOperators, sort->collations, sort->nullsFirst);
-
-	SetParamIds(plan);
 
 	// cleanup
 	child_contexts->Release();
@@ -3907,8 +3873,6 @@ CTranslatorDXLToPlStmt::TranslateDXLProjectSet(const CDXLNode *result_dxlnode)
 	// translate operator costs
 	TranslatePlanCosts(result_dxlnode, plan);
 
-	SetParamIds(plan);
-
 	return (Plan *) project_set;
 }
 
@@ -4014,6 +3978,49 @@ CTranslatorDXLToPlStmt::CreateProjectSetNodeTree(const CDXLNode *result_dxlnode,
 	return project_set_parent_plan;
 }
 
+//---------------------------------------------------------------------------
+//	@function:
+//		restore_unknown_locale_resname
+//
+//	@doc:
+//		ORCA represents strings using wide characters. Converting a multibyte
+//		name to wide format uses vswprintf(), which depends on the database
+//		LC_CTYPE. When that locale cannot interpret the name (e.g. LC_CTYPE=C
+//		with a UTF-8 alias), ORCA substitutes the generic "UNKNOWN" string
+//		(see gpos::clib::Vswprintf). This function restores the original name
+//		from the query tree.
+//
+//		Only the topmost plan node is translated with a context that carries
+//		the original query (see GetPlannedStmtFromDXL); everywhere else query
+//		is NULL and this is a no-op. The topmost projection list produces the
+//		query's output columns in order, so the original name is the non-junk
+//		query targetList entry with the same resno. Matching only top-level
+//		entries (never descending into subqueries or expressions) also keeps
+//		a legitimate alias named "UNKNOWN" intact: its positional match is
+//		the entry itself, making the restore a no-op.
+//---------------------------------------------------------------------------
+static void
+restore_unknown_locale_resname(const Query *query, TargetEntry *target_entry)
+{
+	if (nullptr == query || 0 != strcmp(target_entry->resname, "UNKNOWN"))
+	{
+		return;
+	}
+
+	ListCell *lc;
+	ForEach(lc, query->targetList)
+	{
+		TargetEntry *te = (TargetEntry *) lfirst(lc);
+
+		if (!te->resjunk && nullptr != te->resname &&
+			te->resno == target_entry->resno)
+		{
+			target_entry->resname = te->resname;
+			return;
+		}
+	}
+}
+
 //------------------------------------------------------------------------------
 // If a result plan node is not required on top of a project set node then the
 // alias parameter needs to be set for all the project set nodes else not
@@ -4023,7 +4030,7 @@ CTranslatorDXLToPlStmt::CreateProjectSetNodeTree(const CDXLNode *result_dxlnode,
 void
 SetupAliasParameter(const BOOL will_require_result_node,
 					const CDXLNode *project_list_dxlnode,
-					Plan *project_set_parent_plan)
+					Plan *project_set_parent_plan, const Query *query)
 {
 	if (!will_require_result_node)
 	{
@@ -4052,6 +4059,9 @@ SetupAliasParameter(const BOOL will_require_result_node,
 					sc_proj_elem_dxlop->GetMdNameAlias()
 						->GetMDName()
 						->GetBuffer());
+
+			// restore aliases that failed the wide character conversion
+			restore_unknown_locale_resname(query, te);
 			ul++;
 		}
 	}
@@ -4209,8 +4219,6 @@ CTranslatorDXLToPlStmt::TranslateDXLResult(
 
 	plan->qual = quals_list;
 	result->resconstantqual = (Node *) one_time_quals_list;
-	SetParamIds(plan);
-
 	// Creating project set nodes plan tree
 	Plan *project_set_parent_plan = CreateProjectSetNodeTree(
 		result_dxlnode, plan, child_plan, project_set_child_plan,
@@ -4226,7 +4234,7 @@ CTranslatorDXLToPlStmt::TranslateDXLResult(
 	}
 
 	SetupAliasParameter(will_require_result_node, project_list_dxlnode,
-						project_set_parent_plan);
+						project_set_parent_plan, output_context->GetQuery());
 
 	Plan *final_plan = nullptr;
 
@@ -4330,7 +4338,6 @@ CTranslatorDXLToPlStmt::TranslateDXLPartSelector(
 	partition_selector->part_prune_info = MakeNode(PartitionPruneInfo);
 	partition_selector->part_prune_info->prune_infos = prune_infos;
 
-	SetParamIds(plan);
 	// cleanup
 	child_contexts->Release();
 
@@ -4483,6 +4490,10 @@ CTranslatorDXLToPlStmt::TranslateDXLAppend(
 				sc_proj_elem_dxlop->GetMdNameAlias()->GetMDName()->GetBuffer());
 		target_entry->resno = attno;
 
+		// restore aliases that failed the wide character conversion
+		restore_unknown_locale_resname(output_context->GetQuery(),
+									   target_entry);
+
 		// add column mapping to output translation context
 		output_context->InsertMapping(sc_proj_elem_dxlop->Id(), target_entry);
 
@@ -4499,13 +4510,145 @@ CTranslatorDXLToPlStmt::TranslateDXLAppend(
 		nullptr,  // translate context for the base table
 		child_contexts, output_context);
 
-	SetParamIds(plan);
-
 	// cleanup
 	child_contexts->Release();
 
 	return (Plan *) append;
 }
+
+//---------------------------------------------------------------------------
+//	@function:
+//		CTranslatorDXLToPlStmt::TranslateDXLParallelAppend
+//
+//	@doc:
+//		Translates a DXL parallel append node into a parallel Append node
+Plan *
+CTranslatorDXLToPlStmt::TranslateDXLParallelAppend(
+	const CDXLNode *append_dxlnode, CDXLTranslateContext *output_context,
+	CDXLTranslationContextArray *ctxt_translation_prev_siblings)
+{
+	CDXLPhysicalParallelAppend *phy_parallel_append_dxlop =
+		CDXLPhysicalParallelAppend::Cast(append_dxlnode->GetOperator());
+
+	ULONG parallel_workers = phy_parallel_append_dxlop->UlParallelWorkers();
+
+	// create append plan node
+	Append *append = MakeNode(Append);
+	append->first_partial_plan = 0;
+
+	Plan *plan = &(append->plan);
+	plan->plan_node_id = m_dxl_to_plstmt_context->GetNextPlanId();
+
+	// Set parallel execution flags
+	plan->parallel_aware = true;
+	plan->parallel_safe = true;
+	plan->parallel = (int) parallel_workers;
+
+	// translate operator costs
+	TranslatePlanCosts(append_dxlnode, plan);
+
+	const ULONG arity = append_dxlnode->Arity();
+	GPOS_ASSERT(EdxlappendIndexFirstChild < arity);
+	append->appendplans = NIL;
+
+	// translate table descriptor into a range table entry
+	CDXLPhysicalParallelAppend *phy_append_dxlop =
+		CDXLPhysicalParallelAppend::Cast(append_dxlnode->GetOperator());
+
+	// If this append was create from a DynamicTableScan node in ORCA, it will
+	// contain the table descriptor of the root partitioned table. Add that to
+	// the range table in the PlStmt.
+	if (phy_append_dxlop->GetScanId() != gpos::ulong_max)
+	{
+		GPOS_ASSERT(nullptr != phy_append_dxlop->GetDXLTableDesc());
+
+		// translation context for column mappings in the base relation
+		CDXLTranslateContextBaseTable base_table_context(m_mp);
+
+		(void) ProcessDXLTblDescr(phy_append_dxlop->GetDXLTableDesc(),
+								  &base_table_context);
+
+		OID oid_type =
+			CMDIdGPDB::CastMdid(m_md_accessor->PtMDType<IMDTypeInt4>()->MDId())
+				->Oid();
+		append->join_prune_paramids =
+			TranslateJoinPruneParamids(phy_append_dxlop->GetSelectorIds(),
+									   oid_type, m_dxl_to_plstmt_context);
+	}
+
+	// translate children
+	CDXLTranslateContext child_context(m_mp, false,
+									   output_context->GetColIdToParamIdMap());
+	for (ULONG ul = EdxlappendIndexFirstChild; ul < arity; ul++)
+	{
+		CDXLNode *child_dxlnode = (*append_dxlnode)[ul];
+
+		Plan *child_plan = TranslateDXLOperatorToPlan(
+			child_dxlnode, &child_context, ctxt_translation_prev_siblings);
+
+		GPOS_ASSERT(nullptr != child_plan && "child plan cannot be NULL");
+
+		append->appendplans = gpdb::LAppend(append->appendplans, child_plan);
+	}
+
+	CDXLNode *project_list_dxlnode = (*append_dxlnode)[EdxlappendIndexProjList];
+	CDXLNode *filter_dxlnode = (*append_dxlnode)[EdxlappendIndexFilter];
+
+	plan->targetlist = NIL;
+	const ULONG length = project_list_dxlnode->Arity();
+	for (ULONG ul = 0; ul < length; ++ul)
+	{
+		CDXLNode *proj_elem_dxlnode = (*project_list_dxlnode)[ul];
+		GPOS_ASSERT(EdxlopScalarProjectElem ==
+			proj_elem_dxlnode->GetOperator()->GetDXLOperator());
+
+		CDXLScalarProjElem *sc_proj_elem_dxlop =
+			CDXLScalarProjElem::Cast(proj_elem_dxlnode->GetOperator());
+		GPOS_ASSERT(1 == proj_elem_dxlnode->Arity());
+
+		// translate proj element expression
+		CDXLNode *expr_dxlnode = (*proj_elem_dxlnode)[0];
+		CDXLScalarIdent *sc_ident_dxlop =
+			CDXLScalarIdent::Cast(expr_dxlnode->GetOperator());
+
+		Index idxVarno = OUTER_VAR;
+		AttrNumber attno = (AttrNumber)(ul + 1);
+
+		Var *var = gpdb::MakeVar(
+			idxVarno, attno,
+			CMDIdGPDB::CastMdid(sc_ident_dxlop->MdidType())->Oid(),
+			sc_ident_dxlop->TypeModifier(),
+			0  // varlevelsup
+		);
+
+		TargetEntry *target_entry = MakeNode(TargetEntry);
+		target_entry->expr = (Expr *) var;
+		target_entry->resname =
+			CTranslatorUtils::CreateMultiByteCharStringFromWCString(
+				sc_proj_elem_dxlop->GetMdNameAlias()->GetMDName()->GetBuffer());
+		target_entry->resno = attno;
+
+		// add column mapping to output translation context
+		output_context->InsertMapping(sc_proj_elem_dxlop->Id(), target_entry);
+
+		plan->targetlist = gpdb::LAppend(plan->targetlist, target_entry);
+	}
+
+	CDXLTranslationContextArray *child_contexts =
+		GPOS_NEW(m_mp) CDXLTranslationContextArray(m_mp);
+	child_contexts->Append(output_context);
+
+	// translate filter
+	plan->qual = TranslateDXLFilterToQual(
+		filter_dxlnode,
+		nullptr,  // translate context for the base table
+		child_contexts, output_context);
+
+	// cleanup
+	child_contexts->Release();
+
+	return (Plan *) append;
+};
 
 //---------------------------------------------------------------------------
 //	@function:
@@ -4530,8 +4673,6 @@ CTranslatorDXLToPlStmt::TranslateDXLMaterialize(
 		CDXLPhysicalMaterialize::Cast(materialize_dxlnode->GetOperator());
 
 	materialize->cdb_strict = materialize_dxlop->IsEager();
-	// ensure that executor actually materializes results
-	materialize->cdb_shield_child_from_rescans = true;
 
 	// translate operator costs
 	TranslatePlanCosts(materialize_dxlnode, plan);
@@ -4561,7 +4702,12 @@ CTranslatorDXLToPlStmt::TranslateDXLMaterialize(
 
 	plan->lefttree = child_plan;
 
-	SetParamIds(plan);
+	// Motions cannot be rescanned. Only shield a child that contains one;
+	// a Motion-free child must be rebuilt when correlated parameters change.
+	List *child_motions = gpdb::ExtractNodesPlan(
+		child_plan, T_Motion, true /* descend_into_subqueries */);
+	materialize->cdb_shield_child_from_rescans = (NIL != child_motions);
+	gpdb::ListFree(child_motions);
 
 	// cleanup
 	child_contexts->Release();
@@ -4621,8 +4767,6 @@ CTranslatorDXLToPlStmt::TranslateDXLCTEProducerToSharedScan(
 
 	plan->lefttree = child_plan;
 	plan->qual = NIL;
-	SetParamIds(plan);
-
 	// cleanup
 	child_contexts->Release();
 
@@ -4714,8 +4858,6 @@ CTranslatorDXLToPlStmt::TranslateDXLCTEConsumerToSharedScan(
 
 	plan->qual = nullptr;
 
-	SetParamIds(plan);
-
 	// DON'T REMOVE, if current consumer need projection, then we can direct add it.
 	// we still keep the path of projection in consumer
 	
@@ -4780,8 +4922,6 @@ CTranslatorDXLToPlStmt::TranslateDXLSequence(
 							 nullptr,  // base table translation context
 							 child_contexts, output_context);
 
-	SetParamIds(plan);
-
 	// cleanup
 	child_contexts->Release();
 
@@ -4814,7 +4954,7 @@ CTranslatorDXLToPlStmt::TranslateDXLDynTblScan(
 	// create dynamic scan node
 	DynamicSeqScan *dyn_seq_scan = MakeNode(DynamicSeqScan);
 
-	dyn_seq_scan->seqscan.scanrelid = index;
+	dyn_seq_scan->seqscan.scan.scanrelid = index;
 
 	const CDXLTableDescr *dxl_table_descr =
 		dyn_tbl_scan_dxlop->GetDXLTableDescr();
@@ -4836,7 +4976,7 @@ CTranslatorDXLToPlStmt::TranslateDXLDynTblScan(
 		TranslateJoinPruneParamids(dyn_tbl_scan_dxlop->GetSelectorIds(),
 								   oid_type, m_dxl_to_plstmt_context);
 
-	Plan *plan = &(dyn_seq_scan->seqscan.plan);
+	Plan *plan = &(dyn_seq_scan->seqscan.scan.plan);
 	plan->plan_node_id = m_dxl_to_plstmt_context->GetNextPlanId();
 	//plan->nMotionNodes = 0;
 
@@ -4857,10 +4997,9 @@ CTranslatorDXLToPlStmt::TranslateDXLDynTblScan(
 	// List to hold the quals after translating filter_dxlnode node.
 	List *query_quals = NIL;
 
-	// Fetching the RTE of the relation from the rewritten parse tree
-	// based on the oidRel and adding the security quals of the RTE in
+	// Adding the security quals of the RTE the scan was created for in
 	// the security_query_quals list.
-	AddSecurityQuals(oidRel, &security_query_quals, &index);
+	AddSecurityQuals(dxl_table_descr, oidRel, &security_query_quals, &index);
 
 	TranslateProjListAndFilter(
 		project_list_dxlnode, filter_dxlnode,
@@ -4873,8 +5012,6 @@ CTranslatorDXLToPlStmt::TranslateDXLDynTblScan(
 	// list after the security quals.
 	security_query_quals = gpdb::ListConcat(security_query_quals, query_quals);
 	plan->qual = security_query_quals;
-
-	SetParamIds(plan);
 
 	return plan;
 }
@@ -4905,6 +5042,7 @@ CTranslatorDXLToPlStmt::TranslateDXLDynIdxOnlyScan(
 		dyn_index_only_scan_dxlop->GetDXLTableDescr();
 	const IMDRelation *md_rel = m_md_accessor->RetrieveRel(table_desc->MDId());
 
+	CheckNoSecurityQuals(table_desc);
 	Index index = ProcessDXLTblDescr(table_desc, &base_table_context);
 
 	DynamicIndexOnlyScan *dyn_idx_only_scan = MakeNode(DynamicIndexOnlyScan);
@@ -4960,8 +5098,6 @@ CTranslatorDXLToPlStmt::TranslateDXLDynIdxOnlyScan(
 
 	dyn_idx_only_scan->indexscan.indexqual = index_cond;
 
-	SetParamIds(plan);
-
 	return (Plan *) dyn_idx_only_scan;
 }
 
@@ -4989,6 +5125,7 @@ CTranslatorDXLToPlStmt::TranslateDXLDynIdxScan(
 	const CDXLTableDescr *table_desc = dyn_index_scan_dxlop->GetDXLTableDescr();
 	const IMDRelation *md_rel = m_md_accessor->RetrieveRel(table_desc->MDId());
 
+	CheckNoSecurityQuals(table_desc);
 	Index index = ProcessDXLTblDescr(table_desc, &base_table_context);
 
 	DynamicIndexScan *dyn_idx_only_scan = MakeNode(DynamicIndexScan);
@@ -5041,8 +5178,6 @@ CTranslatorDXLToPlStmt::TranslateDXLDynIdxScan(
 	dyn_idx_only_scan->indexscan.indexqual = index_cond;
 	dyn_idx_only_scan->indexscan.indexqualorig = index_orig_cond;
 
-	SetParamIds(plan);
-
 	return (Plan *) dyn_idx_only_scan;
 }
 
@@ -5053,7 +5188,7 @@ RemapAttrsFromTupDesc(TupleDesc fromDesc, TupleDesc toDesc, Index index,
 					  List *qual, List *targetlist)
 {
 	AttrMap *attMap;
-	attMap = build_attrmap_by_name_if_req(toDesc, fromDesc);
+	attMap = build_attrmap_by_name_if_req(toDesc, fromDesc, false);
 
 	/* If attribute remapping is not necessary, then do not change the varattno */
 	if (attMap)
@@ -5094,6 +5229,7 @@ CTranslatorDXLToPlStmt::TranslateDXLDynForeignScan(
 	// translation context for column mappings in the base relation
 	CDXLTranslateContextBaseTable base_table_context(m_mp);
 
+	CheckNoSecurityQuals(dyn_foreign_scan_dxlop->GetDXLTableDescr());
 	Index index = ProcessDXLTblDescr(dyn_foreign_scan_dxlop->GetDXLTableDescr(),
 									 &base_table_context);
 	// rte of root dynamic scan
@@ -5152,9 +5288,15 @@ CTranslatorDXLToPlStmt::TranslateDXLDynForeignScan(
 											   RelationGetDescr(childRel),
 											   index, qual, targetlist);
 
+	// Same perminfos swap as in the non-dynamic foreign scan path above.
+	Query *orig_query = m_dxl_to_plstmt_context->m_orig_query;
+	List *saved_perminfos = orig_query->rteperminfos;
+	orig_query->rteperminfos =
+		m_dxl_to_plstmt_context->GetPermInfosList();
+
 	ForeignScan *foreign_scan_first_part =
 		gpdb::CreateForeignScan(oid_first_child, index, qual, targetlist,
-								m_dxl_to_plstmt_context->m_orig_query, rte);
+								orig_query, rte);
 
 	// Set the plan fields to the first partition. We still want the plan type to be
 	// a dynamic foreign scan
@@ -5186,11 +5328,14 @@ CTranslatorDXLToPlStmt::TranslateDXLDynForeignScan(
 
 		ForeignScan *foreign_scan =
 			gpdb::CreateForeignScan(rte->relid, index, qual, targetlist,
-									m_dxl_to_plstmt_context->m_orig_query, rte);
+									orig_query, rte);
 
 		dyn_foreign_scan->fdw_private_list = gpdb::LAppend(
 			dyn_foreign_scan->fdw_private_list, foreign_scan->fdw_private);
 	}
+
+	orig_query->rteperminfos = saved_perminfos;
+
 	// convert qual and targetlist back to root relation. This is used by the
 	// executor node to remap to the children
 	gpdb::RelationWrapper prevRel = gpdb::GetRelation(rte->relid);
@@ -5202,8 +5347,6 @@ CTranslatorDXLToPlStmt::TranslateDXLDynForeignScan(
 	rte->relid = oid_root;
 	// translate operator costs
 	TranslatePlanCosts(dyn_foreign_scan_dxlnode, plan);
-
-	SetParamIds(plan);
 
 	return plan;
 }
@@ -5261,11 +5404,6 @@ CTranslatorDXLToPlStmt::TranslateDXLDml(
 	IMDId *mdid_target_table = phy_dml_dxlop->GetDXLTableDescr()->MDId();
 	const IMDRelation *md_rel = m_md_accessor->RetrieveRel(mdid_target_table);
 
-	if (md_rel->IsNonBlockTable())
-	{
-		isSplit = true; // AO tables are always use split updates
-	}
-	
 	if (md_rel->IsPartitioned())
 	{
 		dml->forceTupleRouting = true;
@@ -5365,8 +5503,6 @@ CTranslatorDXLToPlStmt::TranslateDXLDml(
 	result_plan->lefttree = child_plan;
 
 	result_plan->targetlist = dml_target_list;
-	SetParamIds(result_plan);
-
 	if (m_cmd_type == CMD_UPDATE && isSplit)
 	{
 		Result *final_result = MakeNode(Result);
@@ -5378,8 +5514,6 @@ CTranslatorDXLToPlStmt::TranslateDXLDml(
 		final_result->resconstantqual =
 			(Node *) gpdb::LAppend(NIL, gpdb::MakeBoolConst(true /*value*/, false /*isnull*/));
 
-		SetParamIds(final_result_plan);
-
 		result = final_result;
 		result_plan = final_result_plan;
 	}
@@ -5390,7 +5524,6 @@ CTranslatorDXLToPlStmt::TranslateDXLDml(
 	dml->canSetTag = true;	// FIXME
 	dml->nominalRelation = index;
 	dml->resultRelations = ListMake1Int(index);
-	// GPDB_14_MERGE_FIXME: fix split update and missing partColsUpdated
 	dml->rootRelation = md_rel->IsPartitioned() ? index : 0;
 	//dml->plans = ListMake1(child_plan);
 	dml->updateColnosLists = ListMake1(updateCols);
@@ -5407,8 +5540,6 @@ CTranslatorDXLToPlStmt::TranslateDXLDml(
 	plan->righttree = NULL;
 	plan->targetlist = NIL;
 	plan->plan_node_id = m_dxl_to_plstmt_context->GetNextPlanId();
-
-	SetParamIds(plan);
 
 	if (m_is_tgt_tbl_distributed)
 	{
@@ -5655,8 +5786,6 @@ CTranslatorDXLToPlStmt::TranslateDXLSplit(
 	plan->lefttree = child_plan;
 	plan->plan_node_id = m_dxl_to_plstmt_context->GetNextPlanId();
 
-	SetParamIds(plan);
-
 	// cleanup
 	child_contexts->Release();
 
@@ -5736,8 +5865,6 @@ CTranslatorDXLToPlStmt::TranslateDXLAssert(
 
 	GPOS_ASSERT(gpdb::ListLength(plan->qual) ==
 				gpdb::ListLength(assert_node->errmessage));
-	SetParamIds(plan);
-
 	// cleanup
 	child_contexts->Release();
 
@@ -5809,16 +5936,25 @@ CTranslatorDXLToPlStmt::ProcessDXLTblDescr(
 	{
 		RangeTblEntry *rte = m_dxl_to_plstmt_context->GetRTEByIndex(index);
 		GPOS_ASSERT(nullptr != rte);
-		rte->requiredPerms |= required_perms;
+
+		if (rte->perminfoindex != 0)
+		{
+			RTEPermissionInfo *pi = m_dxl_to_plstmt_context->GetPermInfoByIndex(rte->perminfoindex);
+			pi->requiredPerms |= required_perms;
+		}
+
 		return index;
 	}
 
 	// create a new RTE (and it's alias) and store it at context rtable list
 	RangeTblEntry *rte = MakeNode(RangeTblEntry);
+	// A perm info entry corresponding this rte.
+	RTEPermissionInfo *pi = MakeNode(RTEPermissionInfo);
 	rte->rtekind = RTE_RELATION;
 	rte->relid = oid;
-	rte->checkAsUser = table_descr->GetExecuteAsUserId();
-	rte->requiredPerms |= required_perms;
+	pi->relid = oid;
+	pi->checkAsUser = table_descr->GetExecuteAsUserId();
+	pi->requiredPerms |= required_perms;
 	rte->rellockmode = table_descr->LockMode();
 
 	Alias *alias = MakeNode(Alias);
@@ -5842,7 +5978,7 @@ CTranslatorDXLToPlStmt::ProcessDXLTblDescr(
 			for (INT dropped_col_attno = last_attno + 1;
 				 dropped_col_attno < attno; dropped_col_attno++)
 			{
-				Value *val_dropped_colname = gpdb::MakeStringValue(PStrDup(""));
+				String *val_dropped_colname = gpdb::MakeStringValue(PStrDup(""));
 				alias->colnames =
 					gpdb::LAppend(alias->colnames, val_dropped_colname);
 			}
@@ -5851,7 +5987,7 @@ CTranslatorDXLToPlStmt::ProcessDXLTblDescr(
 			CHAR *col_name_char_array =
 				CTranslatorUtils::CreateMultiByteCharStringFromWCString(
 					dxl_col_descr->MdName()->GetMDName()->GetBuffer());
-			Value *val_colname = gpdb::MakeStringValue(col_name_char_array);
+			String *val_colname = gpdb::MakeStringValue(col_name_char_array);
 
 			alias->colnames = gpdb::LAppend(alias->colnames, val_colname);
 			last_attno = attno;
@@ -5861,12 +5997,18 @@ CTranslatorDXLToPlStmt::ProcessDXLTblDescr(
 	// if there are any dropped columns at the end, add those too to the RangeTblEntry
 	for (ULONG ul = last_attno + 1; ul <= num_of_non_sys_cols; ul++)
 	{
-		Value *val_dropped_colname = gpdb::MakeStringValue(PStrDup(""));
+		String *val_dropped_colname = gpdb::MakeStringValue(PStrDup(""));
 		alias->colnames = gpdb::LAppend(alias->colnames, val_dropped_colname);
 	}
 
 	rte->eref = alias;
 	rte->alias = alias;
+
+	m_dxl_to_plstmt_context->AddPermInfo(pi);
+
+	// set up rte <> perm info link.
+	rte->perminfoindex = gpdb::ListLength(
+					m_dxl_to_plstmt_context->GetPermInfosList());
 
 	// A new RTE is added to the range table entries list if it's not found in the look
 	// up table. However, it is only added to the look up table if it's a result relation
@@ -5880,51 +6022,6 @@ CTranslatorDXLToPlStmt::ProcessDXLTblDescr(
 	}
 
 	return index;
-}
-
-//---------------------------------------------------------------------------
-//	@function:
-//		update_unknown_locale_walker
-//
-//	@doc:
-//		Given an expression tree and a TargetEntry pointer context, look for a
-//		matching target entry in the expression tree and overwrite the given
-//		TargetEntry context's resname with the original found in the expression
-//		tree.
-//
-//---------------------------------------------------------------------------
-static bool
-update_unknown_locale_walker(Node *node, void *context)
-{
-	if (node == nullptr)
-	{
-		return false;
-	}
-
-	TargetEntry *unknown_target_entry = (TargetEntry *) context;
-
-	if (IsA(node, TargetEntry))
-	{
-		TargetEntry *te = (TargetEntry *) node;
-
-		if (te->resorigtbl == unknown_target_entry->resorigtbl &&
-			te->resno == unknown_target_entry->resno)
-		{
-			unknown_target_entry->resname = te->resname;
-			return false;
-		}
-	}
-	else if (IsA(node, Query))
-	{
-		Query *query = (Query *) node;
-
-		return gpdb::WalkExpressionTree(
-			(Node *) query->targetList,
-			(bool (*)(Node *, void *)) update_unknown_locale_walker, (void *) context);
-	}
-
-	return gpdb::WalkExpressionTree(
-		node, (bool (*)(Node *, void *)) update_unknown_locale_walker, (void *) context);
 }
 
 //---------------------------------------------------------------------------
@@ -6031,23 +6128,14 @@ CTranslatorDXLToPlStmt::TranslateDXLProjList(
 				}
 				target_entry->resorigtbl = pteOriginal->resorigtbl;
 				target_entry->resorigcol = pteOriginal->resorigcol;
-
-				// ORCA represents strings using wide characters. That can
-				// require converting from multibyte characters using
-				// vswprintf(). However, vswprintf() is dependent on the system
-				// locale which is set at the database level. When that locale
-				// cannot interpret the string correctly, it fails. ORCA
-				// bypasses the failure by using a generic "UNKNOWN" string.
-				// When that happens, the following code translates it back to
-				// the original multibyte string.
-				if (strcmp(target_entry->resname, "UNKNOWN") == 0)
-				{
-					update_unknown_locale_walker(
-						(Node *) output_context->GetQuery(),
-						(void *) target_entry);
-				}
 			}
 		}
+
+		// restore aliases that failed the wide character conversion; this
+		// must cover not only Vars but also other expressions (e.g. Consts
+		// and Aggrefs) whose aliases can equally fail the conversion
+		restore_unknown_locale_resname(output_context->GetQuery(),
+									   target_entry);
 
 		// add column mapping to output translation context
 		output_context->InsertMapping(sc_proj_elem_dxlop->Id(), target_entry);
@@ -6336,146 +6424,69 @@ CTranslatorDXLToPlStmt::TranslateProjListAndFilter(
 //		CTranslatorDXLToPlStmt::AddSecurityQuals
 //
 //	@doc:
-//		This method is used to fetch the range table entry from the rewritten
-//		parse tree based on the relId and add it's security quals in the quals
-//		list. It also modifies the varno of the VAR node present in the
-//		security quals and assigns it the value of the index i.e. the
-//		position of this rte at m_dxl_to_plstmt_context->m_rtable_entries_list
-//		(shortened as "rte_list")
+//		Add the security quals of the range table entry the scan of relId
+//		was created for to the quals list. The translator from the query
+//		registered them under the security quals id of the table descriptor;
+//		the relation's oid can't be used to find them, since the query can
+//		refer to it more than once with different security quals.
+//
+//		The varno of the Vars in the quals is set to index, the position of
+//		the scan's RTE in m_dxl_to_plstmt_context->m_rtable_entries_list.
 //
 //---------------------------------------------------------------------------
 void
-CTranslatorDXLToPlStmt::AddSecurityQuals(OID relId, List **qual, Index *index)
+CTranslatorDXLToPlStmt::AddSecurityQuals(const CDXLTableDescr *table_descr,
+										 OID relId, List **qual, Index *index)
 {
-	SContextSecurityQuals ctxt_security_quals(relId);
+	OID quals_relid = InvalidOid;
+	List *security_quals = m_dxl_to_plstmt_context->GetSecurityQuals(
+		table_descr->GetSecurityQualsId(), &quals_relid);
 
-	// Find the RTE in the parse tree based on the relId and add the security
-	// quals of that RTE to the m_security_quals list present in
-	// ctxt_security_quals struct.
-	FetchSecurityQuals(m_dxl_to_plstmt_context->m_orig_query,
-					   &ctxt_security_quals);
+	if (NIL == security_quals)
+	{
+		return;
+	}
 
-	// The varno of the columns related to a particular table is different in
-	// the rewritten parse tree and the planned statement tree. In planned
-	// statement the varno of the columns is based on the index of the RTE
-	// at m_dxl_to_plstmt_context->m_rtable_entries_list. Since we are adding
-	// the security quals from the rewritten parse tree to planned statement
-	// tree we need to modify the varno of all the VAR nodes present in the
-	// security quals and assign it equal to index of the RTE in the rte_list.
-	SetSecurityQualsVarnoWalker((Node *) ctxt_security_quals.m_security_quals,
-								index);
+	// Copy the quals before changing their Vars in place: every scan made
+	// for the same range table entry shares them, e.g. the scans of the
+	// partitions of a partitioned table.
+	List *quals_copy = (List *) gpdb::CopyObject(security_quals);
 
-	// Adding the security quals from m_security_quals list to the qual list
-	*qual = gpdb::ListConcat(*qual, ctxt_security_quals.m_security_quals);
+	SetSecurityQualsVarnoWalker((Node *) quals_copy, index);
+
+	// A partition scanned on behalf of the range table entry of a
+	// partitioned table gets its security quals. They refer to the
+	// attribute numbers of the partitioned table; a partition can have its
+	// columns at other attribute numbers, e.g. one that was attached.
+	if (quals_relid != relId)
+	{
+		quals_copy =
+			gpdb::MapPartitionVarattnos(quals_copy, *index, relId, quals_relid);
+	}
+
+	*qual = gpdb::ListConcat(*qual, quals_copy);
 }
 
 //---------------------------------------------------------------------------
 //	@function:
-//		CTranslatorDXLToPlStmt::FetchSecurityQuals
+//		CTranslatorDXLToPlStmt::CheckNoSecurityQuals
 //
 //	@doc:
-//		This method is used to walk the entire rewritten parse tree and
-//		search for a range table entry whose relid is equal to the m_relId
-//		field of ctxt_security_quals struct. On finding the RTE this method
-//		will also add the security quals present in it to the
-//		m_security_quals list of ctxt_security_quals struct.
+//		ORCA doesn't consider index paths for relations with security quals,
+//		and only table scans add them; foreign scans pass only the query's
+//		quals to the FDW. Raise an exception, so that we fall back to
+//		planner, rather than scan such a relation without its policies.
 //
 //---------------------------------------------------------------------------
-BOOL
-CTranslatorDXLToPlStmt::FetchSecurityQuals(
-	Query *parsetree, SContextSecurityQuals *ctxt_security_quals)
+void
+CTranslatorDXLToPlStmt::CheckNoSecurityQuals(const CDXLTableDescr *table_descr)
 {
-	ListCell *lc;
-
-	// Iterate through all the range table entries present in the the rtable
-	// of the parsetree and search for a range table entry whose relid is
-	// equal to ctxt_security_quals->m_relId. If found then add the security
-	// quals of that RTE in the ctxt_security_quals->m_security_quals list.
-	// If the range table entry contains a subquery then recurse through that
-	// subquery and continue the search.
-	foreach (lc, parsetree->rtable)
+	if (NO_SECURITY_QUALS_ID != table_descr->GetSecurityQualsId())
 	{
-		RangeTblEntry *rte = (RangeTblEntry *) lfirst(lc);
-		if (RTE_RELATION == rte->rtekind &&
-			rte->relid == ctxt_security_quals->m_relId)
-		{
-			ctxt_security_quals->m_security_quals = gpdb::ListConcat(
-				ctxt_security_quals->m_security_quals, rte->securityQuals);
-			return true;
-		}
-
-		if ((RTE_SUBQUERY == rte->rtekind ||
-			 RTE_TABLEFUNCTION == rte->rtekind) &&
-			FetchSecurityQuals(rte->subquery, ctxt_security_quals))
-		{
-			return true;
-		}
+		GPOS_RAISE(gpdxl::ExmaDXL, gpdxl::ExmiQuery2DXLUnsupportedFeature,
+				   GPOS_WSZ_LIT("Scan of a relation with security quals "
+								"that can't apply them"));
 	}
-
-	// Recurse into ctelist
-	foreach (lc, parsetree->cteList)
-	{
-		CommonTableExpr *cte = lfirst_node(CommonTableExpr, lc);
-
-		if (FetchSecurityQuals(castNode(Query, cte->ctequery),
-							   ctxt_security_quals))
-		{
-			return true;
-		}
-	}
-
-	// Recurse into sublink subqueries. We have already recursed the sublink
-	// subqueries present in the rtable and ctelist. QTW_IGNORE_RC_SUBQUERIES
-	// flag indicates to avoid recursing subqueries present in rtable and
-	// ctelist
-	if (parsetree->hasSubLinks)
-	{
-		return gpdb::WalkQueryTree(
-			parsetree,
-			(bool (*)(Node *, void *)) CTranslatorDXLToPlStmt::FetchSecurityQualsWalker,
-			ctxt_security_quals, QTW_IGNORE_RC_SUBQUERIES);
-	}
-
-	return false;
-}
-
-//---------------------------------------------------------------------------
-//	@function:
-//		CTranslatorDXLToPlStmt::FetchSecurityQualsWalker
-//
-//	@doc:
-//		This method is a walker to recurse into SUBLINK nodes and search for
-//		an RTE having relid equal to m_relId field of ctxt_security_quals struct
-//
-//---------------------------------------------------------------------------
-BOOL
-CTranslatorDXLToPlStmt::FetchSecurityQualsWalker(
-	Node *node, SContextSecurityQuals *ctxt_security_quals)
-{
-	if (nullptr == node)
-	{
-		return false;
-	}
-
-	// If the node is a SUBLINK, fetch its subselect node and start the
-	// search again for the RTE based on the m_relId field of
-	// ctxt_security_quals struct. If we found the RTE then the flag
-	// m_found_rte would have been set to true. In that case returning true
-	// which indicates to abort the walk immediately.
-	if (IsA(node, SubLink))
-	{
-		SubLink *sub = (SubLink *) node;
-
-		if (FetchSecurityQuals(castNode(Query, sub->subselect),
-							   ctxt_security_quals))
-		{
-			return true;
-		}
-	}
-
-	return gpdb::WalkExpressionTree(
-		node, (bool (*)(Node *, void *)) CTranslatorDXLToPlStmt::FetchSecurityQualsWalker,
-		ctxt_security_quals);
 }
 
 //-----------------------------------------------------------------------------
@@ -6814,8 +6825,6 @@ CTranslatorDXLToPlStmt::TranslateDXLCtas(
 											 child_contexts, output_context);
 	SetVarTypMod(phy_ctas_dxlop, target_list);
 
-	SetParamIds(plan);
-
 	// cleanup
 	child_contexts->Release();
 
@@ -6838,8 +6847,6 @@ CTranslatorDXLToPlStmt::TranslateDXLCtas(
 	result_plan->lefttree = plan;
 
 	result_plan->targetlist = target_list;
-	SetParamIds(result_plan);
-
 	plan = (Plan *) result;
 
 	return (Plan *) plan;
@@ -7004,6 +7011,7 @@ CTranslatorDXLToPlStmt::TranslateDXLBitmapTblScan(
 	GPOS_ASSERT(table_descr->LockMode() != -1);
 	gpdb::GPDBLockRelationOid(mdid->Oid(), table_descr->LockMode());
 
+	CheckNoSecurityQuals(table_descr);
 	Index index = ProcessDXLTblDescr(table_descr, &base_table_context);
 
 	DynamicBitmapHeapScan *dscan;
@@ -7072,8 +7080,6 @@ CTranslatorDXLToPlStmt::TranslateDXLBitmapTblScan(
 	bitmap_tbl_scan->scan.plan.lefttree = TranslateDXLBitmapAccessPath(
 		bitmap_access_path_dxlnode, output_context, md_rel, table_descr,
 		&base_table_context, ctxt_translation_prev_siblings, bitmap_tbl_scan);
-	SetParamIds(plan);
-
 	if (is_dynamic)
 	{
 		return (Plan *) dscan;
@@ -7242,8 +7248,6 @@ CTranslatorDXLToPlStmt::TranslateDXLBitmapIndexProbe(
 	 * As of 8.4, the indexstrategy and indexsubtype fields are no longer
 	 * available or needed in IndexScan. Ignore them.
 	 */
-	SetParamIds(plan);
-
 	return plan;
 }
 
@@ -7451,6 +7455,12 @@ CTranslatorDXLToPlStmt::ExtractParallelWorkersFromDXL(const CDXLNode *dxlnode)
 		CDXLPhysicalParallelTableScan *parallel_scan_dxlop =
 			CDXLPhysicalParallelTableScan::Cast(dxlop);
 		return parallel_scan_dxlop->UlParallelWorkers();
+	}
+	else if (EdxlopPhysicalParallelAppend == dxlop->GetDXLOperator())
+	{
+		CDXLPhysicalParallelAppend *parallel_append_dxlop =
+			CDXLPhysicalParallelAppend::Cast(dxlop);
+		return parallel_append_dxlop->UlParallelWorkers();
 	}
 	else if (EdxlopPhysicalTableScan == dxlop->GetDXLOperator() ||
 			 EdxlopPhysicalDynamicTableScan == dxlop->GetDXLOperator() ||

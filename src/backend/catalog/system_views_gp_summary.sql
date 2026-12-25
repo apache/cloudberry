@@ -94,15 +94,36 @@ GROUP BY
     sdb.datname;
 
 
+CREATE VIEW gp_stat_vacuum_summary AS
+SELECT
+    sdb.datid,
+    sdb.datname,
+    sum(sdb.total_vacuum_time) as total_vacuum_time,
+    sum(sdb.total_autovacuum_time) as total_autovacuum_time,
+    sum(sdb.total_vacuum_delay_time) as total_vacuum_delay_time,
+    sum(sdb.total_autovacuum_delay_time) as total_autovacuum_delay_time,
+    sum(sdb.vacuum_failsafe_count)::bigint as vacuum_failsafe_count,
+    sum(sdb.vacuum_interrupt_count)::bigint as vacuum_interrupt_count,
+    max(sdb.stats_reset) as stats_reset
+FROM
+    gp_stat_vacuum sdb
+GROUP BY
+    sdb.datid,
+    sdb.datname;
+
 -- Gather data from segments on user tables, and use data on coordinator on system tables.
+-- ANALYZE counts and times come from the coordinator: QEs classify even
+-- auto-analyze sampling as manual ANALYZE.
 CREATE VIEW gp_stat_all_tables_summary AS
 SELECT
     s.relid,
     s.schemaname,
     s.relname,
     m.seq_scan,
+    m.last_seq_scan,
     m.seq_tup_read,
     m.idx_scan,
+    m.last_idx_scan,
     m.idx_tup_fetch,
     m.n_tup_ins,
     m.n_tup_upd,
@@ -118,20 +139,34 @@ SELECT
     s.vacuum_count,
     s.autovacuum_count,
     s.analyze_count,
-    s.autoanalyze_count
+    s.autoanalyze_count,
+    m.total_vacuum_time,
+    m.total_autovacuum_time,
+    s.total_analyze_time,
+    s.total_autoanalyze_time,
+    m.total_vacuum_delay_time,
+    m.total_autovacuum_delay_time,
+    m.vacuum_failsafe_count,
+    m.pages_frozen,
+    m.pages_all_visible,
+    m.visible_page_marks_cleared,
+    m.frozen_page_marks_cleared
 FROM
     (SELECT
          allt.relid,
          allt.schemaname,
          allt.relname,
          case when d.policytype = 'r' then (sum(seq_scan)/d.numsegments)::bigint else sum(seq_scan) end seq_scan,
+         max(last_seq_scan) as last_seq_scan,
          case when d.policytype = 'r' then (sum(seq_tup_read)/d.numsegments)::bigint else sum(seq_tup_read) end seq_tup_read,
          case when d.policytype = 'r' then (sum(idx_scan)/d.numsegments)::bigint else sum(idx_scan) end idx_scan,
+         max(last_idx_scan) as last_idx_scan,
          case when d.policytype = 'r' then (sum(idx_tup_fetch)/d.numsegments)::bigint else sum(idx_tup_fetch) end idx_tup_fetch,
          case when d.policytype = 'r' then (sum(n_tup_ins)/d.numsegments)::bigint else sum(n_tup_ins) end n_tup_ins,
          case when d.policytype = 'r' then (sum(n_tup_upd)/d.numsegments)::bigint else sum(n_tup_upd) end n_tup_upd,
          case when d.policytype = 'r' then (sum(n_tup_del)/d.numsegments)::bigint else sum(n_tup_del) end n_tup_del,
          case when d.policytype = 'r' then (sum(n_tup_hot_upd)/d.numsegments)::bigint else sum(n_tup_hot_upd) end n_tup_hot_upd,
+         case when d.policytype = 'r' then (sum(n_tup_newpage_upd)/d.numsegments)::bigint else sum(n_tup_newpage_upd) end n_tup_newpage_upd,
          case when d.policytype = 'r' then (sum(n_live_tup)/d.numsegments)::bigint else sum(n_live_tup) end n_live_tup,
          case when d.policytype = 'r' then (sum(n_dead_tup)/d.numsegments)::bigint else sum(n_dead_tup) end n_dead_tup,
          case when d.policytype = 'r' then (sum(n_mod_since_analyze)/d.numsegments)::bigint else sum(n_mod_since_analyze) end n_mod_since_analyze,
@@ -143,7 +178,20 @@ FROM
          max(vacuum_count) as vacuum_count,
          max(autovacuum_count) as autovacuum_count,
          max(analyze_count) as analyze_count,
-         max(autoanalyze_count) as autoanalyze_count
+         max(autoanalyze_count) as autoanalyze_count,
+         case when d.policytype = 'r' then (sum(total_vacuum_time)/d.numsegments) else sum(total_vacuum_time) end total_vacuum_time,
+         case when d.policytype = 'r' then (sum(total_autovacuum_time)/d.numsegments) else sum(total_autovacuum_time) end total_autovacuum_time,
+         case when d.policytype = 'r' then (sum(total_analyze_time)/d.numsegments) else sum(total_analyze_time) end total_analyze_time,
+         case when d.policytype = 'r' then (sum(total_autoanalyze_time)/d.numsegments) else sum(total_autoanalyze_time) end total_autoanalyze_time,
+         case when d.policytype = 'r' then (sum(total_vacuum_delay_time)/d.numsegments) else sum(total_vacuum_delay_time) end total_vacuum_delay_time,
+         case when d.policytype = 'r' then (sum(total_autovacuum_delay_time)/d.numsegments) else sum(total_autovacuum_delay_time) end total_autovacuum_delay_time,
+         -- Count local failsafe events even for replicated tables.
+         sum(vacuum_failsafe_count)::bigint as vacuum_failsafe_count,
+         case when d.policytype = 'r' then (sum(pages_frozen)/d.numsegments)::bigint else sum(pages_frozen) end pages_frozen,
+         case when d.policytype = 'r' then (sum(pages_all_visible)/d.numsegments)::bigint else sum(pages_all_visible) end pages_all_visible,
+
+         case when d.policytype = 'r' then (sum(visible_page_marks_cleared)/d.numsegments)::bigint else sum(visible_page_marks_cleared) end visible_page_marks_cleared,
+         case when d.policytype = 'r' then (sum(frozen_page_marks_cleared)/d.numsegments)::bigint else sum(frozen_page_marks_cleared) end frozen_page_marks_cleared
      FROM
          gp_dist_random('pg_stat_all_tables') allt
          inner join pg_class c
@@ -190,7 +238,8 @@ SELECT
     CASE WHEN dst.policytype = 'r' THEN (sum(sxa.n_tup_ins)/dst.numsegments)::bigint ELSE sum(sxa.n_tup_ins) END AS n_tup_ins,
     CASE WHEN dst.policytype = 'r' THEN (sum(sxa.n_tup_upd)/dst.numsegments)::bigint ELSE sum(sxa.n_tup_upd) END AS n_tup_upd,
     CASE WHEN dst.policytype = 'r' THEN (sum(sxa.n_tup_del)/dst.numsegments)::bigint ELSE sum(sxa.n_tup_del) END AS n_tup_del,
-    CASE WHEN dst.policytype = 'r' THEN (sum(sxa.n_tup_hot_upd)/dst.numsegments)::bigint ELSE sum(sxa.n_tup_hot_upd) END AS n_tup_hot_upd
+    CASE WHEN dst.policytype = 'r' THEN (sum(sxa.n_tup_hot_upd)/dst.numsegments)::bigint ELSE sum(sxa.n_tup_hot_upd) END AS n_tup_hot_upd,
+    CASE WHEN dst.policytype = 'r' THEN (sum(sxa.n_tup_newpage_upd)/dst.numsegments)::bigint ELSE sum(sxa.n_tup_newpage_upd) END AS n_tup_newpage_upd
 FROM
     gp_stat_xact_all_tables sxa
     LEFT OUTER JOIN gp_distribution_policy dst
@@ -221,8 +270,13 @@ SELECT
     s.relname,
     s.indexrelname,
     m.idx_scan,
+    m.last_idx_scan,
     m.idx_tup_read,
-    m.idx_tup_fetch
+    m.idx_tup_fetch,
+    m.total_vacuum_time,
+    m.total_autovacuum_time,
+    m.total_vacuum_delay_time,
+    m.total_autovacuum_delay_time
 FROM
     (SELECT
          alli.relid,
@@ -231,8 +285,13 @@ FROM
          alli.relname,
          alli.indexrelname,
          case when d.policytype = 'r' then (sum(alli.idx_scan)/d.numsegments)::bigint else sum(alli.idx_scan) end idx_scan,
+         max(last_idx_scan) as last_idx_scan,
          case when d.policytype = 'r' then (sum(alli.idx_tup_read)/d.numsegments)::bigint else sum(alli.idx_tup_read) end idx_tup_read,
-         case when d.policytype = 'r' then (sum(alli.idx_tup_fetch)/d.numsegments)::bigint else sum(alli.idx_tup_fetch) end idx_tup_fetch
+         case when d.policytype = 'r' then (sum(alli.idx_tup_fetch)/d.numsegments)::bigint else sum(alli.idx_tup_fetch) end idx_tup_fetch,
+         case when d.policytype = 'r' then (sum(alli.total_vacuum_time)/d.numsegments) else sum(alli.total_vacuum_time) end total_vacuum_time,
+         case when d.policytype = 'r' then (sum(alli.total_autovacuum_time)/d.numsegments) else sum(alli.total_autovacuum_time) end total_autovacuum_time,
+         case when d.policytype = 'r' then (sum(alli.total_vacuum_delay_time)/d.numsegments) else sum(alli.total_vacuum_delay_time) end total_vacuum_delay_time,
+         case when d.policytype = 'r' then (sum(alli.total_autovacuum_delay_time)/d.numsegments) else sum(alli.total_autovacuum_delay_time) end total_autovacuum_delay_time
      FROM
          gp_dist_random('pg_stat_all_indexes') alli
          inner join pg_class c
@@ -251,7 +310,7 @@ FROM
          pg_stat_all_indexes
      WHERE
              relid < 16384) m, pg_stat_all_indexes s
-WHERE m.relid = s.relid;
+WHERE m.relid = s.relid AND m.indexrelid = s.indexrelid;
 
 CREATE VIEW gp_stat_sys_indexes_summary AS
     SELECT * FROM gp_stat_all_indexes_summary
@@ -405,6 +464,7 @@ GROUP BY
 
 
 CREATE VIEW gp_stat_progress_vacuum_summary AS
+-- Delay is time consumed across workers, including all replicated copies.
 SELECT
     max(coalesce(a1.pid, 0)) as pid,
     a.datid,
@@ -416,7 +476,8 @@ SELECT
     case when d.policytype = 'r' then (sum(a.heap_blks_vacuumed)/d.numsegments)::bigint else sum(a.heap_blks_vacuumed) end heap_blks_vacuumed,
     case when d.policytype = 'r' then (sum(a.index_vacuum_count)/d.numsegments)::bigint else sum(a.index_vacuum_count) end index_vacuum_count,
     case when d.policytype = 'r' then (sum(a.max_dead_tuples)/d.numsegments)::bigint else sum(a.max_dead_tuples) end max_dead_tuples,
-    case when d.policytype = 'r' then (sum(a.num_dead_tuples)/d.numsegments)::bigint else sum(a.num_dead_tuples) end num_dead_tuples
+    case when d.policytype = 'r' then (sum(a.num_dead_tuples)/d.numsegments)::bigint else sum(a.num_dead_tuples) end num_dead_tuples,
+    sum(a.delay_time) as delay_time
 FROM gp_stat_progress_vacuum a
     JOIN pg_class c ON a.relid = c.oid
     LEFT JOIN gp_distribution_policy d ON c.oid = d.localoid
@@ -425,6 +486,7 @@ WHERE a.gp_segment_id > -1
 GROUP BY a.datid, a.datname, a.relid, a.phase, d.policytype, d.numsegments;
 
 CREATE OR REPLACE VIEW gp_stat_progress_analyze_summary AS
+-- Delay is time consumed across workers, including all replicated copies.
 SELECT
     max(coalesce(a1.pid, 0)) as pid,
     a.datid,
@@ -436,7 +498,8 @@ SELECT
     case when d.policytype = 'r' then (sum(a.ext_stats_total)/d.numsegments)::bigint else sum(a.ext_stats_total) end ext_stats_total,
     case when d.policytype = 'r' then (sum(a.ext_stats_computed)/d.numsegments)::bigint else sum(a.ext_stats_computed) end ext_stats_computed,
     case when d.policytype = 'r' then (sum(a.child_tables_total)/d.numsegments)::bigint else sum(a.child_tables_total) end child_tables_total,
-    case when d.policytype = 'r' then (sum(a.child_tables_done)/d.numsegments)::bigint else sum(a.child_tables_done) end child_tables_done
+    case when d.policytype = 'r' then (sum(a.child_tables_done)/d.numsegments)::bigint else sum(a.child_tables_done) end child_tables_done,
+    sum(a.delay_time) as delay_time
 FROM gp_stat_progress_analyze a
     JOIN pg_class c ON a.relid = c.oid
     LEFT JOIN gp_distribution_policy d ON c.oid = d.localoid
@@ -489,3 +552,26 @@ FROM gp_stat_progress_create_index a
     LEFT JOIN gp_stat_progress_create_index a1 ON a.pid = a1.pid AND a1.gp_segment_id = -1
 WHERE a.gp_segment_id > -1
 GROUP BY a.datid, a.datname, a.relid, a.index_relid, a.command, a.phase, d.policytype, d.numsegments;
+
+CREATE OR REPLACE VIEW gp_stat_io_summary AS
+SELECT
+    backend_type,
+    object,
+    context,
+    sum(reads) as reads,
+    sum(read_time) as read_time,
+    sum(writes) as writes,
+    sum(write_time) as write_time,
+    sum(writebacks) as writebacks,
+    sum(writeback_time) as writeback_time,
+    sum(extends) as extends,
+    sum(extend_time) as extend_time,
+    sum(op_bytes) as op_bytes,
+    sum(hits) as hits,
+    sum(evictions) as evictions,
+    sum(reuses) as reuses,
+    sum(fsyncs) as fsyncs,
+    sum(fsync_time) as fsync_time,
+    max(stats_reset) as stats_reset
+FROM gp_stat_io
+GROUP BY backend_type, object, context;

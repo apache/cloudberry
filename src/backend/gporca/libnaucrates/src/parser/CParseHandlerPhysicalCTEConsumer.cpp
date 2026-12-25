@@ -72,9 +72,20 @@ CParseHandlerPhysicalCTEConsumer::StartElement(
 			m_parse_handler_mgr->GetDXLMemoryManager(), attrs, EdxltokenColumns,
 			EdxltokenPhysicalCTEConsumer);
 
+	// Cloudberry: the serializer writes ColIdxMap for a consumer that reads
+	// only some of the producer's columns; read it back, as the producer's
+	// parse handler does.  It is optional, like there.
+	ULongPtrArray *output_colidx_map = nullptr;
+	if (nullptr != attrs.getValue(CDXLTokens::XmlstrToken(EdxltokenColIdxmap)))
+	{
+		output_colidx_map = CDXLOperatorFactory::ExtractConvertValuesToArray(
+			m_parse_handler_mgr->GetDXLMemoryManager(), attrs,
+			EdxltokenColIdxmap, EdxltokenPhysicalCTEConsumer);
+	}
+
 	m_dxl_node = GPOS_NEW(m_mp) CDXLNode(
-		m_mp,
-		GPOS_NEW(m_mp) CDXLPhysicalCTEConsumer(m_mp, id, output_colids_array, nullptr));
+		m_mp, GPOS_NEW(m_mp) CDXLPhysicalCTEConsumer(
+				  m_mp, id, output_colids_array, output_colidx_map));
 
 	// parse handler for the proj list
 	CParseHandlerBase *proj_list_parse_handler =

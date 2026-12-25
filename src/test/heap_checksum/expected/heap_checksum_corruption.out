@@ -201,7 +201,7 @@ ERROR:  invalid page in block 1 of relation base/81967/81936  (seg1 127.0.0.1:25
 -- Corrupt a Bitmap Index 
 create table corrupt_bitmap_index(a int, b char(50)); 
 NOTICE:  Table doesn't have 'DISTRIBUTED BY' clause -- Using column named 'a' as the Apache Cloudberry data distribution key for this table.
-create index bitmap_index on corrupt_bitmap_index(a);
+create index bitmap_index on corrupt_bitmap_index using bitmap(a);
 insert into corrupt_bitmap_index select i, 'a' from generate_series(1, 10) i;
 checkpoint;
 select invalidate_buffers_for_rel('bitmap_index') from gp_dist_random('gp_id');

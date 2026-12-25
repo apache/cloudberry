@@ -303,7 +303,7 @@ private:
 								ULONG current_query_level);
 
 	// translate a base table range table entry into a logical get
-	CDXLNode *TranslateRTEToDXLLogicalGet(const RangeTblEntry *rte, ULONG rti,
+	CDXLNode *TranslateRTEToDXLLogicalGet(const RangeTblEntry *rte, const RTEPermissionInfo *perminfo, ULONG rti,
 										  ULONG	 //current_query_level
 	);
 
@@ -446,6 +446,21 @@ public:
 	GetDistributionHashOpsKind() const
 	{
 		return m_context->m_distribution_hashops;
+	}
+
+	// security quals of the range table entries, indexed by the security
+	// quals ids of the table descriptors (minus 1)
+	List *
+	GetSecurityQuals() const
+	{
+		return m_context->m_security_quals;
+	}
+
+	// oids of the relations of those range table entries
+	List *
+	GetSecurityQualsRelids() const
+	{
+		return m_context->m_security_quals_relids;
 	}
 
 	// main translation routine for Query -> DXL tree

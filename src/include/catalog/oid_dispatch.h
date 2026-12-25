@@ -37,6 +37,8 @@ extern Oid GetNewOidForAttrDefault(Relation relation, Oid indexId, AttrNumber oi
 								   Oid adrelid, int16 adnum);
 extern Oid GetNewOidForAuthId(Relation relation, Oid indexId, AttrNumber oidcolumn,
 							  char *rolname);
+extern Oid GetNewOidForAuthMem(Relation relation, Oid indexId, AttrNumber oidcolumn,
+							   char *rolname);
 extern Oid GetNewOidForCast(Relation relation, Oid indexId, AttrNumber oidcolumn,
 							Oid castsource, Oid casttarget);
 extern Oid GetNewOidForCollation(Relation relation, Oid indexId, AttrNumber oidcolumn,
@@ -75,6 +77,8 @@ extern Oid GetNewOidForOperatorClass(Relation relation, Oid indexId, AttrNumber 
 									 Oid opcmethod, char *opcname, Oid opcnamespace);
 extern Oid GetNewOidForOperatorFamily(Relation relation, Oid indexId, AttrNumber oidcolumn,
 									  Oid opfmethod, char *opfname, Oid opfnamespace);
+extern Oid GetNewOidForParameterAcl(Relation relation, Oid indexId, AttrNumber oidcolumn,
+									char *parname);
 extern Oid GetNewOidForPolicy(Relation relation, Oid indexId, AttrNumber oidcolumn,
 							  Oid polrelid, char *polname);
 extern Oid GetNewOidForProcedure(Relation relation, Oid indexId, AttrNumber oidcolumn,
@@ -119,6 +123,8 @@ extern Oid GetNewOidForPublication(Relation relation, Oid indexId, AttrNumber oi
 								   char *pubname);
 extern Oid GetNewOidForPublicationRel(Relation relation, Oid indexId, AttrNumber oidcolumn,
 									  Oid prrelid, Oid prpubid);
+extern Oid GetNewOidForPublicationNameSpace(Relation relation, Oid indexId, AttrNumber oidcolumn,
+											Oid prschemaid, Oid prpubid);
 
 extern char *GetPreassignedIndexNameForChildIndex(Oid parentIdxOid, Oid childRelId);
 extern void RememberPreassignedIndexNameForChildIndex(Oid parentIdxOid, Oid childRelId,

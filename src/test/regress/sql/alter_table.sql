@@ -165,6 +165,224 @@ ALTER TABLE at_v1 ALTER COLUMN a SET STATISTICS 0;
 DROP VIEW at_v1;
 
 --
+-- add attribute when the row type is in use
+--
+CREATE TABLE attmp (initial int4);
+CREATE TABLE attmp2 (t text, tbl attmp);
+INSERT INTO attmp2 VALUES ('foo', '(1)');
+
+-- Adding a column to 'attmp' is allowed, even though it's used as the
+-- column type in another table.
+ALTER TABLE attmp ADD COLUMN a int4;
+
+-- XXX: With a DEFAULT, it is currently not allowed, but there's no
+-- good reason not to.  The presence of the DEFAULT doesn't make any
+-- difference to what's stored in 'attmp2'.
+ALTER TABLE attmp ADD COLUMN b int4 DEFAULT 100; -- fails
+
+-- Changing between LOGGED and UNLOGGED is allowed
+ALTER TABLE attmp SET UNLOGGED;
+
+SELECT * from attmp2;
+
+DROP TABLE attmp2, attmp;
+
+-- Adding a column with a DEFAULT is not allowed when the rowtype is
+-- used in expressions in catalogs.  With the current implementation,
+-- we won't rewrite the values stored in catalogs, so they would still
+-- be missing the value, which gets interpreted as NULL or the "fast
+-- default value", if that mechanism can be used.
+CREATE TABLE attmp (initial int4);
+CREATE VIEW attmpv AS SELECT '(1)'::attmp AS c;
+ALTER TABLE attmp ADD COLUMN b int; -- allowed
+ALTER TABLE attmp ADD COLUMN c int DEFAULT 0; -- fails
+
+-- Generated columns have similar problems.  It's not clear what
+-- should happen to existing datums if the expression is changed.
+alter table attmp add column e int generated always as (initial) stored; -- fails
+
+DROP VIEW attmpv;
+DROP TABLE attmp;
+
+--
+-- Test various ADD & DROP COLUMN patterns for composite types stored in a
+-- table, to ensures deforming etc correctly those patterns...
+--
+-- Leave these tables in place, so 002_pg_upgrade, 027_stream_regress (and
+-- through those pg_dump) have such a case to deal with.
+
+
+-- Store composite with various smaller natts and check they can be deformed.
+CREATE TABLE atcomp_inc (c1 int);
+CREATE TABLE atcomp_inc_ref (rownum text, r atcomp_inc);
+INSERT INTO atcomp_inc_ref VALUES ('1', '(1)');
+ALTER TABLE atcomp_inc ADD COLUMN c2 int;
+INSERT INTO atcomp_inc_ref VALUES ('2', '(2,20)');
+ALTER TABLE atcomp_inc ADD COLUMN c3 int;
+INSERT INTO atcomp_inc_ref VALUES ('3', '(3,30,300)');
+SELECT rownum, r, (r).c1 FROM atcomp_inc_ref ORDER BY rownum;
+
+
+-- Store composites with columns that are then subsequently removed
+CREATE TABLE attdrop_tail (t1 int, t2 text, t3 int8, t4 float8);
+CREATE TABLE attdrop_mid (m1 int, m2 text, m3 int8, m4 float8);
+CREATE TABLE attdrop_tozero (z1 int);
+CREATE TABLE attdrop_toadd (a1 int, a2 int);
+
+CREATE TABLE attdrop_test(key text, tail attdrop_tail, mid attdrop_mid, tozero attdrop_tozero, toadd attdrop_toadd);
+
+INSERT INTO attdrop_test(key, tail, mid, tozero, toadd) VALUES
+   ('r1-all-present', ROW(1, 1, 1, 1), ROW(1, 1, 1, 1), ROW(1), ROW(1, 1)),
+   ('r2-some-nulls', ROW(2, NULL, 2, NULL), ROW(NULL, 2, NULL, 2), ROW(NULL), ROW(2, 2)),
+   ('r3-other-nulls', ROW(NULL, 3, NULL, 3), ROW(3, NULL, 3, NULL), ROW(1), ROW(3, 3)),
+   ('r4-null-rows', NULL, NULL, NULL, NULL);
+
+-- plain executor, before drop
+SELECT key, tail, mid, tozero, toadd, (tail).*, (mid).*, (tozero).*, (toadd).* FROM attdrop_test ORDER BY key;
+
+-- while at it, make sure this works not just for top-level SQL, but also
+-- plpgsql, by doing the drop inside a DO block.
+DO $$
+DECLARE
+    r1 attdrop_test;
+    r2 record;
+    r3 attdrop_test;
+    r3_t attdrop_tail;
+    r3_m attdrop_mid;
+    r3_z attdrop_tozero;
+    r3_a attdrop_toadd;
+BEGIN
+    r1 = at FROM attdrop_test at WHERE key = 'r1-all-present';
+    SELECT * INTO r2 FROM attdrop_test t WHERE key = 'r2-some-nulls';
+
+    r3 = at FROM attdrop_test at WHERE key = 'r3-other-nulls';
+    r3_t = tail FROM attdrop_test at WHERE key = 'r3-other-nulls';
+    r3_m = r3.mid;
+    r3_z = r3.tozero;
+    r3_a = r3.toadd;
+
+    -- show plpgsql before drop
+    RAISE NOTICE 'r1 before drop: %', r1;
+    RAISE NOTICE 'r2 before drop: %', r2;
+    RAISE NOTICE 'r3 before drop: %', r3;
+    RAISE NOTICE 'r3_* before drop: t: %, m: %, z: %, a: %', r3_t, r3_m, r3_z, r3_a;
+
+    ALTER TABLE attdrop_tail DROP COLUMN t4;
+    ALTER TABLE attdrop_mid DROP COLUMN m3;
+    ALTER TABLE attdrop_tozero DROP COLUMN z1;
+    ALTER TABLE attdrop_toadd DROP COLUMN a2;
+
+    -- show plpgsql after drop
+    RAISE NOTICE 'r1 after drop: %', r1;
+    RAISE NOTICE 'r2 after drop: %', r2;
+    RAISE NOTICE 'r3 after drop: %', r3;
+    RAISE NOTICE 'r3_* after drop: t: %, m: %, z: %, a: %', r3_t, r3_m, r3_z, r3_a;
+END;
+$$;
+
+-- show plain executor after drop
+SELECT key, tail, mid, tozero, toadd, (tail).*, (mid).*, (tozero).*, (toadd).* FROM attdrop_test ORDER BY key;
+
+-- check that updating the datums works after the drop, and that a new rows look right too
+UPDATE attdrop_test SET tail.t1 = -(tail).t1, mid.m4 = -1, toadd.a1 = -(toadd).a1 WHERE key = 'r1-all-present';
+INSERT INTO attdrop_test(key, tail, mid, tozero, toadd) VALUES
+   ('r5-post-drop-1', ROW(5, 5, 5), ROW(5, 5, 5), ROW(), ROW(5)),
+   ('r6-post-drop-2', ROW(6, 6, 6), ROW(6, 6, 6), ROW(), ROW(6));
+SELECT key, tail, mid, tozero, toadd, (tail).*, (mid).*, (tozero).*, (toadd).* FROM attdrop_test ORDER BY key;
+
+-- add a new column, insert row, drop another set of columns
+ALTER TABLE attdrop_toadd ADD COLUMN a3 int;
+ALTER TABLE attdrop_tail DROP COLUMN t3;
+ALTER TABLE attdrop_mid DROP COLUMN m2;
+INSERT INTO attdrop_test(key, tail, mid, tozero, toadd) VALUES
+   ('r7-post-add', ROW(7, 7), ROW(7, 7), ROW(), ROW(7, 77));
+UPDATE attdrop_test SET tail.t2 = (tail).t2||'-u', mid.m4 = -2, toadd.a1 = -(toadd).a1, toadd.a3 = 23 WHERE key = 'r2-some-nulls';
+SELECT key, tail, mid, tozero, toadd, (tail).*, (mid).*, (tozero).*, (toadd).* FROM attdrop_test ORDER BY key;
+
+-- Adding a column to a view goes through ATExecAddColumn; make sure that
+-- composite tuples using that row type can be deformed correctly.
+
+CREATE VIEW attview AS SELECT 't' AS a;
+CREATE TYPE attview_wrap AS (v attview, x int);
+CREATE TABLE attview_ref (key text, av attview, avw attview_wrap);
+INSERT INTO attview_ref(key, av, avw) VALUES ('before', ROW('a1'), ROW(ROW('av11'), 111));
+CREATE OR REPLACE VIEW attview AS SELECT 'b' AS a, 3 AS b;
+
+INSERT INTO attview_ref(key, av, avw) VALUES ('after', ROW('b2', '22'), ROW(ROW('bv22', 222), 222));
+
+SELECT key, av, avw, (av).*, (avw).* FROM attview_ref ORDER BY key DESC;
+
+-- Set a few attribute options, otherwise that path turns out to not be
+-- really tested for pg_dump & pg_upgrade
+ALTER TABLE atcomp_inc ALTER COLUMN c2 SET (n_distinct_inherited = -0.5);
+ALTER TABLE attdrop_test ALTER COLUMN key SET (n_distinct = 100);
+ALTER TABLE attdrop_test ALTER COLUMN toadd SET (n_distinct = 99);
+
+
+-- A composite datum can be physically narrower than its tuple descriptor;
+-- most easily via a trigger's OLD/NEW row when the table has fast-default
+-- columns. Test that we can correctly deform such tuples even after more
+-- columns are added.
+CREATE TABLE attfd (id int, a int);
+INSERT INTO attfd VALUES (1, 10);
+ALTER TABLE attfd ADD COLUMN x int DEFAULT 4;   -- fast default: on-disk rows stay narrow
+CREATE TABLE attfd_store (r attfd) DISTRIBUTED RANDOMLY;
+CREATE FUNCTION attfd_cap() RETURNS trigger LANGUAGE plpgsql AS
+  $$ BEGIN INSERT INTO attfd_store VALUES (OLD); RETURN NEW; END $$;
+CREATE TRIGGER attfd_tr BEFORE UPDATE ON attfd
+  FOR EACH ROW EXECUTE FUNCTION attfd_cap();
+-- Cloudberry cannot execute writes in a trigger running on a segment.
+-- start_ignore
+UPDATE attfd SET a = 11;                         -- stores the narrow OLD row
+SELECT r FROM attfd_store;
+ALTER TABLE attfd ADD COLUMN y int;              -- increases natts
+SELECT r FROM attfd_store;                       -- must still deform
+-- end_ignore
+DROP TABLE attfd_store;
+DROP TABLE attfd;
+DROP FUNCTION attfd_cap();
+
+-- An expanded-record composite (here a plpgsql composite variable with only
+-- one field assigned) is flattened to a physical tuple. Check that we can
+-- still deform it once the type gains another attribute.
+CREATE TYPE atexprec AS (a int, b int);
+CREATE FUNCTION atexprec_make() RETURNS atexprec LANGUAGE plpgsql AS
+  $$ DECLARE v atexprec; BEGIN v.a := 1; RETURN v; END $$;
+CREATE TABLE atexprec_store (r atexprec) DISTRIBUTED RANDOMLY;
+INSERT INTO atexprec_store SELECT atexprec_make();
+SELECT r FROM atexprec_store;
+ALTER TYPE atexprec ADD ATTRIBUTE c int;
+SELECT r FROM atexprec_store;                    -- must still deform
+DROP TABLE atexprec_store;
+DROP FUNCTION atexprec_make();
+DROP TYPE atexprec;
+
+-- ADD COLUMN on a partitioned table recurses to the partitions. Datums of the
+-- parent's row type stored before the change are narrower than the new
+-- descriptor and must remain deformable.
+CREATE TABLE attpart (c1 int) PARTITION BY RANGE (c1);
+CREATE TABLE attpart_p1 PARTITION OF attpart FOR VALUES FROM (0) TO (100);
+CREATE TABLE attpart_ref (t text, r attpart);
+INSERT INTO attpart_ref VALUES ('one', '(1)');
+ALTER TABLE attpart ADD COLUMN c2 int;     -- cascades to partitions
+INSERT INTO attpart_ref VALUES ('two', '(2,20)');
+SELECT t, r FROM attpart_ref ORDER BY t;   -- old datum uses the per-column path
+DROP TABLE attpart_ref, attpart;
+
+-- Same, for legacy inheritance: ADD COLUMN on the parent recurses to the child
+CREATE TABLE attinh (c1 int);
+CREATE TABLE attinh_child (c2 int) INHERITS (attinh);
+CREATE TABLE attinh_ref (t text, r attinh);
+INSERT INTO attinh_ref VALUES ('one', '(1)');
+ALTER TABLE attinh ADD COLUMN c3 int;      -- recurses to the child
+INSERT INTO attinh_ref VALUES ('two', '(2,20)');
+SELECT t, r FROM attinh_ref ORDER BY t;
+DROP TABLE attinh_ref;
+DROP TABLE attinh_child;
+DROP TABLE attinh;
+
+
+--
 -- rename - check on both non-temp and temp tables
 --
 CREATE TABLE attmp (regtable int);
@@ -1454,14 +1672,14 @@ alter table skip_wal_skip_rewrite_index alter c type varchar(20);
 commit;
 
 -- We disallow changing table's row type if it's used for storage
+-- (see alter_column_type for many more variants of these)
 create table at_tab1 (a int, b text);
 create table at_tab2 (x int, y at_tab1);
 alter table at_tab1 alter column b type varchar; -- fails
 drop table at_tab2;
--- Use of row type in an expression is defended differently
+-- Or if it's used in expressions stored in catalogs
 create table at_tab2 (x int, y text, check((x,y)::at_tab1 = (1,'42')::at_tab1));
-alter table at_tab1 alter column b type varchar; -- allowed, but ...
-insert into at_tab2 values(1,'42'); -- ... this will fail
+alter table at_tab1 alter column b type varchar; -- fails
 drop table at_tab1, at_tab2;
 -- Check it for a partitioned table, too
 create table at_tab1 (a int, b text) partition by list(a);
@@ -1566,14 +1784,20 @@ alter table recur1 add column f2 int;
 alter table recur1 alter column f2 type recur2; -- fails
 
 -- SET STORAGE may need to add a TOAST table
-create table test_storage (a text);
-alter table test_storage alter a set storage plain;
-alter table test_storage add b int default 0; -- rewrite table to remove its TOAST table
-alter table test_storage alter a set storage extended; -- re-add TOAST table
-
+create table test_storage (a text, c text storage plain);
 select reltoastrelid <> 0 as has_toast_table
-from pg_class
-where oid = 'test_storage'::regclass;
+  from pg_class where oid = 'test_storage'::regclass;
+alter table test_storage alter a set storage plain;
+-- rewrite table to remove its TOAST table; need a non-constant column default
+alter table test_storage add b int default random()::int;
+select reltoastrelid <> 0 as has_toast_table
+  from pg_class where oid = 'test_storage'::regclass;
+alter table test_storage alter a set storage default; -- re-add TOAST table
+select reltoastrelid <> 0 as has_toast_table
+  from pg_class where oid = 'test_storage'::regclass;
+
+-- check STORAGE correctness
+create table test_storage_failed (a text, b int storage extended);
 
 -- test that SET STORAGE propagates to index correctly
 create index test_storage_idx on test_storage (b, a);
@@ -1668,7 +1892,25 @@ drop view at_view_2;
 drop view at_view_1;
 drop table at_base_table;
 
--- check adding a column not iself requiring a rewrite, together with
+-- related case (bug #17811)
+begin;
+create temp table t1 as select * from int8_tbl;
+create temp view v1 as select 1::int8 as q1;
+create temp view v2 as select * from v1;
+create or replace temp view v1 with (security_barrier = true)
+  as select * from t1;
+
+create temp table log (q1 int8, q2 int8);
+create rule v1_upd_rule as on update to v1
+  do also insert into log values (new.*);
+
+update v2 set q1 = q1 + 1 where q1 = 123;
+
+select * from t1;
+select * from log;
+rollback;
+
+-- check adding a column not itself requiring a rewrite, together with
 -- a column requiring a default (bug #16038)
 
 -- ensure that rewrites aren't silently optimized away, removing the
@@ -1994,10 +2236,6 @@ ALTER TYPE test_type RENAME ATTRIBUTE d TO dd;
 
 DROP TYPE test_type;
 
-CREATE TYPE test_type1 AS (a int, b text);
-CREATE TABLE test_tbl1 (x int, y test_type1);
-ALTER TYPE test_type1 ALTER ATTRIBUTE b TYPE varchar; -- fails
-
 CREATE TYPE test_type2 AS (a int, b text);
 CREATE TABLE test_tbl2 OF test_type2;
 CREATE TABLE test_tbl2_subclass () INHERITS (test_tbl2);
@@ -2025,7 +2263,8 @@ ALTER TYPE test_type2 RENAME ATTRIBUTE a TO aa CASCADE;
 \d test_tbl2
 \d test_tbl2_subclass
 
-DROP TABLE test_tbl2_subclass;
+DROP TABLE test_tbl2_subclass, test_tbl2;
+DROP TYPE test_type2;
 
 CREATE TYPE test_typex AS (a int, b text);
 CREATE TABLE test_tblx (x int, y test_typex check ((y).a > 0));
@@ -2039,7 +2278,7 @@ DROP TYPE test_typex;
 -- behind a table to test pg_upgrade with. The table has a composite type
 -- column in it, and the composite type has a dropped attribute.
 CREATE TYPE test_type3 AS (a int);
-CREATE TABLE test_tbl3 (c) AS SELECT '(1)'::test_type3;
+CREATE TABLE test_tbl3 (c) AS SELECT '(1)'::test_type3 DISTRIBUTED RANDOMLY;
 ALTER TYPE test_type3 DROP ATTRIBUTE a, ADD ATTRIBUTE b int;
 
 CREATE TYPE test_type_empty AS ();
@@ -2227,13 +2466,13 @@ ALTER TABLE old_system_table DROP COLUMN othercol;
 DROP TABLE old_system_table;
 
 -- set logged
-CREATE UNLOGGED TABLE unlogged1(f1 SERIAL PRIMARY KEY, f2 TEXT);
+CREATE UNLOGGED TABLE unlogged1(f1 SERIAL PRIMARY KEY, f2 TEXT); -- has sequence, toast
 -- check relpersistence of an unlogged table
 SELECT relname, relkind, relpersistence FROM pg_class WHERE relname ~ '^unlogged1'
 UNION ALL
-SELECT 'toast table', t.relkind, t.relpersistence FROM pg_class r JOIN pg_class t ON t.oid = r.reltoastrelid WHERE r.relname ~ '^unlogged1'
+SELECT r.relname || ' toast table', t.relkind, t.relpersistence FROM pg_class r JOIN pg_class t ON t.oid = r.reltoastrelid WHERE r.relname ~ '^unlogged1'
 UNION ALL
-SELECT 'toast index', ri.relkind, ri.relpersistence FROM pg_class r join pg_class t ON t.oid = r.reltoastrelid JOIN pg_index i ON i.indrelid = t.oid JOIN pg_class ri ON ri.oid = i.indexrelid WHERE r.relname ~ '^unlogged1'
+SELECT r.relname || ' toast index', ri.relkind, ri.relpersistence FROM pg_class r join pg_class t ON t.oid = r.reltoastrelid JOIN pg_index i ON i.indrelid = t.oid JOIN pg_class ri ON ri.oid = i.indexrelid WHERE r.relname ~ '^unlogged1'
 ORDER BY relname;
 CREATE UNLOGGED TABLE unlogged2(f1 SERIAL PRIMARY KEY, f2 INTEGER REFERENCES unlogged1); -- foreign key
 CREATE UNLOGGED TABLE unlogged3(f1 SERIAL PRIMARY KEY, f2 INTEGER REFERENCES unlogged3); -- self-referencing foreign key
@@ -2243,22 +2482,23 @@ ALTER TABLE unlogged1 SET LOGGED;
 -- check relpersistence of an unlogged table after changing to permanent
 SELECT relname, relkind, relpersistence FROM pg_class WHERE relname ~ '^unlogged1'
 UNION ALL
-SELECT 'toast table', t.relkind, t.relpersistence FROM pg_class r JOIN pg_class t ON t.oid = r.reltoastrelid WHERE r.relname ~ '^unlogged1'
+SELECT r.relname || ' toast table', t.relkind, t.relpersistence FROM pg_class r JOIN pg_class t ON t.oid = r.reltoastrelid WHERE r.relname ~ '^unlogged1'
 UNION ALL
-SELECT 'toast index', ri.relkind, ri.relpersistence FROM pg_class r join pg_class t ON t.oid = r.reltoastrelid JOIN pg_index i ON i.indrelid = t.oid JOIN pg_class ri ON ri.oid = i.indexrelid WHERE r.relname ~ '^unlogged1'
+SELECT r.relname || ' toast index', ri.relkind, ri.relpersistence FROM pg_class r join pg_class t ON t.oid = r.reltoastrelid JOIN pg_index i ON i.indrelid = t.oid JOIN pg_class ri ON ri.oid = i.indexrelid WHERE r.relname ~ '^unlogged1'
 ORDER BY relname;
 ALTER TABLE unlogged1 SET LOGGED; -- silently do nothing
 DROP TABLE unlogged3;
 DROP TABLE unlogged2;
 DROP TABLE unlogged1;
+
 -- set unlogged
-CREATE TABLE logged1(f1 SERIAL PRIMARY KEY, f2 TEXT);
+CREATE TABLE logged1(f1 SERIAL PRIMARY KEY, f2 TEXT); -- has sequence, toast
 -- check relpersistence of a permanent table
 SELECT relname, relkind, relpersistence FROM pg_class WHERE relname ~ '^logged1'
 UNION ALL
-SELECT 'toast table', t.relkind, t.relpersistence FROM pg_class r JOIN pg_class t ON t.oid = r.reltoastrelid WHERE r.relname ~ '^logged1'
+SELECT r.relname || ' toast table', t.relkind, t.relpersistence FROM pg_class r JOIN pg_class t ON t.oid = r.reltoastrelid WHERE r.relname ~ '^logged1'
 UNION ALL
-SELECT 'toast index', ri.relkind, ri.relpersistence FROM pg_class r join pg_class t ON t.oid = r.reltoastrelid JOIN pg_index i ON i.indrelid = t.oid JOIN pg_class ri ON ri.oid = i.indexrelid WHERE r.relname ~ '^logged1'
+SELECT r.relname ||' toast index', ri.relkind, ri.relpersistence FROM pg_class r join pg_class t ON t.oid = r.reltoastrelid JOIN pg_index i ON i.indrelid = t.oid JOIN pg_class ri ON ri.oid = i.indexrelid WHERE r.relname ~ '^logged1'
 ORDER BY relname;
 CREATE TABLE logged2(f1 SERIAL PRIMARY KEY, f2 INTEGER REFERENCES logged1); -- foreign key
 CREATE TABLE logged3(f1 SERIAL PRIMARY KEY, f2 INTEGER REFERENCES logged3); -- self-referencing foreign key
@@ -2269,9 +2509,9 @@ ALTER TABLE logged1 SET UNLOGGED;
 -- check relpersistence of a permanent table after changing to unlogged
 SELECT relname, relkind, relpersistence FROM pg_class WHERE relname ~ '^logged1'
 UNION ALL
-SELECT 'toast table', t.relkind, t.relpersistence FROM pg_class r JOIN pg_class t ON t.oid = r.reltoastrelid WHERE r.relname ~ '^logged1'
+SELECT r.relname || ' toast table', t.relkind, t.relpersistence FROM pg_class r JOIN pg_class t ON t.oid = r.reltoastrelid WHERE r.relname ~ '^logged1'
 UNION ALL
-SELECT 'toast index', ri.relkind, ri.relpersistence FROM pg_class r join pg_class t ON t.oid = r.reltoastrelid JOIN pg_index i ON i.indrelid = t.oid JOIN pg_class ri ON ri.oid = i.indexrelid WHERE r.relname ~ '^logged1'
+SELECT r.relname || ' toast index', ri.relkind, ri.relpersistence FROM pg_class r join pg_class t ON t.oid = r.reltoastrelid JOIN pg_index i ON i.indrelid = t.oid JOIN pg_class ri ON ri.oid = i.indexrelid WHERE r.relname ~ '^logged1'
 ORDER BY relname;
 ALTER TABLE logged1 SET UNLOGGED; -- silently do nothing
 DROP TABLE logged3;
@@ -2404,6 +2644,9 @@ ALTER TABLE partitioned ALTER COLUMN a TYPE char(5);
 ALTER TABLE partitioned DROP COLUMN b;
 ALTER TABLE partitioned ALTER COLUMN b TYPE char(5);
 
+-- specifying storage parameters for partitioned tables is not supported
+ALTER TABLE partitioned SET (fillfactor=100);
+
 -- partitioned table cannot participate in regular inheritance
 CREATE TABLE nonpartitioned (
 	a int,
@@ -2462,6 +2705,13 @@ CREATE TABLE parent (LIKE list_parted);
 CREATE TABLE child () INHERITS (parent);
 ALTER TABLE list_parted ATTACH PARTITION child FOR VALUES IN (1);
 ALTER TABLE list_parted ATTACH PARTITION parent FOR VALUES IN (1);
+DROP TABLE child;
+-- now it should work, with a little tweak
+ALTER TABLE parent ADD CONSTRAINT check_a CHECK (a > 0);
+ALTER TABLE list_parted ATTACH PARTITION parent FOR VALUES IN (1);
+-- test insert/update, per bug #18550
+INSERT INTO parent VALUES (1);
+UPDATE parent SET a = 2 WHERE a = 1;
 DROP TABLE parent CASCADE;
 
 -- check any TEMP-ness
@@ -3070,6 +3320,23 @@ drop table attbl, atref;
 
 /* End test case for bug #17409 */
 
+/* Test case for bug #18970 */
+
+create table attbl(a int);
+create table atref(b attbl check ((b).a is not null));
+alter table attbl alter column a type numeric;  -- someday this should work
+alter table atref drop constraint atref_b_check;
+
+create statistics atref_stat on ((b).a is not null) from atref;
+alter table attbl alter column a type numeric;  -- someday this should work
+drop statistics atref_stat;
+
+create index atref_idx on atref (((b).a));
+alter table attbl alter column a type numeric;  -- someday this should work
+drop table attbl, atref;
+
+/* End test case for bug #18970 */
+
 -- Test that ALTER TABLE rewrite preserves a clustered index
 -- for normal indexes and indexes on constraints.
 create table alttype_cluster (a int);
@@ -3149,3 +3416,16 @@ drop table atown_part;
 reset role;
 drop role atown_r1;
 drop role atown_r2;
+
+-- Test altering table having publication
+create schema alter1;
+create schema alter2;
+create table alter1.t1 (a int);
+set client_min_messages = 'ERROR';
+create publication pub1 for table alter1.t1, tables in schema alter2;
+reset client_min_messages;
+alter table alter1.t1 set schema alter2;
+\d+ alter2.t1
+drop publication pub1;
+drop schema alter1 cascade;
+drop schema alter2 cascade;

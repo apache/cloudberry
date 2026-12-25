@@ -8,9 +8,9 @@
 */
 /* items in this file should be ordered */
 		"allow_dml_directory_table",
+		"allow_in_place_tablespaces",
 		"allow_segment_DML",
 		"allow_system_table_mods",
-		"allow_in_place_tablespaces",
 		"array_nulls",
 		"backtrace_functions",
 		"bytea_output",
@@ -106,6 +106,7 @@
 		"gp_resgroup_memory_policy_auto_fixed_mem",
 		"gp_resqueue_memory_policy_auto_fixed_mem",
 		"gp_resqueue_print_operator_memory_limits",
+		"gp_runtime_filter_min_reject_pct",
 		"gp_select_invisible",
 		"gp_sessionstate_loglevel",
 		"gp_snapshotadd_timeout",

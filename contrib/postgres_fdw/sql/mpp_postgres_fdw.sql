@@ -135,3 +135,36 @@ explain (costs off) select count(*) from fs1, fs2 where fs1.a = fs2.a and fs1.gp
 select count(*) from fs1,fs2 where fs1.a = fs2.a and fs1.gp_foreign_server = fs2.gp_foreign_server;
 
 reset enable_parallel;
+
+---------------------------------------------------------------------------
+-- postgres_fdw.application_name must reach the remote connections of every
+-- QE, including those of a gang created after SET, such as the one running
+-- a foreign scan below a Redistribute Motion.  Reconnect first so that no
+-- reader gang from earlier queries is reused.
+---------------------------------------------------------------------------
+\c
+CREATE VIEW fdw_appname_rv AS SELECT current_setting('application_name') AS app;
+DO $d$
+BEGIN
+EXECUTE $$CREATE SERVER fdw_appname_loopback FOREIGN DATA WRAPPER postgres_fdw
+            OPTIONS (dbname '$$||current_database()||$$',
+                     port '$$||current_setting('port')||$$'
+            )$$;
+END;
+$d$;
+CREATE USER MAPPING FOR CURRENT_USER SERVER fdw_appname_loopback;
+CREATE FOREIGN TABLE fdw_appname_ft (app text)
+    SERVER fdw_appname_loopback
+    OPTIONS (schema_name 'public', table_name 'fdw_appname_rv', mpp_execute 'all segments');
+CREATE TABLE fdw_appname_lt (app text) DISTRIBUTED BY (app);
+
+SET postgres_fdw.application_name = 'fdw_appname_test';
+INSERT INTO fdw_appname_lt SELECT app FROM fdw_appname_ft;
+SELECT app, count(*) FROM fdw_appname_lt GROUP BY app;
+RESET postgres_fdw.application_name;
+
+DROP TABLE fdw_appname_lt;
+DROP FOREIGN TABLE fdw_appname_ft;
+DROP USER MAPPING FOR CURRENT_USER SERVER fdw_appname_loopback;
+DROP SERVER fdw_appname_loopback;
+DROP VIEW fdw_appname_rv;

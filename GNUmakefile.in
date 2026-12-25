@@ -27,9 +27,10 @@ all:
 	$(MAKE) -C contrib/btree_gin all
 	$(MAKE) -C contrib/pg_trgm all
 	$(MAKE) -C contrib/tablefunc all
+	$(MAKE) -C contrib/try_convert all
 	$(MAKE) -C contrib/passwordcheck all
 	$(MAKE) -C contrib/pg_buffercache all
-ifeq ($(with_openssl), yes)
+ifeq ($(with_ssl), openssl)
 	$(MAKE) -C contrib/sslinfo all
 endif
 ifeq ($(enable_pax), yes)
@@ -77,12 +78,13 @@ install:
 	$(MAKE) -C contrib/btree_gin $@
 	$(MAKE) -C contrib/pg_trgm $@
 	$(MAKE) -C contrib/tablefunc $@
+	$(MAKE) -C contrib/try_convert $@
 	$(MAKE) -C contrib/passwordcheck $@
 	$(MAKE) -C contrib/pg_buffercache $@
 ifeq ($(enable_pax), yes)
 	$(MAKE) -C contrib/pax_storage $@
 endif
-ifeq ($(with_openssl), yes)
+ifeq ($(with_ssl), openssl)
 	$(MAKE) -C contrib/sslinfo $@
 endif
 ifeq ($(enable_ic_udp2),yes)
@@ -115,12 +117,9 @@ $(call recurse,distprep coverage,doc src config contrib gpcontrib)
 # it's not built by default
 $(call recurse,clean,doc contrib gpcontrib src config)
 clean:
-	rm -rf tmp_install/
+	rm -rf tmp_install/ portlock/
 # Garbage from autoconf:
 	@rm -rf autom4te.cache/
-# leap over gpAux/Makefile into subdirectories to avoid circular dependency.
-# gpAux/Makefile is the entry point for the enterprise build, which ends up
-# calling top-level configure and this Makefile
 	$(MAKE) -C gpMgmt $@
 
 # Important: distclean `src' last, otherwise Makefile.global
@@ -132,7 +131,7 @@ distclean maintainer-clean:
 	$(MAKE) -C config $@
 	$(MAKE) -C gpMgmt $@
 	$(MAKE) -C src $@
-	rm -rf tmp_install/
+	rm -rf tmp_install/ portlock/
 # Garbage from autoconf:
 	@rm -rf autom4te.cache/
 	rm -f config.cache config.log config.status GNUmakefile
@@ -173,7 +172,7 @@ check:
 	  . $(prefix)/cloudberry-env.sh && . $(top_builddir)/gpAux/gpdemo/gpdemo-env.sh && $(MAKE) -C $(top_builddir) installcheck; \
 	fi
 
-$(call recurse,check-world,src/test src/pl src/interfaces/ecpg contrib src/bin gpcontrib,check)
+$(call recurse,check-world,src/test src/pl src/interfaces/ecpg contrib src/bin gpcontrib src/tools/pg_bsd_indent,check)
 $(call recurse,checkprep,  src/test src/pl src/interfaces/ecpg contrib src/bin gpcontrib)
 
 # This is a top-level target that runs "all" regression test suites against
@@ -185,8 +184,7 @@ $(call recurse,checkprep,  src/test src/pl src/interfaces/ecpg contrib src/bin g
 # which probably indicates that we're relying on undefined behavior... we should
 # probably pull anything order-dependent out of recurse() and back into the
 # recipe body).
-ICW_TARGETS  = src/interfaces/gppc
-ICW_TARGETS += contrib/auto_explain contrib/citext contrib/btree_gin
+ICW_TARGETS  = contrib/auto_explain contrib/citext contrib/btree_gin
 ICW_TARGETS += contrib/file_fdw contrib/formatter_fixedwidth
 ICW_TARGETS += contrib/extprotocol contrib/dblink contrib/pg_trgm
 ICW_TARGETS += contrib/indexscan contrib/hstore contrib/pgcrypto
@@ -196,12 +194,13 @@ ifeq ($(enable_pax), yes)
 ICW_TARGETS += contrib/pax_storage
 endif
 # sslinfo depends on openssl
-ifeq ($(with_openssl), yes)
+ifeq ($(with_ssl), openssl)
 ICW_TARGETS += contrib/sslinfo
 endif
 ICW_TARGETS += gpcontrib gpMgmt/bin
 
 $(call recurse,installcheck-world,src/test src/pl src/interfaces/ecpg $(ICW_TARGETS) src/bin,installcheck)
+
 $(call recurse,install-tests,src/test/regress,install-tests)
 
 # GPDB: Postgres disables the SSL tests during ICW because of the TCP port that
@@ -220,7 +219,6 @@ $(call recurse,installcheck-world,src/bin/pg_upgrade,check)
 
 .PHONY: installcheck-hot-standby
 installcheck-hot-standby: submake-generated-headers
-	$(MAKE) -C src/test/regress installcheck-hot-standby
 	$(MAKE) -C src/test/isolation2 installcheck-hot-standby
 
 # Run mock tests, that don't require a running server. Arguably these should

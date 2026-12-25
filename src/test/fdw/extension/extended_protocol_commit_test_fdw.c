@@ -106,6 +106,7 @@ extended_protocol_commit_test_fdw_GetForeignPaths(PlannerInfo *root, RelOptInfo 
 													   0,
 													   0,
 													   0,
+													   0,
 													   NIL,
 													   NULL,
 													   NULL,

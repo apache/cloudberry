@@ -75,6 +75,8 @@ static bool try_redistribute(PlannerInfo *root, CdbpathMfjRel *g,
 
 static SplitUpdatePath *make_splitupdate_path(PlannerInfo *root, Path *subpath, Index rti);
 
+static SplitMergePath *make_split_merge_path(PlannerInfo *root, Path *subpath, List* resultRelations, List *mergeActionLists, bool hasSplitUpdate);
+
 static bool can_elide_explicit_motion(PlannerInfo *root, Index rti, Path *subpath, GpPolicy *policy);
 /*
  * cdbpath_cost_motion
@@ -164,6 +166,8 @@ cdbpath_cost_motion(PlannerInfo *root, CdbMotionPath *motionpath)
 	 */
 	if(CdbPathLocus_IsReplicated(motionlocus) && mot_parallel > 0)
 		motioncost *= mot_parallel;
+
+	motionpath->path.disabled_nodes = subpath->disabled_nodes;
 
 	motionpath->path.total_cost = motioncost + subpath->total_cost;
 	motionpath->path.startup_cost = subpath->startup_cost;
@@ -314,6 +318,7 @@ cdbpath_create_motion_path(PlannerInfo *root,
 
 			/* Costs, etc, are same as subpath. */
 			pathnode->path.startup_cost = subpath->total_cost;
+			pathnode->path.disabled_nodes = subpath->disabled_nodes;
 			pathnode->path.total_cost = subpath->total_cost;
 			pathnode->path.memory = subpath->memory;
 			pathnode->path.motionHazard = subpath->motionHazard;
@@ -365,6 +370,7 @@ cdbpath_create_motion_path(PlannerInfo *root,
 
 			/* Costs, etc, are same as subpath. */
 			pathnode->path.startup_cost = subpath->total_cost;
+			pathnode->path.disabled_nodes = subpath->disabled_nodes;
 			pathnode->path.total_cost = subpath->total_cost;
 			pathnode->path.memory = subpath->memory;
 			pathnode->path.motionHazard = subpath->motionHazard;
@@ -579,6 +585,7 @@ cdbpath_create_motion_path(PlannerInfo *root,
         newSubqueryScanPath = create_subqueryscan_path(root,
                                                        subqueryScanPath->path.parent,
                                                        motionPath,
+													   false,
                                                        subqueryScanPath->path.pathkeys,
                                                        locus,
                                                        subqueryScanPath->required_outer);
@@ -1107,11 +1114,11 @@ cdbpath_match_preds_to_both_distkeys(PlannerInfo *root,
 			/* Skip predicate if neither side matches inner distkey item. */
 			if (inner_dk != outer_dk)
 			{
-				ListCell   *i;
+				ListCell   *k;
 
-				foreach(i, inner_dk->dk_eclasses)
+				foreach(k, inner_dk->dk_eclasses)
 				{
-					EquivalenceClass *inner_ec = (EquivalenceClass *) lfirst(i);
+					EquivalenceClass *inner_ec = (EquivalenceClass *) lfirst(k);
 
 					if (inner_ec != rinfo->left_ec && inner_ec != rinfo->right_ec)
 					{
@@ -1466,6 +1473,7 @@ cdbpath_motion_for_join(PlannerInfo *root,
 			outer.ok_to_replicate = false;
 			break;
 		case JOIN_RIGHT:
+		case JOIN_RIGHT_ANTI:
 			inner.ok_to_replicate = false;
 			break;
 		case JOIN_FULL:
@@ -2780,6 +2788,88 @@ create_split_update_path(PlannerInfo *root, Index rti, GpPolicy *policy, Path *s
 	return subpath;
 }
 
+
+Path *
+create_motion_path_for_merge(PlannerInfo *root, List *resultRelations, GpPolicy *policy, List *mergeActionLists, Path *subpath)
+{
+	GpPolicyType	policyType = policy->ptype;
+	CdbPathLocus	targetLocus;
+	RelOptInfo	   *rel;
+	ListCell	   *lc, *l;
+	bool			need_split_merge = false;
+
+	if (policyType == POLICYTYPE_PARTITIONED)
+	{
+		/*
+		 * If merge contain CMD_INSERT, we need split merge to let new
+		 * insert tuple redistributed to correct segment. If merge has
+		 * UPDATE that modifies distribution key, we also need split merge
+		 * to handle the DELETE+INSERT split.
+		 */
+		foreach(l, mergeActionLists)
+		{
+			List *mergeActionList = lfirst(l);
+			foreach(lc, mergeActionList)
+			{
+				MergeAction *action = lfirst(lc);
+				if (action->commandType == CMD_INSERT)
+					need_split_merge = true;
+			}
+		}
+		if (root->merge_need_split_update)
+			need_split_merge = true;
+
+		if (need_split_merge)
+		{
+			if (root->simple_rel_array[linitial_int(resultRelations)])
+				rel = root->simple_rel_array[linitial_int(resultRelations)];
+			else
+				rel = build_simple_rel(root, linitial_int(resultRelations), NULL /*parent*/);
+			targetLocus = cdbpathlocus_from_baserel(root, rel, 0);
+
+			subpath = (Path *) make_split_merge_path(root, subpath, resultRelations, mergeActionLists, root->merge_need_split_update);
+			subpath = cdbpath_create_explicit_motion_path(root,
+														subpath,
+														targetLocus);
+		}
+		else
+		{
+			
+			if (can_elide_explicit_motion(root, linitial_int(resultRelations), subpath, policy))
+				return subpath;
+			else
+			{
+				CdbPathLocus_MakeStrewn(&targetLocus, policy->numsegments, 0);
+				subpath = cdbpath_create_explicit_motion_path(root,
+															subpath,
+															targetLocus);
+			}
+		}
+	}
+	else if (policyType == POLICYTYPE_ENTRY)
+	{
+		/* Master-only table */
+		CdbPathLocus_MakeEntry(&targetLocus);
+		subpath = cdbpath_create_motion_path(root, subpath, NIL, false, targetLocus);
+	}
+	else if (policyType == POLICYTYPE_REPLICATED)
+	{
+		/*
+		 * The statement that insert/update/delete on replicated table has to
+		 * be dispatched to each segment and executed on each segment. Thus
+		 * the targetlist cannot contain volatile functions. MERGE action
+		 * expressions (WHEN conditions, SET and VALUES) are kept in
+		 * mergeActionLists, not in the subpath targetlist, so check them too.
+		 */
+		if (contain_volatile_functions((Node *) (subpath->pathtarget->exprs)) ||
+			contain_volatile_functions((Node *) mergeActionLists))
+			elog(ERROR, "could not devise a plan.");
+	}
+	else
+		elog(ERROR, "unrecognized policy type %u", policyType);
+	return subpath;
+}
+
 /*
  * turn_volatile_seggen_to_singleqe
  *
@@ -2842,6 +2932,58 @@ turn_volatile_seggen_to_singleqe(PlannerInfo *root, Path *path, Node *node)
 		return path;
 }
 
+static SplitMergePath *
+make_split_merge_path(PlannerInfo *root, Path *subpath, List *resultRelations, List *mergeActionLists, bool hasSplitUpdate)
+{
+	PathTarget		*splitMergePathTarget;
+	SplitMergePath	*splitmergepath;
+
+	splitMergePathTarget = copy_pathtarget(subpath->pathtarget);
+
+	/*
+	 * Same restriction as SplitUpdate: updating a distribution key
+	 * is not allowed when the target relation has update triggers.
+	 */
+	if (hasSplitUpdate)
+	{
+		RangeTblEntry *rte = rt_fetch(root->parse->resultRelation,
+									  root->parse->rtable);
+		if (has_update_triggers(rte->relid, true))
+			ereport(ERROR,
+					(errcode(ERRCODE_GP_FEATURE_NOT_YET),
+					 errmsg("UPDATE on distributed key column not allowed on relation with update triggers")));
+	}
+
+	/* When hasSplitUpdate, add DMLAction column for split UPDATE handling */
+	if (hasSplitUpdate)
+	{
+		DMLActionExpr *actionExpr = makeNode(DMLActionExpr);
+		add_column_to_pathtarget(splitMergePathTarget, (Expr *) actionExpr, 0);
+	}
+
+	/* populate information generated above into splitmerge node */
+	splitmergepath = makeNode(SplitMergePath);
+	splitmergepath->path.pathtype = T_SplitMerge;
+	splitmergepath->path.parent = subpath->parent;
+	splitmergepath->path.pathtarget = splitMergePathTarget;
+	splitmergepath->path.param_info = NULL;
+	splitmergepath->path.parallel_aware = false;
+	splitmergepath->path.parallel_safe = subpath->parallel_safe;
+	splitmergepath->path.parallel_workers = subpath->parallel_workers;
+	splitmergepath->path.rows = 2 * subpath->rows;
+	splitmergepath->path.startup_cost = subpath->startup_cost;
+	splitmergepath->path.disabled_nodes = subpath->disabled_nodes;
+	splitmergepath->path.total_cost = subpath->total_cost;
+	splitmergepath->path.pathkeys = subpath->pathkeys;
+	splitmergepath->path.locus = subpath->locus;
+	splitmergepath->subpath = subpath;
+	splitmergepath->resultRelations = resultRelations;
+	splitmergepath->mergeActionLists = mergeActionLists;
+	splitmergepath->hasSplitUpdate = hasSplitUpdate;
+
+	return splitmergepath;
+}
+
 static SplitUpdatePath *
 make_splitupdate_path(PlannerInfo *root, Path *subpath, Index rti)
 {
@@ -2892,6 +3034,7 @@ make_splitupdate_path(PlannerInfo *root, Path *subpath, Index rti)
 	splitupdatepath->path.parallel_workers = subpath->parallel_workers;
 	splitupdatepath->path.rows = 2 * subpath->rows;
 	splitupdatepath->path.startup_cost = subpath->startup_cost;
+	splitupdatepath->path.disabled_nodes = subpath->disabled_nodes;
 	splitupdatepath->path.total_cost = subpath->total_cost;
 	splitupdatepath->path.pathkeys = subpath->pathkeys;
 	splitupdatepath->path.locus = subpath->locus;
@@ -3111,6 +3254,7 @@ cdbpath_motion_for_parallel_join(PlannerInfo *root,
 		case JOIN_UNIQUE_OUTER:
 		case JOIN_UNIQUE_INNER:
 		case JOIN_RIGHT:
+		case JOIN_RIGHT_ANTI:
 		case JOIN_FULL:
 			outer.ok_to_replicate = false;
 			inner.ok_to_replicate = false;
@@ -3163,7 +3307,7 @@ cdbpath_motion_for_parallel_join(PlannerInfo *root,
 			 */
 			if (outerParallel > 1)
 			{
-				int segs = cdbcomponent_get_maxdbid();
+				int segs = cdbcomponent_get_maxdbid(false);
 				int parallel_bits = pg_leftmost_one_pos32(outerParallel) + 1;
 				int seg_bits = pg_leftmost_one_pos32(segs) + 1;
 				if (parallel_bits + seg_bits > 16)
@@ -3207,7 +3351,7 @@ cdbpath_motion_for_parallel_join(PlannerInfo *root,
 			outer.ok_to_replicate = false;
 			if (innerParallel > 1)
 			{
-				int segs = cdbcomponent_get_maxdbid();
+				int segs = cdbcomponent_get_maxdbid(false);
 				int parallel_bits = pg_leftmost_one_pos32(innerParallel) + 1;
 				int seg_bits = pg_leftmost_one_pos32(segs) + 1;
 				if (parallel_bits + seg_bits > 16)

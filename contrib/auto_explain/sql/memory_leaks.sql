@@ -48,6 +48,11 @@ $$;
 -- by more than 10 MB.
 SELECT abs(get_executor_mem(50000) - get_executor_mem(1000)) < 10000;
 
+-- Planning the body of the function at its first call must not be charged
+-- to the executor memory of the calling query. GPORCA used to allocate its
+-- 10 MB log buffer there.
+SELECT get_executor_mem(1000) < 5000;
+
 -- clean
 DROP FUNCTION get_executor_mem(calls_num int);
 DROP SCHEMA auto_explain_mem_leak_test;

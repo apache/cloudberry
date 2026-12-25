@@ -229,3 +229,156 @@ SELECT gp_inject_fault('collate_locale_os_lookup', 'reset', dbid) from gp_segmen
  Success:        
 (1 row)
 
+
+--
+-- ALTER DATABASE ... REFRESH COLLATION VERSION and ALTER COLLATION ...
+-- REFRESH VERSION must refresh the version recorded on the segments too.
+-- Each node records the version of its own library; one left stale keeps
+-- warning about a mismatch.
+--
+-- The versions depend on the host's C library, so only show whether the
+-- coordinator or any segment still has the made-up stale version.
+--
+CREATE DATABASE refresh_collver_db TEMPLATE template0 LOCALE '@gp_syslocale@';
+CREATE
+CREATE COLLATION refresh_collver_coll (locale = '@gp_syslocale@');
+CREATE
+CREATE VIEW refresh_collver_state AS SELECT 'database' AS object, (SELECT datcollversion = '0.1' FROM pg_database WHERE datname = 'refresh_collver_db') AS coordinator_stale, (SELECT count(*) > 0 FROM gp_dist_random('pg_database') WHERE datname = 'refresh_collver_db' AND datcollversion = '0.1') AS segments_stale UNION ALL SELECT 'collation', (SELECT collversion = '0.1' FROM pg_collation WHERE collname = 'refresh_collver_coll'), (SELECT count(*) > 0 FROM gp_dist_random('pg_collation') WHERE collname = 'refresh_collver_coll' AND collversion = '0.1');
+CREATE
+
+-- Make the recorded versions stale on every node, as an upgrade of the C
+-- library would.  Ignored, so that the output doesn't depend on the number
+-- of segments.
+-- start_ignore
+*U: SET allow_system_table_mods = true;
+SET
+
+SET
+
+SET
+
+SET
+*U: UPDATE pg_database SET datcollversion = '0.1' WHERE datname = 'refresh_collver_db';
+UPDATE 1
+
+UPDATE 1
+
+UPDATE 1
+
+UPDATE 1
+*U: UPDATE pg_collation SET collversion = '0.1' WHERE collname = 'refresh_collver_coll';
+UPDATE 1
+
+UPDATE 1
+
+UPDATE 1
+
+UPDATE 1
+-- end_ignore
+SELECT * FROM refresh_collver_state ORDER BY object;
+ object    | coordinator_stale | segments_stale 
+-----------+-------------------+----------------
+ collation | t                 | t              
+ database  | t                 | t              
+(2 rows)
+
+-- The notices show the versions; keep them out of the output.
+SET client_min_messages = warning;
+SET
+ALTER DATABASE refresh_collver_db REFRESH COLLATION VERSION;
+ALTER
+ALTER COLLATION refresh_collver_coll REFRESH VERSION;
+ALTER
+SELECT * FROM refresh_collver_state ORDER BY object;
+ object    | coordinator_stale | segments_stale 
+-----------+-------------------+----------------
+ collation | f                 | f              
+ database  | f                 | f              
+(2 rows)
+
+-- Segments left stale by an earlier coordinator-only refresh are fixed too.
+-- start_ignore
+*U: UPDATE pg_database SET datcollversion = '0.1' WHERE datname = 'refresh_collver_db';
+UPDATE 1
+
+UPDATE 1
+
+UPDATE 1
+
+UPDATE 1
+*U: UPDATE pg_collation SET collversion = '0.1' WHERE collname = 'refresh_collver_coll';
+UPDATE 1
+
+UPDATE 1
+
+UPDATE 1
+
+UPDATE 1
+-- end_ignore
+SET allow_system_table_mods = true;
+SET
+UPDATE pg_database SET datcollversion = pg_database_collation_actual_version(oid) WHERE datname = 'refresh_collver_db';
+UPDATE 1
+UPDATE pg_collation SET collversion = pg_collation_actual_version(oid) WHERE collname = 'refresh_collver_coll';
+UPDATE 1
+RESET allow_system_table_mods;
+RESET
+SELECT * FROM refresh_collver_state ORDER BY object;
+ object    | coordinator_stale | segments_stale 
+-----------+-------------------+----------------
+ collation | f                 | t              
+ database  | f                 | t              
+(2 rows)
+ALTER DATABASE refresh_collver_db REFRESH COLLATION VERSION;
+ALTER
+ALTER COLLATION refresh_collver_coll REFRESH VERSION;
+ALTER
+SELECT * FROM refresh_collver_state ORDER BY object;
+ object    | coordinator_stale | segments_stale 
+-----------+-------------------+----------------
+ collation | f                 | f              
+ database  | f                 | f              
+(2 rows)
+
+-- A rolled back refresh is rolled back on the segments too.
+-- start_ignore
+*U: UPDATE pg_database SET datcollversion = '0.1' WHERE datname = 'refresh_collver_db';
+UPDATE 1
+
+UPDATE 1
+
+UPDATE 1
+
+UPDATE 1
+*U: UPDATE pg_collation SET collversion = '0.1' WHERE collname = 'refresh_collver_coll';
+UPDATE 1
+
+UPDATE 1
+
+UPDATE 1
+
+UPDATE 1
+-- end_ignore
+BEGIN;
+BEGIN
+ALTER DATABASE refresh_collver_db REFRESH COLLATION VERSION;
+ALTER
+ALTER COLLATION refresh_collver_coll REFRESH VERSION;
+ALTER
+ROLLBACK;
+ROLLBACK
+SELECT * FROM refresh_collver_state ORDER BY object;
+ object    | coordinator_stale | segments_stale 
+-----------+-------------------+----------------
+ collation | t                 | t              
+ database  | t                 | t              
+(2 rows)
+
+RESET client_min_messages;
+RESET
+DROP VIEW refresh_collver_state;
+DROP
+DROP COLLATION refresh_collver_coll;
+DROP
+DROP DATABASE refresh_collver_db;
+DROP

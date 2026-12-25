@@ -77,6 +77,15 @@ def test_installed_packages(host):
         assert pkg.is_installed
 
 
+def test_xerces_c(host):
+    """
+    Xerces-C is built from source, so that the DEB can ship it instead of
+    depending on the distribution's older version, which has known CVEs.
+    """
+    assert host.file("/usr/local/xerces-c/include/xercesc/util/XercesVersion.hpp").exists
+    assert host.file("/usr/local/xerces-c/lib/libxerces-c-3.3.so").exists
+
+
 def test_user_gpadmin_exists(host):
     """
     Test if the gpadmin user exists and is configured properly.
@@ -126,3 +135,16 @@ def test_locale_generated(host):
     locale = host.run("locale -a | grep en_US.utf8")
     assert locale.exit_status == 0
     assert "en_US.utf8" in locale.stdout
+
+
+def test_meson_and_ninja(host):
+    """
+    Test if meson and ninja are installed, with a ninja new enough
+    (1.10 or later) for the build.ninja meson generates.
+    """
+    meson = host.run("meson --version")
+    assert meson.exit_status == 0
+    ninja = host.run("ninja --version")
+    assert ninja.exit_status == 0
+    version = tuple(int(n) for n in ninja.stdout.strip().split(".")[:2])
+    assert version >= (1, 10)

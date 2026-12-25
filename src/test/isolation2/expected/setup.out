@@ -89,6 +89,14 @@ CREATE
 create or replace function wait_until_all_segments_synchronized() returns text as $$ begin for i in 1..6000 loop if (select count(*) = 0 from gp_segment_configuration where content != -1 and mode != 's') then return 'OK'; /* in func */ end if; /* in func */ perform pg_sleep(0.1); /* in func */ perform gp_request_fts_probe_scan(); /* in func */ end loop; /* in func */ return 'Fail'; /* in func */ end; /* in func */ $$ language plpgsql;
 CREATE
 
+-- VACUUM can only advance relfrozenxid, and drop AWAITING_DROP AO segment files,
+-- up to the cluster-wide oldest (distributed) xmin, so any concurrent
+-- transaction, even in another database, changes what it does. Tests that
+-- check the results of VACUUM can call this to wait until no other backend
+-- holds an xid or a snapshot.
+create or replace function wait_for_no_concurrent_xacts() returns void as $$ declare n int; /* in func */ begin for i in 1..600 loop perform pg_stat_clear_snapshot(); /* in func */ select count(*) into n from pg_stat_activity where pid <> pg_backend_pid() and (backend_xid is not null or backend_xmin is not null); /* in func */ exit when n = 0; /* in func */ perform pg_sleep(0.1); /* in func */ end loop; /* in func */ end; /* in func */ $$ language plpgsql;
+CREATE
+
 CREATE OR REPLACE FUNCTION is_query_waiting_for_syncrep(iterations int, check_query text) RETURNS bool AS $$ for i in range(iterations): results = plpy.execute("SELECT gp_execution_segment() AS content, query, wait_event\ FROM gp_dist_random('pg_stat_activity')\ WHERE gp_execution_segment() = 1 AND\ query = '%s' AND\ wait_event = 'SyncRep'" % check_query ) if results: return True return False $$ LANGUAGE plpython3u VOLATILE;
 CREATE
 
@@ -166,3 +174,6 @@ CREATE
 -- sequences start/end based on the concurrency level (see AOSegmentGet_startHeapBlock())
 CREATE OR REPLACE FUNCTION populate_pages(relname text, value int, upto tid) RETURNS VOID AS $$ /* in func */ DECLARE curtid tid; /* in func */ BEGIN /* in func */ LOOP /* in func */ EXECUTE format('INSERT INTO %I VALUES($1) RETURNING ctid', relname) INTO curtid USING value; /* in func */ EXIT WHEN curtid > upto; /* in func */ END LOOP; /* in func */ END; $$ /* in func */ LANGUAGE PLPGSQL;
 CREATE
+
+GRANT ALL ON SCHEMA public TO public;
+GRANT

@@ -56,6 +56,19 @@
 #include "nodes/nodeFuncs.h"
 #include "nodes/pathnodes.h"
 #include "nodes/pg_list.h"
+#include "parser/parse_relation.h"
+
+/*
+ * Is path1 cheaper than path2?  The number of disabled nodes trumps the cost,
+ * as in compare_path_costs().
+ */
+static inline bool
+aqumv_path_cheaper(Path *path1, Path *path2)
+{
+	if (path1->disabled_nodes != path2->disabled_nodes)
+		return path1->disabled_nodes < path2->disabled_nodes;
+	return path1->total_cost < path2->total_cost;
+}
 
 static bool aqumv_process_from_quals(Node *query_quals, Node *mv_quals, List** post_quals);
 
@@ -372,7 +385,14 @@ answer_query_using_materialized_views(PlannerInfo *root, AqumvContext aqumv_cont
 		}
 		else if (parse->hasAggs && viewQuery->hasAggs)
 		{
-			/* Both don't have group by. */
+			/*
+			 * Both have no GROUP BY here (viewQuery's is declined below):
+			 * the tlist is replaced by plain Vars on the MV's columns,
+			 * which cannot carry GROUP BY entries.
+			 */
+			if (viewQuery->groupClause != NIL)
+				continue;
+
 			{
 			if (parse->hasDistinctOn ||
 				parse->distinctClause != NIL ||
@@ -575,7 +595,8 @@ answer_query_using_materialized_views(PlannerInfo *root, AqumvContext aqumv_cont
 		 * The STD_FUZZ_FACTOR is used to reduce paths of a rel, and keep the significantly ones.
 		 * But in AQUMV, we always have only one best path of rel at the last to compare.
 		 */
-		if (mv_final_rel->cheapest_total_path->total_cost < current_rel->cheapest_total_path->total_cost)
+		if (aqumv_path_cheaper(mv_final_rel->cheapest_total_path,
+							   current_rel->cheapest_total_path))
 		{
 			root->parse = viewQuery;
 			root->processed_tlist = subroot->processed_tlist;
@@ -1213,6 +1234,43 @@ answer_query_using_materialized_views_for_join(PlannerInfo *root, AqumvContext a
 			viewQuery->targetList = new_tlist;
 		}
 
+		/*
+		 * ORDER BY expressions outside the MV's SELECT list existed only as
+		 * resjunk tlist entries, which the new tlist drops: decline the MV.
+		 */
+		if (viewQuery->sortClause != NIL)
+		{
+			ListCell   *slc;
+			bool		sort_refs_missing = false;
+
+			foreach(slc, viewQuery->sortClause)
+			{
+				SortGroupClause *sgc = lfirst_node(SortGroupClause, slc);
+				ListCell   *tlc;
+				bool		found = false;
+
+				foreach(tlc, viewQuery->targetList)
+				{
+					TargetEntry *tle = lfirst_node(TargetEntry, tlc);
+
+					if (tle->ressortgroupref == sgc->tleSortGroupRef)
+					{
+						found = true;
+						break;
+					}
+				}
+
+				if (!found)
+				{
+					sort_refs_missing = true;
+					break;
+				}
+			}
+
+			if (sort_refs_missing)
+				continue;
+		}
+
 		/* Create new RTE for the MV. */
 		mvrte = makeNode(RangeTblEntry);
 		mvrte->rtekind = RTE_RELATION;
@@ -1241,6 +1299,7 @@ answer_query_using_materialized_views_for_join(PlannerInfo *root, AqumvContext a
 		}
 
 		viewQuery->rtable = list_make1(mvrte);
+		addRTEPermissionInfo(&viewQuery->rteperminfos, mvrte);
 		viewQuery->jointree = makeFromExpr(list_make1(makeNode(RangeTblRef)), NULL);
 		((RangeTblRef *) linitial(viewQuery->jointree->fromlist))->rtindex = 1;
 
@@ -1300,12 +1359,13 @@ answer_query_using_materialized_views_for_join(PlannerInfo *root, AqumvContext a
 		{
 			standard_qp_extra *qp = (standard_qp_extra *) aqumv_context->qp_extra;
 			qp->activeWindows = NIL;
-			qp->groupClause = NIL;
+			qp->gset_data = NULL;
 		}
 		mv_final_rel = query_planner(subroot, qp_callback, aqumv_context->qp_extra);
 
 		/* Cost-based decision: use MV only if cheaper. */
-		if (mv_final_rel->cheapest_total_path->total_cost < current_rel->cheapest_total_path->total_cost)
+		if (aqumv_path_cheaper(mv_final_rel->cheapest_total_path,
+							   current_rel->cheapest_total_path))
 		{
 			root->parse = viewQuery;
 			root->processed_tlist = subroot->processed_tlist;

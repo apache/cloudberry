@@ -29,7 +29,7 @@ test_parallel_retrieve_cursor_extended_query_error: test_parallel_retrieve_curso
 	$(CC) $(CPPFLAGS) $(rpath) -I$(top_builddir)/src/interfaces/libpq -L$(GPHOME)/lib -L$(top_builddir)/src/interfaces/libpq  -o $@ $< -lpq
 
 pg_regress.o:
-	$(MAKE) -C $(top_builddir)/src/test/regress pg_regress.o
+	$(MAKE) -C $(top_builddir)/src/test/regress install
 	rm -f $@ && $(LN_S) $(top_builddir)/src/test/regress/pg_regress.o .
 
 gpstringsubs.pl:
@@ -81,14 +81,34 @@ installcheck-isolation2: install
 installcheck-isolation2-crash: install
 	$(pg_isolation2_regress_installcheck) --init-file=$(top_builddir)/src/test/regress/init_file --init-file=./init_file_isolation2 --schedule=$(srcdir)/isolation2_crash_schedule
 
+installcheck-ic-proxy: install
+ifeq ($(findstring gp_interconnect_type=proxy,$(PGOPTIONS)),gp_interconnect_type=proxy)
+	$(pg_isolation2_regress_installcheck) $(EXTRA_REGRESS_OPTS) --init-file=$(top_builddir)/src/test/regress/init_file --init-file=./init_file_isolation2 --bindir='$(bindir)' --inputdir=$(srcdir) --schedule=$(srcdir)/isolation2_ic_proxy_schedule
+endif
+
 installcheck-parallel-retrieve-cursor: install
 	$(pg_isolation2_regress_installcheck) $(EXTRA_REGRESS_OPTS) --init-file=$(top_builddir)/src/test/regress/init_file --init-file=./init_file_parallel_retrieve_cursor --bindir='$(bindir)' --inputdir=$(srcdir) --dbname=isolation2parallelretrcursor --schedule=$(srcdir)/parallel_retrieve_cursor_schedule
 
 # Add a new rule for running installcheck with parallel mode enabled.
+# Cloudberry: as in src/test/regress, plans are ignored: parallel plans differ
+# in shape (Parallel Append, more segments in the Gather Motion) and the
+# expected files are shared with the non-parallel run.  The tables here are
+# far below the default min_parallel_*_size thresholds, so, as in regress,
+# those are set to 0, or hardly any query would get a parallel plan.
+#
+# Tests that cannot pass with parallel plans, as they count processes:
+# - pg_locks_segment expects exactly one backend on segment 0 waiting for
+#   the lock; a parallel scan has two, and pg_locks shows a row for each.
+# - gp_terminate_mpp_backends expects the next query to hit the killed
+#   writer gang; a parallel plan also starts new reader QEs, which wait
+#   for the missing writer and fail with "reader could not find writer
+#   proc entry" instead.
+CBDB_PARALLEL_EXCLUDED_TESTS = pg_locks_segment gp_terminate_mpp_backends
+
 installcheck-cbdb-parallel: install
 	(\
-	export PGOPTIONS='-c optimizer=off -c enable_parallel=true'; \
-	$(pg_isolation2_regress_installcheck) --init-file=$(top_builddir)/src/test/regress/init_file --init-file=./init_file_isolation2 --schedule=$(srcdir)/isolation2_schedule \
+	export PGOPTIONS='-c optimizer=off -c enable_parallel=true -c min_parallel_table_scan_size=0 -c min_parallel_index_scan_size=0'; \
+	$(pg_isolation2_regress_installcheck) --init-file=$(top_builddir)/src/test/regress/init_file --init-file=./init_file_isolation2 --schedule=$(srcdir)/isolation2_schedule --ignore-plans --exclude-tests='$(CBDB_PARALLEL_EXCLUDED_TESTS)' \
 	)
 
 installcheck-hot-standby: install

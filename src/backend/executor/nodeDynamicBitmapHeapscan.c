@@ -162,7 +162,7 @@ initNextTableToScan(DynamicBitmapHeapScanState *node)
 	 * FIXME: should we use execute_attr_map_tuple instead? Seems like a
 	 * higher level abstraction that fits the bill
 	 */
-	attMap = build_attrmap_by_name_if_req(partTupDesc, lastTupDesc);
+	attMap = build_attrmap_by_name_if_req(partTupDesc, lastTupDesc, false);
 	table_close(lastScannedRel, AccessShareLock);
 
 	/* If attribute remapping is not necessary, then do not change the varattno */
@@ -170,6 +170,12 @@ initNextTableToScan(DynamicBitmapHeapScanState *node)
 	{
 		change_varattnos_of_a_varno((Node*)scanState->ps.plan->qual, attMap->attnums, node->scanrelid);
 		change_varattnos_of_a_varno((Node*)scanState->ps.plan->targetlist, attMap->attnums, node->scanrelid);
+
+		/*
+		 * The recheck qual is evaluated against heap tuples of the
+		 * partition, too. It is always used for lossy bitmaps (e.g. BRIN).
+		 */
+		change_varattnos_of_a_varno((Node*)plan->bitmapheapscan.bitmapqualorig, attMap->attnums, node->scanrelid);
 
 		/*
 		 * Now that the varattno mapping has been changed, change the relation that
@@ -204,6 +210,7 @@ ExecDynamicBitmapHeapScan(PlanState *pstate)
 		node->did_pruning = true;
 		node->as_valid_subplans =
 				ExecFindMatchingSubPlans(node->as_prune_state,
+										 false,
 										 node->ss.ps.state,
 										 list_length(plan->partOids),
 										 plan->join_prune_paramids);

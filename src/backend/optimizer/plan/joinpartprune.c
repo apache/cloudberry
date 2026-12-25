@@ -274,6 +274,7 @@ create_partition_selector_path(PlannerInfo *root,
 	pathnode->path.pathtype = T_PartitionSelector;
 	pathnode->path.parent = subpath->parent;
 
+	pathnode->path.disabled_nodes = subpath->disabled_nodes;
 	pathnode->path.startup_cost = subpath->startup_cost;
 	pathnode->path.total_cost = subpath->total_cost;
 	pathnode->path.pathkeys = subpath->pathkeys;

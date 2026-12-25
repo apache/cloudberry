@@ -51,6 +51,7 @@
 #include "optimizer/optimizer.h"
 #include "optimizer/transform.h"
 #include "parser/parsetree.h"
+#include "storage/lmgr.h"
 
 static bool extract_base_relids_from_jointree(Node *jtnode, List *rtable,
 											   List **relids, bool *has_foreign);
@@ -325,10 +326,14 @@ RemoveMatviewAuxEntry(Oid mvoid)
 
 	tup = SearchSysCache1(MVAUXOID, ObjectIdGetDatum(mvoid));
 
- 	/* This clould happen, not all materialized views have an aux entry. */
+	/*
+	 * The aux entry can be missing even though a pg_depend entry points to
+	 * it: gpexpand copies the coordinator catalog to new segments and then
+	 * empties gp_matview_aux there, leaving the pg_depend entries behind.
+	 * There is nothing to release in that case.
+	 */
 	if (!HeapTupleIsValid(tup))
 	{
-		ReleaseSysCache(tup);
 		table_close(mvauxRel, RowExclusiveLock);
 		return;
 	}
@@ -647,21 +652,23 @@ addRelationMVRefCount(Oid relid, int32 mvrefcount)
 {
 	Relation	pgrel;
 	HeapTuple	tuple;
+	ItemPointerData otid;
 
 	pgrel = table_open(RelationRelationId, RowExclusiveLock);
 	/*
 	 * Update relation's pg_class entry.
 	 */
-	tuple = SearchSysCacheCopy1(RELOID,
-								ObjectIdGetDatum(relid));
+	tuple = SearchSysCacheLockedCopy1(RELOID,
+									  ObjectIdGetDatum(relid));
 	if (!HeapTupleIsValid(tuple))
 		elog(ERROR, "cache lookup failed for relation %u", relid);
 
+	otid = tuple->t_self;
 	((Form_pg_class) GETSTRUCT(tuple))->relmvrefcount += mvrefcount;
 
-	CatalogTupleUpdate(pgrel, &tuple->t_self, tuple);
+	CatalogTupleUpdate(pgrel, &otid, tuple);
 
-	heap_freetuple(tuple);
+	UnlockTuple(pgrel, &otid, InplaceUpdateTupleLock);
 
 	table_close(pgrel, RowExclusiveLock);
 }

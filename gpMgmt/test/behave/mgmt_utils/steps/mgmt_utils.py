@@ -4,7 +4,7 @@ import glob
 import json
 import os
 import re
-import pipes
+import shlex
 import shutil
 import socket
 import tempfile
@@ -23,6 +23,7 @@ from contextlib import closing
 from gppylib.gparray import GpArray, ROLE_PRIMARY, ROLE_MIRROR
 from gppylib.commands.gp import SegmentStart, GpStandbyStart, CoordinatorStop
 from gppylib.commands import gp
+from gppylib.commands import unix
 from gppylib.commands.pg import PgBaseBackup
 from gppylib.operations.startSegments import MIRROR_MODE_MIRRORLESS
 from gppylib.operations.buildMirrorSegments import get_recovery_progress_pattern
@@ -160,6 +161,19 @@ def impl(context, dbname, psql_cmd):
 
     if context.ret_code != 0:
         raise Exception('%s' % context.error_message)
+
+
+@given('the user runs sql "{query}" in "{db}" on primary segment with content {contentids}')
+@when('the user runs sql "{query}" in "{db}" on primary segment with content {contentids}')
+@then('the user runs sql "{query}" in "{db}" on primary segment with content {contentids}')
+def impl(context, query, db, contentids):
+    content_ids = [int(i) for i in contentids.split(',')]
+
+    for content in content_ids:
+        host, port = get_primary_segment_host_port_for_content(content)
+        psql_cmd = "PGDATABASE=\'%s\' PGOPTIONS=\'-c gp_role=utility\' psql -h %s -p %s -c \"%s\"; " % (
+            db, host, port, query)
+        Command(name='Running Remote command: %s' % psql_cmd, cmdStr=psql_cmd).run(validateAfter=True)
 
 
 @given('the user connects to "{dbname}" with named connection "{cname}"')
@@ -358,6 +372,37 @@ def impl(context, env_var, val):
     context.orig_env[env_var] = os.environ.get(env_var)
     os.environ[env_var] = val
 
+# Cloudberry: utilities run some programs over ssh on the segment hosts,
+# where the environment of this process does not reach.  This step also
+# exports the variable from ~/.bashrc on every segment host, which ssh
+# commands read; "should be restored" and the scenario cleanup remove it.
+def _remote_env_command(env_var, val=None):
+    marker = "# behave-env %s" % env_var
+    cmd = "sed -i '/%s$/d' ~/.bashrc" % marker
+    if val is not None:
+        cmd += "; echo 'export %s=%s %s' >> ~/.bashrc" % (env_var, val, marker)
+    return cmd
+
+
+def _set_remote_env(hosts, env_var, val=None):
+    for host in hosts:
+        Command(name='set %s on %s' % (env_var, host), cmdStr=_remote_env_command(env_var, val),
+                ctxt=REMOTE, remoteHost=host).run(validateAfter=True)
+
+
+@given('the environment variable "{env_var}" is set to "{val}" on all segment hosts')
+def impl(context, env_var, val):
+    context.execute_steps('Given the environment variable "%s" is set to "%s"' % (env_var, val))
+    gparray = GpArray.initFromCatalog(dbconn.DbURL())
+    hosts = sorted(set(seg.getSegmentHostName() for seg in gparray.getDbList()
+                       if seg.getSegmentContentId() >= 0))
+    _set_remote_env(hosts, env_var, val)
+    if not hasattr(context, 'remote_env'):
+        context.remote_env = dict()
+    context.remote_env[env_var] = hosts
+    context.add_cleanup(_set_remote_env, hosts, env_var)
+
+
 @then('"{env_var}" environment variable should be restored')
 def impl(context, env_var):
     if not hasattr(context, 'orig_env'):
@@ -365,6 +410,9 @@ def impl(context, env_var):
 
     if env_var not in context.orig_env:
         raise Exception('%s can not be reset.' % env_var)
+
+    if env_var in getattr(context, 'remote_env', {}):
+        _set_remote_env(context.remote_env.pop(env_var), env_var)
 
     if context.orig_env[env_var] is None:
         del os.environ[env_var]
@@ -385,6 +433,17 @@ def impl(context, content_ids):
                       remoteHost=seg.getSegmentHostName(), ctxt=REMOTE)
         cmd.run(validateAfter=True)
 
+
+@given('fts probing is disabled')
+@when('fts probing is disabled')
+@then('fts probing is disabled')
+def impl(context):
+    create_fault_query = "CREATE EXTENSION IF NOT EXISTS gp_inject_fault;"
+    execute_sql('postgres', create_fault_query)
+
+    inject_fault_query = "SELECT gp_inject_fault_infinite('fts_probe', 'skip', dbid) FROM gp_segment_configuration WHERE role='p' AND content=-1;"
+    execute_sql('postgres', inject_fault_query)
+    return
 
 @given('the user {action} the walsender on the {segment} on content {content_ids}')
 @when('the user {action} the walsender on the {segment} on content {content_ids}')
@@ -480,14 +539,6 @@ def impl(context, logdir):
         time.sleep(0.1)
         if attempt == num_retries:
             raise Exception('Timed out after {} retries'.format(num_retries))
-
-@then( 'verify if the gprecoverseg.lock directory is present in coordinator_data_directory')
-def impl(context):
-    gprecoverseg_lock_file = "%s/gprecoverseg.lock" % gp.get_coordinatordatadir()
-    if not os.path.exists(gprecoverseg_lock_file):
-        raise Exception('gprecoverseg.lock directory does not exist')
-    else:
-        return
 
 @then( 'verify if the gprecoverseg.lock directory is present in coordinator_data_directory')
 def impl(context):
@@ -671,19 +722,16 @@ def impl(context, process_name, signal_name):
     command = "ps ux | grep bin/{0} | awk '{{print $2}}' | xargs kill -{1}".format(process_name, sig.value)
     run_async_command(context, command)
 
-@when('the user asynchronously sets up to end {process_name} process with SIGHUP')
-def impl(context, process_name):
-    command = "ps ux | grep bin/%s | awk '{print $2}' | xargs kill -9" % (process_name)
-    run_async_command(context, command)
-
 @when('the user asynchronously sets up to end gpcreateseg process when it starts')
 def impl(context):
     # We keep trying to find the gpcreateseg process using ps,grep
     # and when we find it, we want to kill it only after the trap for ERROR_EXIT is setup (hence the sleep 1)
-    command = """timeout 10m
+    # Cloudberry: skip zombies left by an earlier scenario (see "the user
+    # waits until {process_name} process is completed").
+    command = r"""timeout 10m
     bash -c "while sleep 0.1;
-    do if ps ux | grep [g]pcreateseg ;
-    then sleep 1 && ps ux | grep [g]pcreateseg |awk '{print \$2}' | xargs kill ;
+    do if ps ux | grep [g]pcreateseg | grep -v defunct ;
+    then sleep 1 && ps ux | grep [g]pcreateseg | grep -v defunct |awk '{print \$2}' | xargs kill ;
     break 2; fi; done" """
     run_async_command(context, command)
 
@@ -715,7 +763,11 @@ def impl(context):
 
 @when('the user waits until {process_name} process is completed')
 def impl(context, process_name):
-    wait_process_command = "while ps ux | grep %s | grep -v grep; do sleep 0.1; done;" % process_name
+    # Cloudberry: skip zombies.  When a test kills a parent process, its
+    # children go to PID 1, which in a CI job container is "tail -f
+    # /dev/null" and never reaps them, so a finished child stays listed as
+    # <defunct> and the loop never ends.
+    wait_process_command = "while ps ux | grep %s | grep -v grep | grep -v defunct; do sleep 0.1; done;" % process_name
     run_cmd(wait_process_command)
 
 
@@ -826,6 +878,7 @@ def impl(context, command, out_msg):
 @when('{command} should print "{out_msg}" to stdout')
 @then('{command} should print "{out_msg}" to stdout')
 @then('{command} should print a "{out_msg}" warning')
+@when('{command} should print a "{out_msg}" warning')
 def impl(context, command, out_msg):
     check_stdout_msg(context, out_msg)
 
@@ -905,7 +958,7 @@ def impl(context, command, num):
     matches = lines_matching_both(context.stdout_message, workerPool_out, command)
 
     for matched_line in matches:
-        iw_re = re.search('initialized with (\d+) workers', matched_line)
+        iw_re = re.search(r'initialized with (\d+) workers', matched_line)
         init_workers = int(iw_re.group(1))
         if init_workers > int(num):
             raise Exception("Expected Workerpool for %s to be initialized with %d workers. Found %d. \n %s"
@@ -1208,6 +1261,67 @@ def impl(context, options):
     coordinator_hostname, standby_hostname = get_standby_variables_and_set_on_context(context)
     init_standby(context, coordinator_hostname, options, standby_hostname)
 
+
+def _get_remote_config_value(hostname, data_dir, parameter):
+    cmd = gp.GpConfigHelper('Get %s' % parameter, data_dir, parameter,
+                            getParameter=True, ctxt=REMOTE, remoteHost=hostname)
+    cmd.run(validateAfter=True)
+    return cmd.get_value()
+
+
+def _set_remote_config_value(hostname, data_dir, parameter, value):
+    cmd = gp.GpConfigHelper('Set %s' % parameter, data_dir, parameter,
+                            value=value, ctxt=REMOTE, remoteHost=hostname)
+    cmd.run(validateAfter=True)
+
+
+def _restore_remote_config_value(hostname, data_dir, parameter, original_value):
+    config_file = os.path.join(data_dir, 'postgresql.conf')
+    if not CheckRemoteFile(config_file, hostname).run():
+        return
+
+    current_value = _get_remote_config_value(hostname, data_dir, parameter)
+    if current_value == original_value:
+        return
+
+    cmd = gp.GpConfigHelper('Remove %s' % parameter, data_dir, parameter,
+                            removeParameter=True, ctxt=REMOTE, remoteHost=hostname)
+    cmd.run(validateAfter=True)
+
+    if original_value is not None:
+        _set_remote_config_value(hostname, data_dir, parameter, original_value)
+
+
+def _restore_gpactivatestandby_recovery_end_command(context):
+    parameter = 'recovery_end_command'
+    for hostname, data_dir, original_value in context.gpactivatestandby_recovery_end_command_settings:
+        _restore_remote_config_value(hostname, data_dir, parameter, original_value)
+
+
+@given('the standby recovery end command is set to "{command}"')
+@when('the standby recovery end command is set to "{command}"')
+def impl(context, command):
+    parameter = 'recovery_end_command'
+    settings = [
+        (context.coordinator_hostname, coordinator_data_dir),
+        (context.standby_hostname, context.standby_data_dir),
+    ]
+
+    context.gpactivatestandby_recovery_end_command_settings = [
+        (hostname, data_dir, _get_remote_config_value(hostname, data_dir, parameter))
+        for hostname, data_dir in settings
+    ]
+    context.add_cleanup(_restore_gpactivatestandby_recovery_end_command, context)
+
+    _set_remote_config_value(context.standby_hostname, context.standby_data_dir,
+                             parameter, "'%s'" % command)
+
+
+@then('the standby recovery end command is restored')
+def impl(context):
+    _restore_gpactivatestandby_recovery_end_command(context)
+
+
 def _handle_sigpipe():
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
 
@@ -1445,7 +1559,7 @@ def stop_segments(context, where_clause):
         # Thus, need to add pg_ctl to the path when ssh'ing to a demo cluster.
         subprocess.check_call(['ssh', seg.getSegmentHostName(),
                                'source %s/cloudberry-env.sh && pg_ctl stop -m fast -D %s -w -t 120' % (
-                                   pipes.quote(os.environ.get("GPHOME")), pipes.quote(seg.getSegmentDataDirectory()))
+                                   shlex.quote(os.environ.get("GPHOME")), shlex.quote(seg.getSegmentDataDirectory()))
                                ])
 
 
@@ -1479,7 +1593,7 @@ def stop_segments_immediate(context, where_clause):
         # Thus, need to add pg_ctl to the path when ssh'ing to a demo cluster.
         subprocess.check_call(['ssh', seg.getSegmentHostName(),
                                'source %s/cloudberry-env.sh && pg_ctl stop -m immediate -D %s -w' % (
-                                   pipes.quote(os.environ.get("GPHOME")), pipes.quote(seg.getSegmentDataDirectory()))
+                                   shlex.quote(os.environ.get("GPHOME")), shlex.quote(seg.getSegmentDataDirectory()))
                                ])
 
 @given('user can start transactions')
@@ -1570,6 +1684,8 @@ def impl(context):
     return
 
 
+@given('verify that mirror on content {content_ids} is {expected_status}')
+@when('verify that mirror on content {content_ids} is {expected_status}')
 @then('verify that mirror on content {content_ids} is {expected_status}')
 def impl(context, content_ids, expected_status):
     if content_ids == 'None':
@@ -1587,6 +1703,8 @@ def impl(context, content_ids, expected_status):
 
 
 @given('the cluster configuration has no segments where "{filter}"')
+@when('the cluster configuration has no segments where "{filter}"')
+@then('the cluster configuration has no segments where "{filter}"')
 def impl(context, filter):
     SLEEP_PERIOD = 5
     MAX_DURATION = 300
@@ -1620,7 +1738,9 @@ def impl(context, when):
     context.saved_array[when] = GpArray.initFromCatalog(dbconn.DbURL())
 
 
+@given('we run a sample background script to generate a pid on "{seg}" segment')
 @when('we run a sample background script to generate a pid on "{seg}" segment')
+@then('we run a sample background script to generate a pid on "{seg}" segment')
 def impl(context, seg):
     if seg == "primary":
         if not hasattr(context, 'pseg_hostname'):
@@ -1630,6 +1750,8 @@ def impl(context, seg):
         if not hasattr(context, 'standby_host'):
             raise Exception("Standby host is not saved in the context")
         hostname = context.standby_host
+    elif seg == "coordinator":
+        hostname = get_coordinator_hostname()[0][0]
 
     filename = os.path.join(os.getcwd(), './test/behave/mgmt_utils/steps/data/pid_background_script.py')
 
@@ -1645,7 +1767,7 @@ def impl(context, seg):
     cmd.run(validateAfter=True)
 
     cmd = Command(name="get Bg process PID",
-                  cmdStr='until [ -f /tmp/bgpid ]; do sleep 1; done; cat /tmp/bgpid', remoteHost=hostname, ctxt=REMOTE)
+                  cmdStr='sleep 1; until [ -f /tmp/bgpid ]; do sleep 1; done; cat /tmp/bgpid', remoteHost=hostname, ctxt=REMOTE)
     cmd.run(validateAfter=True)
 
 
@@ -1666,8 +1788,13 @@ def impl(context, seg):
         if not hasattr(context, 'standby_host'):
             raise Exception("Standby host is not saved in the context")
         hostname = context.standby_host
+    elif seg == "coordinator":
+        hostname = get_coordinator_hostname()[0][0]
 
     cmd = Command(name="killbg pid", cmdStr='kill -9 %s' % context.bg_pid, remoteHost=hostname, ctxt=REMOTE)
+    cmd.run(validateAfter=True)
+
+    cmd = Command(name="remove pid", cmdStr='rm -rf /tmp/bgpid', remoteHost=hostname, ctxt=REMOTE)
     cmd.run(validateAfter=True)
 
 
@@ -1826,15 +1953,27 @@ def impl(context):
 @then('verify the standby coordinator entries in catalog')
 def impl(context):
     check_segment_config_query = "SELECT * FROM gp_segment_configuration WHERE content = -1 AND role = 'm'"
+    # Do not filter on application_name here: a standby coordinator's
+    # walreceiver connects as cluster_name, or "walreceiver" when that is
+    # unset. Only segment mirrors identify themselves as gp_walreceiver, by
+    # spelling it out in primary_conninfo.
     check_stat_replication_query = "SELECT * FROM pg_stat_replication"
     with closing(dbconn.connect(dbconn.DbURL(dbname='postgres'), unsetSearchPath=False)) as conn:
         segconfig = dbconn.query(conn, check_segment_config_query).fetchall()
-        statrep = dbconn.query(conn, check_stat_replication_query).fetchall()
 
     if len(segconfig) != 1:
         raise Exception("gp_segment_configuration did not have standby coordinator")
 
-    if len(statrep) != 1:
+    # In PG16 the WAL sender may take longer to appear in
+    # pg_stat_replication after gpinitstandby returns, especially
+    # when standby is re-created after removal on a single-host cluster.
+    for _ in range(60):
+        with closing(dbconn.connect(dbconn.DbURL(dbname='postgres'), unsetSearchPath=False)) as conn:
+            statrep = dbconn.query(conn, check_stat_replication_query).fetchall()
+        if len(statrep) >= 1:
+            break
+        time.sleep(1)
+    else:
         raise Exception("pg_stat_replication did not have standby coordinator")
 
     context.standby_dbid = segconfig[0][0]
@@ -2004,7 +2143,7 @@ def impl(context, filename, some, output):
         valuesShouldExist = False
     else:
         raise Exception("only 'some' and 'no' are valid inputs")
-    regexStr = "%s%s" % ("^[\s]*", output)
+    regexStr = "%s%s" % (r"^[\s]*", output)
     pat = re.compile(regexStr)
     file_path = os.path.join(coordinator_data_dir, filename)
     with open(file_path) as fr:
@@ -2139,6 +2278,33 @@ def impl(context, filename, contain, output):
         if (not valuesShouldExist) and (output in actual):
             raise Exception('File %s on host %s contains "%s"' % (filepath, host, output))
 
+@given('verify that the path "{filename}" in each segment data directory does not exist')
+@then('verify that the path "{filename}" in each segment data directory does not exist')
+def impl(context, filename):
+    try:
+        with closing(dbconn.connect(dbconn.DbURL(dbname='template1'), unsetSearchPath=False)) as conn:
+            curs = dbconn.query(conn, "SELECT hostname, datadir FROM gp_segment_configuration WHERE content > -1;")
+            result = curs.fetchall()
+            segment_info = [(result[s][0], result[s][1]) for s in range(len(result))]
+    except Exception as e:
+        raise Exception("Could not retrieve segment information: %s" % e)
+
+    for info in segment_info:
+        host, datadir = info
+        filepath = os.path.join(datadir, filename)
+        cmd_str = 'test -d "%s" && echo 1 || echo 0' % (filepath)
+        cmd = Command(name='check exists directory or not',
+                      cmdStr=cmd_str,
+                      ctxt=REMOTE,
+                      remoteHost=host)
+        cmd.run(validateAfter=False)
+        try:
+            val = int(cmd.get_stdout().strip())
+            if val:
+                raise Exception('Path %s on host %s exists (val %s) (cmd "%s")' % (filepath, host, val, cmd_str))
+        except:
+            raise Exception('Path %s on host %s exists (cmd "%s")' % (filepath, host, cmd_str))
+
 
 @given('the gpfdists occupying port {port} on host "{hostfile}"')
 def impl(context, port, hostfile):
@@ -2220,7 +2386,7 @@ def imp(context):
 
 @then('validate and run gpcheckcat repair')
 def impl(context):
-    context.execute_steps('''
+    context.execute_steps(r'''
         Then gpcheckcat should print "repair script\(s\) generated in dir gpcheckcat.repair.*" to stdout
         Then the path "gpcheckcat.repair.*" is found in cwd "1" times
         Then run all the repair scripts in the dir "gpcheckcat.repair.*"
@@ -2317,18 +2483,18 @@ ssh %s "source %s; export PGUSER=%s; export PGPORT=%s; export PGOPTIONS=\\\"-c g
     run_command(context, remote_cmd.strip())
 
 
-@then('The user runs sql "{query}" in "{dbname}" on first primary segment')
-@when('The user runs sql "{query}" in "{dbname}" on first primary segment')
-@given('The user runs sql "{query}" in "{dbname}" on first primary segment')
+@then('the user runs sql "{query}" in "{dbname}" on first primary segment')
+@when('the user runs sql "{query}" in "{dbname}" on first primary segment')
+@given('the user runs sql "{query}" in "{dbname}" on first primary segment')
 def impl(context, query, dbname):
     host, port = get_primary_segment_host_port()
     psql_cmd = "PGDATABASE=\'%s\' PGOPTIONS=\'-c gp_role=utility\' psql -h %s -p %s -c \"%s\"; " % (
     dbname, host, port, query)
     Command(name='Running Remote command: %s' % psql_cmd, cmdStr=psql_cmd).run(validateAfter=True)
 
-@then('The user runs sql "{query}" in "{dbname}" on all the segments')
-@when('The user runs sql "{query}" in "{dbname}" on all the segments')
-@given('The user runs sql "{query}" in "{dbname}" on all the segments')
+@then('the user runs sql "{query}" in "{dbname}" on all the segments')
+@when('the user runs sql "{query}" in "{dbname}" on all the segments')
+@given('the user runs sql "{query}" in "{dbname}" on all the segments')
 def impl(context, query, dbname):
     gparray = GpArray.initFromCatalog(dbconn.DbURL())
     segments = gparray.getDbList()
@@ -2341,9 +2507,9 @@ def impl(context, query, dbname):
             Command(name='Running Remote command: %s' % psql_cmd, cmdStr=psql_cmd).run(validateAfter=True)
 
 
-@then('The user runs sql file "{file}" in "{dbname}" on all the segments')
-@when('The user runs sql file "{file}" in "{dbname}" on all the segments')
-@given('The user runs sql file "{file}" in "{dbname}" on all the segments')
+@then('the user runs sql file "{file}" in "{dbname}" on all the segments')
+@when('the user runs sql file "{file}" in "{dbname}" on all the segments')
+@given('the user runs sql file "{file}" in "{dbname}" on all the segments')
 def impl(context, file, dbname):
     with open(file) as fd:
         query = fd.read().strip()
@@ -2357,9 +2523,9 @@ def impl(context, file, dbname):
             dbname, host, port, query)
             Command(name='Running Remote command: %s' % psql_cmd, cmdStr=psql_cmd).run(validateAfter=True)
 
-@then('The user runs sql "{query}" in "{dbname}" on specified segment {host}:{port} in utility mode')
-@when('The user runs sql "{query}" in "{dbname}" on specified segment {host}:{port} in utility mode')
-@given('The user runs sql "{query}" in "{dbname}" on specified segment {host}:{port} in utility mode')
+@then('the user runs sql "{query}" in "{dbname}" on specified segment {host}:{port} in utility mode')
+@when('the user runs sql "{query}" in "{dbname}" on specified segment {host}:{port} in utility mode')
+@given('the user runs sql "{query}" in "{dbname}" on specified segment {host}:{port} in utility mode')
 def impl(context, query, dbname, host, port):
     psql_cmd = "PGDATABASE=\'%s\' PGOPTIONS=\'-c gp_role=utility\' psql -h %s -p %s -c \"%s\"; " % (
     dbname, host, port, query)
@@ -2367,9 +2533,9 @@ def impl(context, query, dbname, host, port):
     cmd.run(validateAfter=True)
     context.stdout_message = cmd.get_stdout()
 
-@when('The user runs psql "{psql_cmd}" against database "{dbname}" when utility mode is set to {utility_mode}')
-@then('The user runs psql "{psql_cmd}" against database "{dbname}" when utility mode is set to {utility_mode}')
-@given('The user runs psql "{psql_cmd}" against database "{dbname}" when utility mode is set to {utility_mode}')
+@when('The user runs psql "{psql_cmd}" against database "{dbname}" when utility mode is set to "{utility_mode}"')
+@then('The user runs psql "{psql_cmd}" against database "{dbname}" when utility mode is set to "{utility_mode}"')
+@given('The user runs psql "{psql_cmd}" against database "{dbname}" when utility mode is set to "{utility_mode}"')
 def impl(context, psql_cmd, dbname, utility_mode):
     if utility_mode == "True":
         cmd = "PGOPTIONS=\'-c gp_role=utility\' psql -d \'{}\' {};".format(dbname, psql_cmd)
@@ -2392,9 +2558,9 @@ def impl(context, table_name, dbname, host, port):
         raise Exception(context.stdout_message)
 
 
-@then('The path "{path}" is removed from current working directory')
-@when('The path "{path}" is removed from current working directory')
-@given('The path "{path}" is removed from current working directory')
+@then('the path "{path}" is removed from current working directory')
+@when('the path "{path}" is removed from current working directory')
+@given('the path "{path}" is removed from current working directory')
 def impl(context, path):
     remove_local_path(path)
 
@@ -2528,7 +2694,13 @@ def impl(context, gppkg_name):
 @when('the user runs command "{command}" on all hosts without validation')
 @then('the user runs command "{command}" on all hosts without validation')
 def impl(context, command):
-    hostlist = get_all_hostnames_as_list(context, 'template1')
+    # Cloudberry: read the host list in utility mode.  When a scenario has
+    # set a segment's address to an unresolvable name, the coordinator
+    # refuses ordinary connections ("cannot resolve network address").
+    with closing(dbconn.connect(dbconn.DbURL(dbname='template1'), utility=True,
+                                unsetSearchPath=False)) as conn:
+        hostlist = [row[0].strip() for row in dbconn.query(
+            conn, "SELECT DISTINCT hostname FROM gp_segment_configuration").fetchall()]
 
     for hostname in set(hostlist):
         cmd = Command(name='running command:%s' % command,
@@ -2739,13 +2911,23 @@ def impl(context, expected_file, content_ids):
                 raise Exception("Found unexpected file {} in {}".format(file, log_dir))
 
 
-@then('gpAdminLogs directory {has} "{expected_file}" files on all segment hosts')
-def impl(context, has, expected_file):
+# As in Greenplum Database (greenplum-db/gpdb-archive @ cc98e79a88e): {hosts}
+# is "all segment hosts" or a comma-separated list of hosts.
+@then('gpAdminLogs directory {has} "{expected_file}" files on {hosts}')
+def impl(context, has, expected_file, hosts):
     all_segments = GpArray.initFromCatalog(dbconn.DbURL()).getDbList()
     all_segment_hosts = [seg.getSegmentHostName() for seg in all_segments if seg.getSegmentContentId() >= 0]
 
-    for seg_host in all_segment_hosts:
-        log_dir = "%s/gpAdminLogs" % os.path.expanduser("~")
+    # Cloudberry: a recovery writes these logs only on the hosts of the
+    # segments it recovers.  On a single-host demo cluster that is every
+    # segment host, but not on a multi-host cluster, so for "all segment
+    # hosts" a file must be on at least one of them.  "has no" still checks
+    # every host, and so does an explicit host list.
+    any_host = (hosts == 'all segment hosts' and has == 'has')
+    if hosts != 'all segment hosts':
+        all_segment_hosts = [host for host in hosts.split(',')]
+    log_dir = "%s/gpAdminLogs" % os.path.expanduser("~")
+    for seg_host in sorted(set(all_segment_hosts)):
         listdir_cmd = Command(name="list logfiles on host",
                               cmdStr="ls -l {}/{} | wc -l".format(log_dir, expected_file),
                               remoteHost=seg_host, ctxt=REMOTE)
@@ -2754,8 +2936,12 @@ def impl(context, has, expected_file):
         files_found = int(ls_outs)
         if files_found > 0 and (has == 'has no'):
             raise Exception("expected no {} files in {} on host {}, but found".format(expected_file, log_dir, seg_host))
-        if files_found == 0 and (has == 'has'):
+        if files_found > 0 and any_host:
+            return
+        if files_found == 0 and (has == 'has') and not any_host:
             raise Exception("expected {} files in {} on host {}, but not found".format(expected_file, log_dir, seg_host))
+    if any_host:
+        raise Exception("expected {} files in {} on a segment host, but found none".format(expected_file, log_dir))
 
 
 @given('"{filepath}" is copied to the install directory')
@@ -2770,6 +2956,18 @@ def impl(context, filepath):
 def impl(context, command, target):
     log_dir = _get_gpAdminLogs_directory()
     filename = glob.glob('%s/%s_*.log' % (log_dir, command))[0]
+    contents = ''
+    with open(filename) as fr:
+        for line in fr:
+            contents += line
+    if target not in contents:
+        raise Exception("cannot find %s in %s" % (target, filename))
+
+@then('{command} should print "{target}" to logfile with latest timestamp')
+def impl(context, command, target):
+    log_dir = _get_gpAdminLogs_directory()
+    filenames = glob.glob('%s/%s_*.log' % (log_dir, command))
+    filename = max(filenames, key=os.path.getctime)
     contents = ''
     with open(filename) as fr:
         for line in fr:
@@ -2997,6 +3195,7 @@ def _gpexpand_redistribute(context, duration=False, endtime=False):
     gpexpand = Gpexpand(context, working_directory=context.working_directory)
     context.command = gpexpand
     ret_code, std_err, std_out = gpexpand.redistribute(duration, endtime)
+    context.stdout_message = std_out
     if duration or endtime:
         if ret_code != 0:
             # gpexpand exited on time, it's expected
@@ -3251,6 +3450,24 @@ def impl(context, table_name):
         raise Exception("Table %s is not present on newly expanded segments" % table_name)
 
 
+@then('verify that segments have no dependency entries of "{catalog}" objects')
+def impl(context, catalog):
+    dbname = 'gptest'
+    query = """SELECT gp_segment_id, count(*) FROM (
+                   SELECT gp_segment_id FROM gp_dist_random('pg_depend')
+                    WHERE classid = 'pg_catalog.%s'::regclass
+                   UNION ALL
+                   SELECT gp_segment_id FROM gp_dist_random('pg_shdepend')
+                    WHERE classid = 'pg_catalog.%s'::regclass
+                      AND dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
+               ) d GROUP BY gp_segment_id""" % (catalog, catalog)
+    with closing(dbconn.connect(dbconn.DbURL(dbname=dbname), unsetSearchPath=False)) as conn:
+        rows = dbconn.query(conn, query).fetchall()
+
+    if rows:
+        raise Exception("Segments have dependency entries of %s objects: %s" % (catalog, rows))
+
+
 @given('the cluster is setup for an expansion on hosts "{hostnames}"')
 def impl(context, hostnames):
     hosts = hostnames.split(",")
@@ -3312,6 +3529,23 @@ def impl(context):
     finally:
         conn.close()
 
+
+@then('table "{table_name}" {expansion_state} be marked as expanded')
+def impl(context, table_name, expansion_state):
+    dbname = 'postgres'
+    conn = dbconn.connect(dbconn.DbURL(dbname=dbname), unsetSearchPath=False)
+    try:
+        query = """select status from gpexpand.status_detail where fq_name='public.{0}'""".format(table_name)
+        result = dbconn.querySingleton(conn, query)
+
+        if result == 'NOT STARTED' and expansion_state == "should":
+            raise Exception("table {0} is not marked as expanded".format(table_name))
+        if result == "COMPLETED" and expansion_state == "should not":
+            raise Exception("table {0} is marked as expanded".format(table_name))
+    finally:
+        conn.close()
+
+
 @given('an FTS probe is triggered')
 @when('an FTS probe is triggered')
 @then('an FTS probe is triggered')
@@ -3343,12 +3577,12 @@ def step_impl(context, options):
     elif '-Q' in options:
         for stdout_line in context.stdout_message.split('\n'):
             if 'up segments, from configuration table' in stdout_line:
-                segments_up = int(re.match(".*of up segments, from configuration table\s+=\s+([0-9]+)", stdout_line).group(1))
+                segments_up = int(re.match(r".*of up segments, from configuration table\s+=\s+([0-9]+)", stdout_line).group(1))
                 if segments_up <= 1:
                     raise Exception("gpstate -Q output does not match expectations of more than one segment up")
 
             if 'down segments, from configuration table' in stdout_line:
-                segments_down = int(re.match(".*of down segments, from configuration table\s+=\s+([0-9]+)", stdout_line).group(1))
+                segments_down = int(re.match(r".*of down segments, from configuration table\s+=\s+([0-9]+)", stdout_line).group(1))
                 if segments_down != 0:
                     raise Exception("gpstate -Q output does not match expectations of all segments up")
                 break ## down segments comes after up segments, so we can break here
@@ -3404,16 +3638,25 @@ def step_impl(context):
             datadir = segment[3]
 
             ## check postgresql.conf
+            # Name the local copy after the dbid, not the host. Every segment
+            # of a single-host demo cluster answers to the same hostname, so a
+            # per-host name means all of them rsync onto one file -- and
+            # rsync's quick check skips the transfer when size and mtime match,
+            # which they do for segments whose postgresql.conf was written by
+            # the same gpinitsystem run and whose ports are the same number of
+            # digits. The check then reads another segment's file and reports a
+            # port mismatch that does not exist.
             remote_postgresql_conf = "%s/%s" % (datadir, 'postgresql.conf')
-            local_conf_copy = os.path.join(gp.get_coordinatordatadir(), "%s.%s" % ('postgresql.conf', hostname))
+            local_conf_copy = os.path.join(gp.get_coordinatordatadir(),
+                                           "postgresql.conf.%s.dbid%s" % (hostname, segment[0]))
             cmd = Command(name="Copy remote conf to local to diff",
                         cmdStr='rsync %s:%s %s' % (hostname, remote_postgresql_conf, local_conf_copy))
             cmd.run(validateAfter=True)
 
             dic = pgconf.readfile(filename=local_conf_copy)
             if str(dic['port']) != port:
-                raise Exception("port value in postgresql.conf of %s is incorrect. Expected:%s, given:%s" %
-                                (hostname, port, dic['port']))
+                raise Exception("port value in postgresql.conf of %s dbid %s is incorrect. Expected:%s, given:%s" %
+                                (hostname, segment[0], port, dic['port']))
     finally:
         if conn:
             conn.close()
@@ -3517,7 +3760,11 @@ def impl(context, table1, table2, dbname):
 
 def _get_row_count_per_segment(table, dbname):
     with closing(dbconn.connect(dbconn.DbURL(dbname=dbname), unsetSearchPath=False)) as conn:
-        query = "SELECT gp_segment_id,COUNT(i) FROM %s GROUP BY gp_segment_id ORDER BY gp_segment_id;" % table
+        # COUNT(*), not COUNT(i): the scenarios that use this step build their
+        # table with "generate_series(...) AS a" as often as "AS i", and naming
+        # a column here makes the step fail on half of them with
+        # 'column "i" does not exist'. Upstream counts rows, not a column.
+        query = "SELECT gp_segment_id,COUNT(*) FROM %s GROUP BY gp_segment_id ORDER BY gp_segment_id;" % table
         cursor = dbconn.query(conn, query)
         rows = cursor.fetchall()
     return [row[1] for row in rows] # indices are the gp segment id's, so no need to store them explicitly
@@ -3771,6 +4018,7 @@ def impl(context):
 
 
 @when('the user runs {command} and selects {input}')
+@then('the user runs {command} and selects {input}')
 def impl(context, command, input):
     p = Popen(command.split(), stdout=PIPE, stdin=PIPE, stderr=PIPE)
     stdout, stderr = p.communicate(input=input.encode())
@@ -3836,6 +4084,17 @@ def impl(context):
         rows = dbconn.query(conn, "SELECT name, setting FROM pg_settings WHERE name LIKE 'lc_%'").fetchall()
         context.database_locales = {row.name: row.setting for row in rows}
 
+        # Starting with PostgreSQL 15, lc_collate and lc_ctype are no longer
+        # exposed as server GUCs (they are per-database properties).  Fetch
+        # them from pg_database so the locale checks keep working on the
+        # PostgreSQL 16 based kernel.
+        db_rows = dbconn.query(conn,
+                               "SELECT datcollate, datctype FROM pg_database "
+                               "WHERE datname = current_database()").fetchall()
+        if db_rows:
+            context.database_locales['lc_collate'] = db_rows[0].datcollate
+            context.database_locales['lc_ctype'] = db_rows[0].datctype
+
 def check_locales(database_locales, locale_names, expected):
     locale_names = locale_names.split(',')
     for name in locale_names:
@@ -3846,7 +4105,7 @@ def check_locales(database_locales, locale_names, expected):
             raise Exception("Expected %s to be %s, but it was %s" % (name, expected, locale))
 
 def get_en_utf_locale():
-    cmd = Command(name='Get installed US UTF locale', cmdStr='locale -a | grep -i "en[_-]..\.utf.*8" | head -1')
+    cmd = Command(name='Get installed US UTF locale', cmdStr=r'locale -a | grep -i "en[_-]..\.utf.*8" | head -1')
     cmd.run(validateAfter=True)
     locale = cmd.get_stdout()
     if locale == "":
@@ -3950,6 +4209,29 @@ def impl(context):
                                                         %(hostname, hostname, hostname))
      cmd.run(validateAfter=True)
 
+@given('update /etc/hosts file with address for the localhost')
+def impl(context):
+    hostname = context.hostname
+    # Backup current /etc/hosts file.
+    #
+    # Only if there is no backup already. A scenario that fails between here
+    # and the restore below leaves both the appended line and the backup
+    # behind; overwriting the backup on the next run would make that polluted
+    # file the new "original", and the real entry for this host would be lost
+    # for good. Keeping the first backup means the next restore puts the true
+    # file back. Without this, 127.0.0.1 entries accumulate, the host stops
+    # resolving to its real address, and every later scenario that connects to
+    # a segment by hostname fails for reasons that have nothing to do with it.
+    cmd = Command(name='backup the hosts file',
+                  cmdStr='[ -f /tmp/hosts_orig ] || sudo cp /etc/hosts /tmp/hosts_orig')
+    cmd.run(validateAfter=True)
+    # Update the address
+    cmdStr = "echo \"127.0.0.1 {}\" | sudo tee -a /etc/hosts".format(hostname)
+    cmd = Command(name="update /etc/hosts file with hostname entry", cmdStr=cmdStr)
+    cmd.run(validateAfter=True)
+
+
+@when('restore /etc/hosts file and cleanup hostlist file')
 @then('restore /etc/hosts file and cleanup hostlist file')
 def impl(context):
     cmd = "sudo mv -f /tmp/hosts_orig /etc/hosts; rm -f /tmp/clusterConfigFile-1; rm -f /tmp/hostfile--1"
@@ -3977,7 +4259,7 @@ def impl(context):
 
      # Update hostfile location
      cmd = Command(name='update master hostname in config file',
-                   cmdStr= "sed 's/MACHINE_LIST_FILE=.*/MACHINE_LIST_FILE=\/tmp\/hostfile--1/g' -i /tmp/clusterConfigFile-1")
+                   cmdStr= r"sed 's/MACHINE_LIST_FILE=.*/MACHINE_LIST_FILE=\/tmp\/hostfile--1/g' -i /tmp/clusterConfigFile-1")
      cmd.run(validateAfter=True)
 
 
@@ -4067,31 +4349,33 @@ def impl(context):
 @when('running postgres processes are saved in context')
 @then('running postgres processes are saved in context')
 def impl(context):
-
-    # Store the pids in a dictionary where key will be the hostname and the
-    # value will be the pids of all the postgres processes running on that host
-    host_to_pid_map = dict()
+    # Store segment postmaster identities by datadir. Checking old PIDs is
+    # brittle because PID reuse or already-orphaned children can make a stopped
+    # segment look alive.
+    host_to_datadir_map = dict()
     segs = GpArray.initFromCatalog(dbconn.DbURL()).getDbList()
     for seg in segs:
-        pids = gp.get_postgres_segment_processes(seg.datadir, seg.hostname)
-        if seg.hostname not in host_to_pid_map:
-            host_to_pid_map[seg.hostname] = pids
-        else:
-            host_to_pid_map[seg.hostname].extend(pids)
+        host_to_datadir_map.setdefault(seg.hostname, set()).add(seg.datadir)
 
-    context.host_to_pid_map = host_to_pid_map
+    context.host_to_datadir_map = host_to_datadir_map
 
 
 @given('verify no postgres process is running on all hosts')
 @when('verify no postgres process is running on all hosts')
 @then('verify no postgres process is running on all hosts')
 def impl(context):
-    host_to_pid_map = context.host_to_pid_map
+    host_to_datadir_map = context.host_to_datadir_map
 
-    for host in host_to_pid_map:
-        for pid in host_to_pid_map[host]:
-            if unix.check_pid_on_remotehost(pid, host):
-                raise Exception("Postgres process {0} not killed on {1}.".format(pid, host))
+    for host in host_to_datadir_map:
+        for datadir in host_to_datadir_map[host]:
+            # gpstop can return while postmasters are still exiting.
+            for _ in range(60):
+                if gp.getPostmasterPID(host, datadir) == -1:
+                    break
+                time.sleep(1)
+            else:
+                raise Exception(
+                    "Postgres postmaster for {0} not stopped on {1}.".format(datadir, host))
 
 
 @then('the database segments are in execute mode')
@@ -4143,14 +4427,68 @@ def impl(context, command, input, delay):
     context.error_message = stderr.decode()
 
 
-@when('the user would run "{command}" and terminate the process with SIGTERM')
-def impl(context, command):
+@when('the user would run "{command}" and terminate the process for host "{hostname}" with SIGTERM')
+def impl(context, command, hostname):
     p = Popen(command.split(), stdout=PIPE, stdin=PIPE, stderr=PIPE)
 
-    context.execute_steps('''Then the user just waits until recovery_progress.file is created in gpAdminLogs''')
+    context.execute_steps('''
+        Then the user just waits until recovery_progress.file is created in gpAdminLogs
+        Then verify that pg_basebackup is running for host {}
+        '''.format(hostname))
     p.send_signal(signal.SIGTERM)
 
     stdout, stderr = p.communicate()
     context.ret_code = p.returncode
     context.stdout_message = stdout.decode()
     context.error_message = stderr.decode()
+
+def set_ic_proxy_and_address(context, new_addr):
+    """
+        set the proper proxy addresses and enable proxy mode
+    """
+    with closing(dbconn.connect(dbconn.DbURL(), unsetSearchPath=False)) as conn:
+        # get segment_configuration
+        sql = "SELECT dbid, content, address, port FROM gp_segment_configuration order by dbid"
+        rows = dbconn.query(conn, sql).fetchall()
+        if len(rows) <= 0:
+            raise Exception("Found no entries in gp_segment_configuration table")
+
+        # generate the proper proxy addresses by segment_configuration
+        cmd = "gpconfig -c gp_interconnect_proxy_addresses -v \"'"
+        for row in rows:
+            delta = 4000
+            dbid = row[0]
+            contentid = row[1]
+            host = row[2].strip()
+            port = int(row[3]) - delta
+            # an icproxy_addresses_string example: 1:-1:gpdb:1432,2:0:gpdb:2000,3:1:gpdb:2001
+            if dbid != 1:
+                cmd += ","
+            cmd += "%d:%d:%s:%d" % (dbid, contentid, host, port)
+        # append new address
+        if new_addr:
+            cmd += ","
+            cmd += new_addr
+        cmd += "'\" --skipvalidation"
+        run_command(context, cmd)
+        if context.ret_code != 0:
+            raise Exception("cannot run %s: %s, stdout: %s" % (cmd, context.error_message, context.stdout_message))
+
+        # set interconnect_type to proxy
+        cmd = "gpconfig -c gp_interconnect_type -v proxy"
+        run_command(context, cmd)
+        if context.ret_code != 0:
+            raise Exception("cannot run %s: %s, stdout: %s" % (cmd, context.error_message, context.stdout_message))
+        # let all config take effects
+        cmd = "gpstop -u"
+        run_command(context, cmd)
+        if context.ret_code != 0:
+            raise Exception("cannot run %s: %s, stdout: %s" % (cmd, context.error_message, context.stdout_message))
+
+@given(u'the cluster is running in IC proxy mode')
+def step_impl(context):
+    set_ic_proxy_and_address(context, "")
+
+@given(u'the cluster is running in IC proxy mode with new proxy address {address}')
+def step_impl(context, address):
+    set_ic_proxy_and_address(context, address)

@@ -3,7 +3,7 @@
  * tableamapi.c
  *		Support routines for API for Postgres table access methods
  *
- * Portions Copyright (c) 1996-2021, PostgreSQL Global Development Group
+ * Portions Copyright (c) 1996-2023, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
  *
  * src/backend/access/table/tableamapi.c
@@ -20,6 +20,7 @@
 #include "commands/defrem.h"
 #include "miscadmin.h"
 #include "utils/fmgroids.h"
+#include "utils/guc_hooks.h"
 #include "utils/memutils.h"
 #include "utils/syscache.h"
 
@@ -82,10 +83,22 @@ GetTableAmRoutine(Oid amhandler)
 	Assert(routine->tuple_update != NULL);
 	Assert(routine->tuple_lock != NULL);
 
-	Assert(routine->relation_set_new_filenode != NULL);
+	Assert(routine->relation_set_new_filelocator != NULL);
 	Assert(routine->relation_nontransactional_truncate != NULL);
 	Assert(routine->relation_copy_data != NULL);
 	Assert(routine->relation_copy_for_cluster != NULL);
+
+	/*
+	 * relation_add_columns and relation_rewrite_columns are optional: they let
+	 * an access method add or rewrite individual columns without rewriting the
+	 * relation, and only ao_column can do that.  The in-tree access methods
+	 * supply stubs that just raise an error, but out-of-tree ones (PAX) leave
+	 * them NULL, so they must not be required here -- requiring them turns
+	 * loading such an access method into an assertion failure.
+	 * table_relation_add_columns() and table_relation_rewrite_columns() check
+	 * for NULL and report an unsupported operation instead.
+	 */
+
 	Assert(routine->relation_vacuum != NULL);
 	Assert(routine->scan_analyze_next_block != NULL);
 	Assert(routine->scan_analyze_next_tuple != NULL);

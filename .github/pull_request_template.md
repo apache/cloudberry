@@ -36,19 +36,11 @@ Fixes #ISSUE_Number
 - [ ] Followed [contribution guide](https://cloudberry.apache.org/contribute/code)
 - [ ] Added/updated documentation
 - [ ] Reviewed code for security implications
+- [ ] This PR contains AI-assisted code generation
 - [ ] Requested review from [cloudberry committers](https://github.com/orgs/apache/teams/cloudberry-committers)
 
 ### Additional Context
 <!-- Any other information that would help reviewers? Remove if none -->
-
-### CI Skip Instructions
-<!--
-To skip CI builds, add the appropriate CI skip identifier to your PR title.
-The identifier must:
-- Be in square brackets []
-- Include the word "ci" and either "skip" or "no"
-- Only use for documentation-only changes or when absolutely necessary
--->
 
 ---
 <!-- Join our community:

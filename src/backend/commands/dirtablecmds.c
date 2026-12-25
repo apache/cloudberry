@@ -68,8 +68,8 @@ typedef struct TableFunctionContext
 
 Datum directory_table(PG_FUNCTION_ARGS);
 
-static Oid
-chooseTableSpace(CreateDirectoryTableStmt *stmt)
+Oid
+GetDirectoryTableTablespace(CreateDirectoryTableStmt *stmt)
 {
 	Oid tablespaceId = InvalidOid;
 
@@ -91,15 +91,15 @@ chooseTableSpace(CreateDirectoryTableStmt *stmt)
 		tablespaceId = GetDefaultTablespace(stmt->base.relation->relpersistence, false);
 
 	if (!OidIsValid(tablespaceId))
-		tablespaceId = tablespaceId ? tablespaceId : MyDatabaseTableSpace;
+		tablespaceId = MyDatabaseTableSpace;
 
 	/* Check permissions except when using database's default */
 	if (OidIsValid(tablespaceId) && tablespaceId != MyDatabaseTableSpace)
 	{
 		AclResult	aclresult;
 
-		aclresult = pg_tablespace_aclcheck(tablespaceId, GetUserId(),
-									 		ACL_CREATE);
+		aclresult = object_aclcheck(TableSpaceRelationId, tablespaceId, GetUserId(),
+									ACL_CREATE);
 		if (aclresult != ACLCHECK_OK)
 			aclcheck_error(aclresult, OBJECT_TABLESPACE,
 				  			get_tablespace_name(tablespaceId));
@@ -115,14 +115,14 @@ chooseTableSpace(CreateDirectoryTableStmt *stmt)
 }
 
 void
-CreateDirectoryTable(CreateDirectoryTableStmt *stmt, Oid relId)
+CreateDirectoryTable(CreateDirectoryTableStmt *stmt, Oid relId, Oid tablespaceId)
 {
 	Relation 	dirRelation;
 	Datum 		values[Natts_pg_directory_table];
 	bool 		nulls[Natts_pg_directory_table];
 	HeapTuple	tuple;
 	char 		*dirTablePath;
-	Oid 		spcId = chooseTableSpace(stmt);
+	Oid 		spcId = tablespaceId;
 
 	if (stmt->location)
 	{
@@ -136,10 +136,10 @@ CreateDirectoryTable(CreateDirectoryTableStmt *stmt, Oid relId)
 	}
 	else
 	{
-		RelFileNode relFileNode = {0};
+		RelFileLocator relFileNode = {0};
 
-		relFileNode.spcNode = spcId;
-		relFileNode.dbNode = MyDatabaseId;
+		relFileNode.spcOid = spcId;
+		relFileNode.dbOid = MyDatabaseId;
 
 		dirTablePath = UFileFormatPathName(relId, &relFileNode);
 	}

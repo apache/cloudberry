@@ -8,13 +8,14 @@ explain (costs off)
 select * from (select * from tenk1 order by four) t order by four, ten;
              QUERY PLAN              
 -------------------------------------
- Sort
+ Incremental Sort
    Sort Key: tenk1.four, tenk1.ten
+   Presorted Key: tenk1.four
    ->  Sort
          Sort Key: tenk1.four
          ->  Seq Scan on tenk1
  Optimizer: Postgres query optimizer
-(6 rows)
+(7 rows)
 
 -- When there is a LIMIT clause, incremental sort is beneficial because
 -- it only has to sort some of the groups, and not the entire table.
@@ -40,13 +41,14 @@ explain (costs off)
 select * from (select * from tenk1 order by four) t order by four, ten;
              QUERY PLAN              
 -------------------------------------
- Sort
+ Incremental Sort
    Sort Key: tenk1.four, tenk1.ten
+   Presorted Key: tenk1.four
    ->  Sort
          Sort Key: tenk1.four
          ->  Seq Scan on tenk1
  Optimizer: Postgres query optimizer
-(6 rows)
+(7 rows)
 
 reset work_mem;
 create table t(a integer, b integer);
@@ -1485,20 +1487,16 @@ explain (costs off) select a,b,sum(c) from t group by 1,2 order by 1,2,3 limit 1
 
 set enable_incremental_sort = on;
 explain (costs off) select a,b,sum(c) from t group by 1,2 order by 1,2,3 limit 1;
-                      QUERY PLAN                       
--------------------------------------------------------
+             QUERY PLAN              
+-------------------------------------
  Limit
-   ->  Incremental Sort
+   ->  Sort
          Sort Key: a, b, (sum(c))
-         Presorted Key: a, b
-         ->  GroupAggregate
+         ->  HashAggregate
                Group Key: a, b
-               ->  Incremental Sort
-                     Sort Key: a, b
-                     Presorted Key: a
-                     ->  Index Scan using t_a_idx on t
+               ->  Seq Scan on t
  Optimizer: Postgres query optimizer
-(11 rows)
+(7 rows)
 
 -- Incremental sort vs. set operations with varno 0
 set enable_hashagg to off;
@@ -1546,30 +1544,34 @@ set min_parallel_index_scan_size = 0;
 -- Parallel sort below join.
 explain (costs off) select distinct sub.unique1, stringu1
 from tenk1, lateral (select tenk1.unique1 from generate_series(1, 1000)) as sub;
-                        QUERY PLAN                         
------------------------------------------------------------
+                            QUERY PLAN                            
+------------------------------------------------------------------
  Unique
    Group Key: tenk1.unique1, tenk1.stringu1
    ->  Sort
          Sort Key: tenk1.unique1, tenk1.stringu1
          ->  Nested Loop
-               ->  Index Scan using tenk1_unique1 on tenk1
                ->  Function Scan on generate_series
+               ->  Materialize
+                     ->  Bitmap Heap Scan on tenk1
+                           ->  Bitmap Index Scan on tenk1_unique1
  Optimizer: Postgres query optimizer
-(8 rows)
+(10 rows)
 
 explain (costs off) select sub.unique1, stringu1
 from tenk1, lateral (select tenk1.unique1 from generate_series(1, 1000)) as sub
 order by 1, 2;
-                     QUERY PLAN                      
------------------------------------------------------
+                         QUERY PLAN                         
+------------------------------------------------------------
  Sort
    Sort Key: tenk1.unique1, tenk1.stringu1
    ->  Nested Loop
-         ->  Index Scan using tenk1_unique1 on tenk1
          ->  Function Scan on generate_series
+         ->  Materialize
+               ->  Bitmap Heap Scan on tenk1
+                     ->  Bitmap Index Scan on tenk1_unique1
  Optimizer: Postgres query optimizer
-(6 rows)
+(8 rows)
 
 -- Parallel sort but with expression that can be safely generated at the base rel.
 explain (costs off) select distinct sub.unique1, md5(stringu1)
@@ -1581,10 +1583,12 @@ from tenk1, lateral (select tenk1.unique1 from generate_series(1, 1000)) as sub;
    ->  Sort
          Sort Key: tenk1.unique1, (md5((tenk1.stringu1)::text)) COLLATE "C"
          ->  Nested Loop
-               ->  Index Scan using tenk1_unique1 on tenk1
                ->  Function Scan on generate_series
+               ->  Materialize
+                     ->  Bitmap Heap Scan on tenk1
+                           ->  Bitmap Index Scan on tenk1_unique1
  Optimizer: Postgres query optimizer
-(8 rows)
+(10 rows)
 
 explain (costs off) select sub.unique1, md5(stringu1)
 from tenk1, lateral (select tenk1.unique1 from generate_series(1, 1000)) as sub
@@ -1594,10 +1598,12 @@ order by 1, 2;
  Sort
    Sort Key: tenk1.unique1, (md5((tenk1.stringu1)::text)) COLLATE "C"
    ->  Nested Loop
-         ->  Index Scan using tenk1_unique1 on tenk1
          ->  Function Scan on generate_series
+         ->  Materialize
+               ->  Bitmap Heap Scan on tenk1
+                     ->  Bitmap Index Scan on tenk1_unique1
  Optimizer: Postgres query optimizer
-(6 rows)
+(8 rows)
 
 -- Parallel sort with an aggregate that can be safely generated in parallel,
 -- but we can't sort by partial aggregate values.
@@ -1627,38 +1633,40 @@ explain (costs off) select distinct
   unique1,
   (select t.unique1 from tenk1 where tenk1.unique1 = t.unique1)
 from tenk1 t, generate_series(1, 1000);
-                            QUERY PLAN                            
-------------------------------------------------------------------
+                               QUERY PLAN                               
+------------------------------------------------------------------------
  Unique
    Group Key: t.unique1, ((SubPlan 1))
    ->  Sort
          Sort Key: t.unique1, ((SubPlan 1))
          ->  Nested Loop
-               ->  Index Only Scan using tenk1_unique1 on tenk1 t
                ->  Function Scan on generate_series
+               ->  Materialize
+                     ->  Index Only Scan using tenk1_unique1 on tenk1 t
                SubPlan 1
                  ->  Index Only Scan using tenk1_unique1 on tenk1
                        Index Cond: (unique1 = t.unique1)
  Optimizer: Postgres query optimizer
-(11 rows)
+(12 rows)
 
 explain (costs off) select
   unique1,
   (select t.unique1 from tenk1 where tenk1.unique1 = t.unique1)
 from tenk1 t, generate_series(1, 1000)
 order by 1, 2;
-                         QUERY PLAN                         
-------------------------------------------------------------
+                            QUERY PLAN                            
+------------------------------------------------------------------
  Sort
    Sort Key: t.unique1, ((SubPlan 1))
    ->  Nested Loop
-         ->  Index Only Scan using tenk1_unique1 on tenk1 t
          ->  Function Scan on generate_series
+         ->  Materialize
+               ->  Index Only Scan using tenk1_unique1 on tenk1 t
          SubPlan 1
            ->  Index Only Scan using tenk1_unique1 on tenk1
                  Index Cond: (unique1 = t.unique1)
  Optimizer: Postgres query optimizer
-(9 rows)
+(10 rows)
 
 -- Parallel sort but with expression not available until the upper rel.
 explain (costs off) select distinct sub.unique1, stringu1 || random()::text
@@ -1670,10 +1678,12 @@ from tenk1, lateral (select tenk1.unique1 from generate_series(1, 1000)) as sub;
    ->  Sort
          Sort Key: tenk1.unique1, (((tenk1.stringu1)::text || (random())::text)) COLLATE "C"
          ->  Nested Loop
-               ->  Index Scan using tenk1_unique1 on tenk1
                ->  Function Scan on generate_series
+               ->  Materialize
+                     ->  Bitmap Heap Scan on tenk1
+                           ->  Bitmap Index Scan on tenk1_unique1
  Optimizer: Postgres query optimizer
-(8 rows)
+(10 rows)
 
 explain (costs off) select sub.unique1, stringu1 || random()::text
 from tenk1, lateral (select tenk1.unique1 from generate_series(1, 1000)) as sub
@@ -1683,10 +1693,12 @@ order by 1, 2;
  Sort
    Sort Key: tenk1.unique1, (((tenk1.stringu1)::text || (random())::text)) COLLATE "C"
    ->  Nested Loop
-         ->  Index Scan using tenk1_unique1 on tenk1
          ->  Function Scan on generate_series
+         ->  Materialize
+               ->  Bitmap Heap Scan on tenk1
+                     ->  Bitmap Index Scan on tenk1_unique1
  Optimizer: Postgres query optimizer
-(6 rows)
+(8 rows)
 
 -- Disallow pushing down sort when pathkey is an SRF.
 explain (costs off) select unique1 from tenk1 order by unnest('{1,2}'::int[]);

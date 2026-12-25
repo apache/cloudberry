@@ -12,7 +12,7 @@
  * For UPDATE and DELETE queries, the targetlist must also contain "junk"
  * tlist entries needed to allow the executor to identify the rows to be
  * updated or deleted; for example, the ctid of a heap row.  (The planner
- * adds these; they're not in what we receive from the planner/rewriter.)
+ * adds these; they're not in what we receive from the parser/rewriter.)
  *
  * For all query types, there can be additional junk tlist entries, such as
  * sort keys, Vars needed for a RETURNING list, and row ID information needed
@@ -27,7 +27,7 @@
  *
  * Portions Copyright (c) 2006-2008, Greenplum inc
  * Portions Copyright (c) 2012-Present VMware, Inc. or its affiliates.
- * Portions Copyright (c) 1996-2021, PostgreSQL Global Development Group
+ * Portions Copyright (c) 1996-2023, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
  *
  * IDENTIFICATION
@@ -46,20 +46,24 @@
 #include "optimizer/tlist.h"
 #include "parser/parse_coerce.h"
 #include "parser/parsetree.h"
+#include "utils/lsyscache.h"
 #include "utils/rel.h"
 
 #include "catalog/gp_distribution_policy.h"     /* CDB: POLICYTYPE_PARTITIONED */
 #include "catalog/pg_inherits.h"
+#include "catalog/pg_partitioned_table.h"
 #include "optimizer/plancat.h"
 #include "parser/parse_relation.h"
+#include "utils/builtins.h"
 #include "utils/lsyscache.h"
+#include "utils/syscache.h"
 
 static bool check_splitupdate(List *tlist, Index result_relation, Relation rel);
 static List *supplement_simply_updatable_targetlist(PlannerInfo *root,
 													List *range_table,
 													List *tlist);
 
-static List *expand_insert_targetlist(List *tlist, Relation rel, Index split_update_result_relation);
+List *expand_insert_targetlist(PlannerInfo *root, List *tlist, Relation rel, Index split_update_result_relation);
 
 
 
@@ -116,7 +120,7 @@ preprocess_targetlist(PlannerInfo *root)
 	 */
 	tlist = parse->targetList;
 	if (command_type == CMD_INSERT)
-		tlist = expand_insert_targetlist(tlist, target_relation, 0);
+		tlist = expand_insert_targetlist(root, tlist, target_relation, 0);
 	else if (command_type == CMD_UPDATE)
 	{
 		/*
@@ -137,19 +141,67 @@ preprocess_targetlist(PlannerInfo *root)
 				target_rte->relkind != RELKIND_PARTITIONED_TABLE)
 				ereport(ERROR, (errmsg("can't split update for inherit table: %s",
 								RelationGetRelationName(target_relation))));
-			tlist = expand_insert_targetlist(tlist, target_relation, result_relation);
+			tlist = expand_insert_targetlist(root, tlist, target_relation, result_relation);
+		}
+	}
+	else if (command_type == CMD_MERGE)
+	{
+		/* Check if any MERGE UPDATE action modifies distribution key columns */
+		foreach(lc, parse->mergeActionList)
+		{
+			MergeAction *action = lfirst(lc);
+			if (action->commandType == CMD_UPDATE &&
+				check_splitupdate(action->targetList, result_relation, target_relation))
+			{
+				root->merge_need_split_update = true;
+				break;
+			}
+		}
+
+		/*
+		 * When merge_need_split_update, the SplitMerge node needs all target
+		 * table columns in the subplan output so that the UPDATE projection
+		 * can read unchanged columns from the old row.  Add all non-dropped
+		 * user columns of the target table to the subplan targetlist.
+		 */
+		if (root->merge_need_split_update)
+		{
+			int		natts = RelationGetNumberOfAttributes(target_relation);
+
+			for (int attno = 1; attno <= natts; attno++)
+			{
+				Form_pg_attribute att = TupleDescAttr(target_relation->rd_att,
+													  attno - 1);
+				Var		   *var;
+
+				if (att->attisdropped)
+					continue;
+
+				var = makeVar(result_relation, attno,
+							  att->atttypid, att->atttypmod,
+							  att->attcollation, 0);
+
+				if (tlist_member((Expr *) var, tlist))
+					continue;	/* already present */
+
+				tlist = lappend(tlist,
+								makeTargetEntry((Expr *) var,
+												list_length(tlist) + 1,
+												NULL, true));
+			}
 		}
 	}
 
 	/*
-	 * For non-inherited UPDATE/DELETE, register any junk column(s) needed to
-	 * allow the executor to identify the rows to be updated or deleted.  In
-	 * the inheritance case, we do nothing now, leaving this to be dealt with
-	 * when expand_inherited_rtentry() makes the leaf target relations.  (But
-	 * there might not be any leaf target relations, in which case we must do
-	 * this in distribute_row_identity_vars().)
+	 * For non-inherited UPDATE/DELETE/MERGE, register any junk column(s)
+	 * needed to allow the executor to identify the rows to be updated or
+	 * deleted.  In the inheritance case, we do nothing now, leaving this to
+	 * be dealt with when expand_inherited_rtentry() makes the leaf target
+	 * relations.  (But there might not be any leaf target relations, in which
+	 * case we must do this in distribute_row_identity_vars().)
 	 */
-	if ((command_type == CMD_UPDATE || command_type == CMD_DELETE) &&
+	if ((command_type == CMD_UPDATE || command_type == CMD_DELETE ||
+		 command_type == CMD_MERGE) &&
 		!target_rte->inh)
 	{
 		/* row-identity logic expects to add stuff to processed_tlist */
@@ -162,6 +214,68 @@ preprocess_targetlist(PlannerInfo *root)
 	/* simply updatable cursors */
 	if (root->glob->simplyUpdatableRel != InvalidOid)
 		tlist = supplement_simply_updatable_targetlist(root, range_table, tlist);
+
+	/*
+	 * For MERGE we also need to handle the target list for each INSERT and
+	 * UPDATE action separately.  In addition, we examine the qual of each
+	 * action and add any Vars there (other than those of the target rel) to
+	 * the subplan targetlist.
+	 */
+	if (command_type == CMD_MERGE)
+	{
+		ListCell   *l;
+
+		/*
+		 * For MERGE, handle targetlist of each MergeAction separately. Give
+		 * the same treatment to MergeAction->targetList as we would have
+		 * given to a regular INSERT.  For UPDATE, collect the column numbers
+		 * being modified.
+		 */
+		foreach(l, parse->mergeActionList)
+		{
+			MergeAction *action = (MergeAction *) lfirst(l);
+			List	   *vars;
+			ListCell   *l2;
+
+			if (action->commandType == CMD_INSERT)
+				action->targetList = expand_insert_targetlist(root,
+															  action->targetList,
+															  target_relation,
+															  0);
+			else if (action->commandType == CMD_UPDATE)
+				action->updateColnos =
+					extract_update_targetlist_colnos(action->targetList, false);
+
+			/*
+			 * Add resjunk entries for any Vars and PlaceHolderVars used in
+			 * each action's targetlist and WHEN condition that belong to
+			 * relations other than the target.  We don't expect to see any
+			 * aggregates or window functions here.
+			 */
+			vars = pull_var_clause((Node *)
+								   list_concat_copy((List *) action->qual,
+													action->targetList),
+								   PVC_INCLUDE_PLACEHOLDERS);
+			foreach(l2, vars)
+			{
+				Var		   *var = (Var *) lfirst(l2);
+				TargetEntry *tle;
+
+				if (IsA(var, Var) && var->varno == result_relation &&
+				    !root->merge_need_split_update)
+					continue;	/* don't need it unless split update */
+
+				if (tlist_member((Expr *) var, tlist))
+					continue;	/* already got it */
+
+				tle = makeTargetEntry((Expr *) var,
+									  list_length(tlist) + 1,
+									  NULL, true);
+				tlist = lappend(tlist, tle);
+			}
+			list_free(vars);
+		}
+	}
 
 	/*
 	 * Add necessary junk columns for rowmarked rels.  These values are needed
@@ -334,8 +448,8 @@ extract_update_targetlist_colnos(List *tlist, bool reorder_resno)
  * Once upon a time we also did more or less this with UPDATE targetlists,
  * but now this code is only applied to INSERT targetlists.
  */
-static List *
-expand_insert_targetlist(List *tlist, Relation rel, Index split_update_result_relation)
+List *
+expand_insert_targetlist(PlannerInfo *root, List *tlist, Relation rel, Index split_update_result_relation)
 {
 	List	   *new_tlist = NIL;
 	ListCell   *tlist_item;
@@ -376,9 +490,8 @@ expand_insert_targetlist(List *tlist, Relation rel, Index split_update_result_re
 			 *
 			 * INSERTs should insert NULL in this case.  (We assume the
 			 * rewriter would have inserted any available non-NULL default
-			 * value.)  Also, if the column isn't dropped, apply any domain
-			 * constraints that might exist --- this is to catch domain NOT
-			 * NULL.
+			 * value.)  Also, normally we must apply any domain constraints
+			 * that might exist --- this is to catch domain NOT NULL.
 			 *
 			 * When generating a NULL constant for a dropped column, we label
 			 * it INT4 (any other guaranteed-to-exist datatype would do as
@@ -388,41 +501,17 @@ expand_insert_targetlist(List *tlist, Relation rel, Index split_update_result_re
 			 * representation is datatype-independent.  This could perhaps
 			 * confuse code comparing the finished plan to the target
 			 * relation, however.
+			 *
+			 * Another exception is that if the column is generated, the value
+			 * we produce here will be ignored, and we don't want to risk
+			 * throwing an error.  So in that case we *don't* want to apply
+			 * domain constraints, so we must produce a NULL of the base type.
+			 * Again, code comparing the finished plan to the target relation
+			 * must account for this.
 			 */
-			Oid			atttype = att_tup->atttypid;
-			Oid			attcollation = att_tup->attcollation;
 			Node	   *new_expr;
 
-			if (!att_tup->attisdropped)
-			{
-				if (split_update_result_relation)
-				{
-					new_expr = (Node *) makeVar(split_update_result_relation,
-												attrno,
-												atttype,
-												att_tup->atttypmod,
-												attcollation,
-												0);
-				}
-				else
-				{
-				new_expr = (Node *) makeConst(atttype,
-											  -1,
-											  attcollation,
-											  att_tup->attlen,
-											  (Datum) 0,
-											  true, /* isnull */
-											  att_tup->attbyval);
-				new_expr = coerce_to_domain(new_expr,
-											InvalidOid, -1,
-											atttype,
-											COERCION_IMPLICIT,
-											COERCE_IMPLICIT_CAST,
-											-1,
-											false);
-				}
-			}
-			else
+			if (att_tup->attisdropped)
 			{
 				/* Insert NULL for dropped column */
 				new_expr = (Node *) makeConst(INT4OID,
@@ -432,6 +521,48 @@ expand_insert_targetlist(List *tlist, Relation rel, Index split_update_result_re
 											  (Datum) 0,
 											  true, /* isnull */
 											  true /* byval */ );
+			}
+			else
+			{
+				if (split_update_result_relation)
+				{
+					new_expr = (Node *) makeVar(split_update_result_relation,
+												attrno,
+												att_tup->atttypid,
+												att_tup->atttypmod,
+												att_tup->attcollation,
+												0);
+				}
+				else
+				{
+					if (att_tup->attgenerated)
+					{
+						/* Generated column, insert a NULL of the base type */
+						Oid			baseTypeId = att_tup->atttypid;
+						int32		baseTypeMod = att_tup->atttypmod;
+
+						baseTypeId = getBaseTypeAndTypmod(baseTypeId, &baseTypeMod);
+						new_expr = (Node *) makeConst(baseTypeId,
+													  baseTypeMod,
+													  att_tup->attcollation,
+													  att_tup->attlen,
+													  (Datum) 0,
+													  true, /* isnull */
+													  att_tup->attbyval);
+					}
+					else
+					{
+						/* Normal column, insert a NULL of the column datatype */
+						new_expr = coerce_null_to_domain(att_tup->atttypid,
+														 att_tup->atttypmod,
+														 att_tup->attcollation,
+														 att_tup->attlen,
+														 att_tup->attbyval);
+						/* Must run expression preprocessing on any non-const nodes */
+						if (!IsA(new_expr, Const))
+							new_expr = eval_const_expressions(root, new_expr);
+					}
+				}
 			}
 
 			new_tle = makeTargetEntry((Expr *) new_expr,
@@ -470,18 +601,108 @@ expand_insert_targetlist(List *tlist, Relation rel, Index split_update_result_re
 	return new_tlist;
 }
 
+/*
+ * Sub-partitions may have a different physical column layout than the
+ * root (dropped columns, ATTACH PARTITION), so attributes are mapped to
+ * the root by name.
+ */
+static bool
+is_partkey_updated(Oid rootoid, List *inheritors, Bitmapset *changed_cols)
+{
+	ListCell   *lc;
+
+	foreach(lc, inheritors)
+	{
+		HeapTuple	tuple;
+		Datum		datum;
+		bool		isnull;
+		Form_pg_partitioned_table form;
+		Oid			relid = lfirst_oid(lc);
+		Bitmapset  *attnos = NULL;
+
+		tuple = SearchSysCache1(PARTRELID, ObjectIdGetDatum(relid));
+		if (!HeapTupleIsValid(tuple))
+			continue;
+
+		form = (Form_pg_partitioned_table) GETSTRUCT(tuple);
+		for (int i = 0; i < form->partnatts; i++)
+		{
+			if (form->partattrs.values[i] != 0)
+				attnos = bms_add_member(attnos,
+						form->partattrs.values[i] - FirstLowInvalidHeapAttributeNumber);
+		}
+
+		datum = SysCacheGetAttr(PARTRELID, tuple,
+								Anum_pg_partitioned_table_partexprs, &isnull);
+		if (!isnull)
+		{
+			char	   *exprString;
+			Node	   *expr;
+
+			exprString = TextDatumGetCString(datum);
+			expr = stringToNode(exprString);
+			pfree(exprString);
+
+			/* partition expressions always use varno 1 */
+			pull_varattnos((Node *) expr, 1, &attnos);
+
+			if (expr != NULL)
+				pfree(expr);
+		}
+
+		ReleaseSysCache(tuple);
+
+		for (int x = -1; (x = bms_next_member(attnos, x)) >= 0; )
+		{
+			AttrNumber	attno = x + FirstLowInvalidHeapAttributeNumber;
+			AttrNumber	rootattno;
+
+			/* attno is not InvalidAttrNumber and not a system column */
+			Assert (attno >= 0);
+
+			if (attno == InvalidAttrNumber) /* whole-row partition key */
+			{
+				bms_free(attnos);
+				return true;
+			}
+
+			if (relid == rootoid)
+				rootattno = attno;
+			else
+				rootattno = get_attnum(rootoid,
+									   get_attname(relid, attno, false));
+
+			Assert (rootattno > 0);
+
+			if (bms_is_member(rootattno, changed_cols))
+			{
+				bms_free(attnos);
+				return true;
+			}
+		}
+
+		bms_free(attnos);
+	}
+
+	return false;
+}
+
 static bool
 check_splitupdate(List *tlist, Index result_relation, Relation rel)
 {
 	ListCell   *lc;
-	int			attrno;
 	Bitmapset  *changed_cols = NULL;
+	GpPolicy   *targetPolicy = rel->rd_cdbpolicy;
+	List	   *inheritors;
+
+	if (targetPolicy == NULL ||
+		targetPolicy->ptype != POLICYTYPE_PARTITIONED ||
+		targetPolicy->nattrs == 0)
+		return false;
 
 	foreach(lc, tlist)
 	{
 		TargetEntry *tle = (TargetEntry *) lfirst(lc);
-		attrno = tle->resno;
-
 		if (tle->resjunk)
 			continue;
 
@@ -494,6 +715,7 @@ check_splitupdate(List *tlist, Index result_relation, Relation rel)
 
 		{
 			bool		col_changed = true;
+			int			attrno = tle->resno;
 
 			/*
 			 * The column is unchanged, if the new value is a Var that refers
@@ -517,29 +739,71 @@ check_splitupdate(List *tlist, Index result_relation, Relation rel)
 	 * If an UPDATE can move the tuples from one segment to another, we will
 	 * need to create a Split Update node for it. The node is created later
 	 * in the planning.
+	 * Was any distribution key column among the changed columns?
 	 */
+	for (int i = 0; i < targetPolicy->nattrs; i++)
 	{
-		GpPolicy   *targetPolicy;
-		bool		key_col_updated = false;
-
-		/* Was any distribution key column among the changed columns? */
-		targetPolicy = GpPolicyFetch(RelationGetRelid(rel));
-		if (targetPolicy->ptype == POLICYTYPE_PARTITIONED)
+		if (bms_is_member(targetPolicy->attrs[i], changed_cols))
 		{
-			int			i;
-
-			for (i = 0; i < targetPolicy->nattrs; i++)
-			{
-				if (bms_is_member(targetPolicy->attrs[i], changed_cols))
-				{
-					key_col_updated = true;
-					break;
-				}
-			}
+			bms_free(changed_cols);
+			return true;
 		}
-		bms_free(changed_cols);
-		return key_col_updated;
 	}
+
+
+	if (rel->rd_rel->relkind != RELKIND_PARTITIONED_TABLE)
+	{
+		bms_free(changed_cols);
+		return false;
+	}
+
+	inheritors = find_all_inheritors(RelationGetRelid(rel), NoLock, NULL);
+
+	/* Check if partition key is updated */
+	if (!is_partkey_updated(RelationGetRelid(rel), inheritors, changed_cols))
+	{
+		list_free(inheritors);
+		bms_free(changed_cols);
+		return false;
+	}
+
+	bms_free(changed_cols);
+
+	/*
+	 * Check if there are partitions which are distributed randomly. These
+	 * partitions appear as a result of ALTER TABLE ... EXPAND PARTITION PREPARE
+	 */
+	foreach(lc, inheritors)
+	{
+		HeapTuple	tuple;
+		int2vector *distkey;
+		bool		isNull;
+		bool		noDistKeys;
+		Oid			relid = lfirst_oid(lc);
+
+		tuple = SearchSysCache1(GPPOLICYID, ObjectIdGetDatum(relid));
+		if (!HeapTupleIsValid(tuple))
+		{
+			list_free(inheritors);
+			return true;
+		}
+
+		distkey = (int2vector *) DatumGetPointer(
+			SysCacheGetAttr(GPPOLICYID, tuple,
+							Anum_gp_distribution_policy_distkey,
+							&isNull));
+
+		noDistKeys = isNull || distkey->dim1 == 0;
+		ReleaseSysCache(tuple);
+		if (noDistKeys)
+		{
+			list_free(inheritors);
+			return true;
+		}
+	}
+
+	list_free(inheritors);
+	return false;
 }
 
 /*

@@ -21,10 +21,15 @@
 #include "access/aomd.h"
 #include "access/appendonlytid.h"
 #include "access/appendonlywriter.h"
+#include "access/genam.h"
 #include "access/heapam.h"
 #include "access/hio.h"
+#include "access/reloptions.h"
+#include "access/sysattr.h"
+#include "access/xact.h"
 #include "catalog/catalog.h"
 #include "catalog/gp_fastsequence.h"
+#include "catalog/index.h"
 #include "catalog/namespace.h"
 #include "catalog/pg_appendonly.h"
 #include "catalog/pg_attribute_encoding.h"
@@ -36,11 +41,15 @@
 #include "cdb/cdbappendonlystoragewrite.h"
 #include "cdb/cdbvars.h"
 #include "executor/executor.h"
+#include "commands/defrem.h"
 #include "fmgr.h"
 #include "miscadmin.h"
+#include "nodes/altertablenodes.h"
+#include "optimizer/optimizer.h"
 #include "pgstat.h"
 #include "storage/procarray.h"
 #include "storage/smgr.h"
+#include "utils/builtins.h"
 #include "utils/datumstream.h"
 #include "utils/faultinjector.h"
 #include "utils/guc.h"
@@ -50,7 +59,6 @@
 #include "utils/snapmgr.h"
 #include "utils/syscache.h"
 
-
 static AOCSScanDesc aocs_beginscan_internal(Relation relation,
 						AOCSFileSegInfo **seginfo,
 						int total_seg,
@@ -58,12 +66,16 @@ static AOCSScanDesc aocs_beginscan_internal(Relation relation,
 						Snapshot appendOnlyMetaDataSnapshot,
 						ParallelTableScanDesc parallel_scan,
 						bool *proj,
+						AOCSProjectionKind projKind,
 						uint32 flags);
 
 static void reorder_qual_col(AOCSScanDesc scan);
 static bool aocs_col_predicate_test(AOCSScanDesc scan, TupleTableSlot *slot, int i, bool sample_phase);
 static bool aocs_getnext_sample(AOCSScanDesc scan, ScanDirection direction, TupleTableSlot *slot);
 static void aocs_insert_finish_guts(AOCSInsertDesc aoInsertDesc);
+static void aocs_parallelscan_init(AOCSScanDesc scan);
+static inline bool aocs_parallelscan_chunk_done(AOCSScanDesc scan);
+static int aocs_parallelscan_next_chunk(AOCSScanDesc scan);
 
 /* Hook for plugins to get control in aocs_delete() */
 aocs_delete_hook_type aocs_delete_hook = NULL;
@@ -82,7 +94,6 @@ open_datumstreamread_segfile(
 	int			segNo = segInfo->segno;
 	char		fn[MAXPGPATH];
 	int32		fileSegNo;
-	RelFileNode node = rel->rd_node;
 	Oid         relid = RelationGetRelid(rel);
 
 	/* Filenum for the column */
@@ -94,8 +105,7 @@ open_datumstreamread_segfile(
 	Assert(strlen(fn) + 1 <= MAXPGPATH);
 
 	Assert(ds);
-	datumstreamread_open_file(ds, fn, e->eof, e->eof_uncompressed, node,
-							  fileSegNo, segInfo->formatversion);
+	datumstreamread_open_file(ds, fn, e->eof, e->eof_uncompressed,segInfo->formatversion);
 }
 
 /*
@@ -115,18 +125,18 @@ open_all_datumstreamread_segfiles(AOCSScanDesc scan, AOCSFileSegInfo *segInfo)
 	AttrNumber 		*proj_atts = scan->columnScanInfo.proj_atts;
 	AttrNumber 		num_proj_atts = scan->columnScanInfo.num_proj_atts;
 	AppendOnlyBlockDirectory *blockDirectory = scan->blockDirectory;
-	char *basepath = relpathbackend(rel->rd_node, rel->rd_backend, MAIN_FORKNUM);
+	char *basepath = relpathbackend(rel->rd_locator, rel->rd_backend, MAIN_FORKNUM);
 
 	Assert(proj_atts);
 	for (AttrNumber i = 0; i < num_proj_atts; i++)
 	{
 		AttrNumber	attno = proj_atts[i];
 
-		RelationOpenSmgr(rel);
 		open_datumstreamread_segfile(basepath, rel, segInfo, ds[attno], attno);
 
-		/* skip reading block for ANALYZE */
-		if ((scan->rs_base.rs_flags & SO_TYPE_ANALYZE) != 0)
+		/* skip reading block for ANALYZE/partial scan */
+		if ((scan->rs_base.rs_flags & SO_TYPE_ANALYZE) != 0 ||
+			scan->partialScan)
 			continue;
 
 		datumstreamread_block(ds[attno], blockDirectory, attno);
@@ -146,9 +156,9 @@ open_ds_write(Relation rel, DatumStreamWrite **ds, TupleDesc relationTupleDesc, 
 {
 	int			natts = RelationGetNumberOfAttributes(rel);
 	StdRdOptions **opts = RelationGetAttributeOptions(rel);
-	RelFileNodeBackend rnode;
+	RelFileLocatorBackend rnode;
 
-	rnode.node = rel->rd_node;
+	rnode.locator = rel->rd_locator;
 	rnode.backend = rel->rd_backend;
 
 
@@ -181,8 +191,6 @@ open_ds_write(Relation rel, DatumStreamWrite **ds, TupleDesc relationTupleDesc, 
 		clvl = opts[i]->compresslevel;
 		blksz = opts[i]->blocksize;
 
-		RelationOpenSmgr(rel);
-
 		ds[i] = create_datumstreamwrite(ct,
 										clvl,
 										checksum,
@@ -193,7 +201,7 @@ open_ds_write(Relation rel, DatumStreamWrite **ds, TupleDesc relationTupleDesc, 
 										/* title */ titleBuf.data,
 										XLogIsNeeded() && RelationNeedsWAL(rel),
 										&rnode,
-										rel->rd_smgr->smgr_ao);
+										RelationGetSmgr(rel)->smgr_ao);
 
 	}
 }
@@ -274,8 +282,6 @@ open_ds_read(Relation rel, DatumStreamRead **ds, TupleDesc relationTupleDesc,
 						 attno + 1,
 						 NameStr(attr->attname));
 
-		RelationOpenSmgr(rel);
-
 		ds[attno] = create_datumstreamread(ct,
 										   clvl,
 										   checksum,
@@ -284,8 +290,8 @@ open_ds_read(Relation rel, DatumStreamRead **ds, TupleDesc relationTupleDesc,
 										   RelationGetRelationName(rel),
 										   RelationGetRelid(rel),
 										    /* title */ titleBuf.data,
-										   &rel->rd_node,
-										   rel->rd_smgr->smgr_ao);
+										   &rel->rd_locator,
+										   RelationGetSmgr(rel)->smgr_ao);
 	}
 }
 
@@ -317,14 +323,64 @@ close_ds_write(DatumStreamWrite **ds, int nvp)
 	}
 }
 
-static void
+/*
+ * Move the anchor column into the anchor position in the projection array, 
+ * which is index 0. If the anchor column is not in the projection, add it.
+ * If it's already in the projection, swap it with the current first.
+ *
+ * Return the new length of the projection array.
+ */
+int aoco_proj_move_anchor_first(AttrNumber *proj_atts,
+								int num_proj_atts,
+								int anchor_colno)
+{
+	int 			anchor_proj_i;
+
+	Assert(proj_atts);
+
+	/* if anchor is already at the first, nothing to do. */
+	if (proj_atts[ANCHOR_COL_IN_PROJ] == anchor_colno)
+		return num_proj_atts;
+
+	/* find the anchor colno in the projection */
+	for (anchor_proj_i = 0; anchor_proj_i < num_proj_atts; anchor_proj_i++)
+		if (proj_atts[anchor_proj_i] == anchor_colno)
+			break;
+
+	/* move the current first colno elsewhere */
+	if (anchor_proj_i == num_proj_atts)
+		/* no anchor column in projection, append the current first to the end */
+		proj_atts[num_proj_atts++] = proj_atts[ANCHOR_COL_IN_PROJ];
+	else
+		/* an anchor column is in projection, move the current first there */
+		proj_atts[anchor_proj_i] = proj_atts[ANCHOR_COL_IN_PROJ];
+
+	/* finally, place anchor column at first */
+	proj_atts[ANCHOR_COL_IN_PROJ] = anchor_colno;
+
+	return num_proj_atts;
+}
+
+void
 initscan_with_colinfo(AOCSScanDesc scan)
 {
 	MemoryContext	oldCtx;
 	AttrNumber		natts;
+	int 			anchor_colno;
 
 	Assert(scan->columnScanInfo.relationTupleDesc);
 	natts = scan->columnScanInfo.relationTupleDesc->natts;
+
+	scan->cur_seg = -1;
+	scan->segrowsprocessed = 0;
+
+	ItemPointerSet(&scan->cdb_fake_ctid, 0, 0);
+
+	scan->totalBytesRead = 0;
+
+	/* if the table has zero column, the rest of this function is no-op */
+	if (natts == 0)
+		return;
 
 	oldCtx = MemoryContextSwitchTo(scan->columnScanInfo.scanCtx);
 
@@ -332,14 +388,101 @@ initscan_with_colinfo(AOCSScanDesc scan)
 		scan->columnScanInfo.ds = (DatumStreamRead **)
 								  palloc0(natts * sizeof(DatumStreamRead *));
 
-	if (scan->columnScanInfo.proj_atts == NULL)
-	{
-		scan->columnScanInfo.num_proj_atts = natts;
-		scan->columnScanInfo.proj_atts = (AttrNumber *)
-										 palloc0(natts * sizeof(AttrNumber));
+	/* pick the anchor column to scan first */
+	anchor_colno = get_anchor_col(scan->seginfo, 
+											scan->total_seg,
+											natts,
+											scan->rs_base.rs_rd,
+											scan->columnScanInfo.proj_atts,
+											scan->columnScanInfo.num_proj_atts);
 
-		for (AttrNumber attno = 0; attno < natts; attno++)
-			scan->columnScanInfo.proj_atts[attno] = attno;
+	/* the anchor column should be a valid column in the table */
+	Assert(anchor_colno >= 0 && anchor_colno < natts);
+
+	/* based on the column projection kind, initialize the projection array */
+	switch(scan->columnScanInfo.projKind)
+	{
+		case AOCS_PROJ_ANY:
+			/* we are told to pick any one column, pick the anchor */
+			scan->columnScanInfo.num_proj_atts = 1;
+			scan->columnScanInfo.proj_atts[0] = anchor_colno;
+			break;
+		case AOCS_PROJ_SOME:
+			/* we are told to pick some columns which has already been initialized */
+			break;
+		case AOCS_PROJ_ALL:
+			/* we are told to project all columns */
+			scan->columnScanInfo.num_proj_atts = natts;
+			for (AttrNumber attno = 0; attno < natts; attno++)
+				scan->columnScanInfo.proj_atts[attno] = attno;
+			break;
+		default:
+			ereport(ERROR, errmsg("Unrecognized AOCS projection kind: %d",
+				 				scan->columnScanInfo.projKind));
+	}
+
+	/*
+	 * GPDB_PORT: cbdb pushes per-column quals down into the scan, and
+	 * aos_pushdown_qual[]/aos_qual_rows[] are indexed by *projection position*,
+	 * not by attno -- scan_begin_extractcolumns() uses move_attr_forward() to
+	 * put each qual's column at the matching position.  Moving the anchor
+	 * column to the front permutes proj_atts, so the same permutation has to be
+	 * applied to those arrays or a qual ends up being evaluated against the
+	 * wrong column.  (Dropping the pushdown instead is not an option: the
+	 * pushed-down quals have already been removed from the scan node's own
+	 * qual list, so they would simply stop being applied.)
+	 */
+	{
+		AttrNumber	old_first = scan->columnScanInfo.proj_atts[ANCHOR_COL_IN_PROJ];
+		int			anchor_pos = -1;
+		int			old_num = scan->columnScanInfo.num_proj_atts;
+
+		if (old_first != anchor_colno)
+		{
+			for (int i = 0; i < old_num; i++)
+			{
+				if (scan->columnScanInfo.proj_atts[i] == anchor_colno)
+				{
+					anchor_pos = i;
+					break;
+				}
+			}
+		}
+
+		scan->columnScanInfo.num_proj_atts = aoco_proj_move_anchor_first(scan->columnScanInfo.proj_atts,
+													scan->columnScanInfo.num_proj_atts,
+													anchor_colno);
+
+		if (scan->aos_pushdown_qual && old_first != anchor_colno)
+		{
+			if (anchor_pos >= 0)
+			{
+				ExprState  *q = scan->aos_pushdown_qual[ANCHOR_COL_IN_PROJ];
+
+				scan->aos_pushdown_qual[ANCHOR_COL_IN_PROJ] = scan->aos_pushdown_qual[anchor_pos];
+				scan->aos_pushdown_qual[anchor_pos] = q;
+				if (scan->aos_qual_rows)
+				{
+					int			r = scan->aos_qual_rows[ANCHOR_COL_IN_PROJ];
+
+					scan->aos_qual_rows[ANCHOR_COL_IN_PROJ] = scan->aos_qual_rows[anchor_pos];
+					scan->aos_qual_rows[anchor_pos] = r;
+				}
+			}
+			else
+			{
+				/* the old first column was appended at the end */
+				int			last = scan->columnScanInfo.num_proj_atts - 1;
+
+				scan->aos_pushdown_qual[last] = scan->aos_pushdown_qual[ANCHOR_COL_IN_PROJ];
+				scan->aos_pushdown_qual[ANCHOR_COL_IN_PROJ] = NULL;
+				if (scan->aos_qual_rows)
+				{
+					scan->aos_qual_rows[last] = scan->aos_qual_rows[ANCHOR_COL_IN_PROJ];
+					scan->aos_qual_rows[ANCHOR_COL_IN_PROJ] = 0;
+				}
+			}
+		}
 	}
 
 	open_ds_read(scan->rs_base.rs_rd, scan->columnScanInfo.ds,
@@ -349,42 +492,20 @@ initscan_with_colinfo(AOCSScanDesc scan)
 
 	MemoryContextSwitchTo(oldCtx);
 
-	scan->cur_seg = -1;
-	scan->segrowsprocessed = 0;
-
-	ItemPointerSet(&scan->cdb_fake_ctid, 0, 0);
-
-	scan->totalBytesRead = 0;
-
 	pgstat_count_heap_scan(scan->rs_base.rs_rd);
 }
 
 static int
 open_next_scan_seg(AOCSScanDesc scan)
 {
-	bool 		isParallel = false;
-	ParallelBlockTableScanDesc pbscan = NULL;
-
 	if (scan->rs_base.rs_parallel != NULL)
-	{
-		isParallel = true;
-		pbscan = (ParallelBlockTableScanDesc) scan->rs_base.rs_parallel;
-	}
+		return aocs_parallelscan_next_chunk(scan);
 
 	while (scan->cur_seg < scan->total_seg)
 	{
-		if (isParallel)
-		{
-			scan->cur_seg = pg_atomic_fetch_add_u64(&pbscan->phs_nallocated, 1);
-			if (scan->cur_seg >= pbscan->phs_nblocks)
-				break;
-		}
-		else
-		{
-			scan->cur_seg = scan->cur_seg + 1;
-			if (scan->cur_seg >= scan->total_seg)
-				break;
-		}
+		scan->cur_seg = scan->cur_seg + 1;
+		if (scan->cur_seg >= scan->total_seg)
+			break;
 
 		AOCSFileSegInfo *curSegInfo = scan->seginfo[scan->cur_seg];
 
@@ -395,9 +516,11 @@ open_next_scan_seg(AOCSScanDesc scan)
 			/*
 			 * If the segment is entirely empty, nothing to do.
 			 *
-			 * We assume the corresponding segments for every column to be in
-			 * the same state. So somewhat arbitrarily, we check the state of
-			 * the first column we'll be accessing.
+			 * We used to assume the corresponding segments for every column to
+			 * be in the same state, and check the state of the first column.
+			 * Since the introduction of missing-mode ADD COLUMN, a column could
+			 * have missing values in them and we have to find the anchor column
+			 * to scan.
 			 */
 
 			/*
@@ -410,7 +533,7 @@ open_next_scan_seg(AOCSScanDesc scan)
 			{
 				AOCSVPInfoEntry *e;
 
-				e = getAOCSVPEntry(curSegInfo, scan->columnScanInfo.proj_atts[0]);
+				e = getAOCSVPEntry(curSegInfo, scan->columnScanInfo.proj_atts[ANCHOR_COL_IN_PROJ]);
 				if (e->eof == 0)
 					elog(ERROR, "inconsistent segment state for relation %s, segment %d, tuple count " INT64_FORMAT,
 						 RelationGetRelationName(scan->rs_base.rs_rd),
@@ -445,6 +568,26 @@ open_next_scan_seg(AOCSScanDesc scan)
 	}
 
 	return -1;
+}
+
+/*
+ * Similar to open_next_scan_seg(), except that we explicitly specify the segno
+ * to be opened (via 'fsInfoIdx', an index into the scan's segfile array).
+ *
+ * We return true if we are successfully able to open the target segment.
+ *
+ * Since open_next_scan_seg() opens the next segment starting from
+ * (scan->cur_seg + 1), skipping empty/awaiting-drop segs, we also check if the
+ * seg opened isn't the one we targeted. If it isn't, then the target seg was
+ * empty/awaiting-drop, and we return false.
+ */
+static bool
+open_scan_seg(AOCSScanDesc scan, int fsInfoIdx)
+{
+	Assert(fsInfoIdx >= 0 && fsInfoIdx < scan->total_seg);
+
+	scan->cur_seg = fsInfoIdx - 1;
+	return open_next_scan_seg(scan) == fsInfoIdx;
 }
 
 static void
@@ -521,10 +664,13 @@ AOCSScanDesc
 aocs_beginrangescan(Relation relation,
 					Snapshot snapshot,
 					Snapshot appendOnlyMetaDataSnapshot,
-					int *segfile_no_arr, int segfile_count)
+					int *segfile_no_arr,
+					int segfile_count,
+					bool *proj)
 {
 	AOCSFileSegInfo **seginfo;
 	int			i;
+	AOCSProjectionKind 	projKind = proj ? AOCS_PROJ_SOME : AOCS_PROJ_ALL;
 
 	RelationIncrementReferenceCount(relation);
 
@@ -540,8 +686,9 @@ aocs_beginrangescan(Relation relation,
 								   segfile_count,
 								   snapshot,
 								   appendOnlyMetaDataSnapshot,
-								   NULL,
-								   NULL,
+								   NULL,	/* parallel_scan */
+								   proj,
+								   projKind,
 								   0);
 }
 
@@ -550,6 +697,7 @@ aocs_beginscan(Relation relation,
 			   Snapshot snapshot,
 			   ParallelTableScanDesc pscan,
 			   bool *proj,
+			   AOCSProjectionKind projKind,
 			   uint32 flags)
 {
 	AOCSFileSegInfo	  **seginfo;
@@ -577,6 +725,7 @@ aocs_beginscan(Relation relation,
 								   aocsMetaDataSnapshot,
 								   pscan,
 								   proj,
+								   projKind,
 								   flags);
 }
 
@@ -591,6 +740,7 @@ aocs_beginscan_internal(Relation relation,
 						Snapshot appendOnlyMetaDataSnapshot,
 						ParallelTableScanDesc parallel_scan,
 						bool *proj,
+						AOCSProjectionKind projKind,
 						uint32 flags)
 {
 	AOCSScanDesc	scan;
@@ -608,9 +758,22 @@ aocs_beginscan_internal(Relation relation,
 	scan->seginfo = seginfo;
 	scan->total_seg = total_seg;
 	scan->columnScanInfo.scanCtx = CurrentMemoryContext;
+	scan->partialScan = false;
 
 	/* relationTupleDesc will be inited by the slot when needed */
 	scan->columnScanInfo.relationTupleDesc = NULL;
+
+	/* get the attnums info */
+	scan->columnScanInfo.attnum_to_rownum = GetAttnumToLastrownumMapping(RelationGetRelid(relation), RelationGetNumberOfAttributes(relation),
+																					  &scan->columnScanInfo.has_missing_cols);
+
+	natts = RelationGetNumberOfAttributes(relation);
+
+	/* always allocate all, but assign one/some/all columns later */
+	scan->columnScanInfo.proj_atts = (AttrNumber *)
+									 palloc0(natts * sizeof(AttrNumber));
+
+	scan->columnScanInfo.projKind = projKind;
 
 	/*
 	 * We get an array of booleans to indicate which columns are needed. But
@@ -619,14 +782,12 @@ aocs_beginscan_internal(Relation relation,
 	 * needed can incur a noticeable overhead in aocs_getnext. So convert it
 	 * into an array of the attribute numbers of the required columns.
 	 *
-	 * However, if no array is given, then let it get lazily initialized when
-	 * needed since all the attributes will be fetched.
+	 * In other cases, we either need to scan all columns, or we just
+	 * want to project only one of the columns which we will select later. 
 	 */
-	if (proj)
+	if (projKind == AOCS_PROJ_SOME)
 	{
-		natts = RelationGetNumberOfAttributes(relation);
-		scan->columnScanInfo.proj_atts = (AttrNumber *)
-										 palloc0(natts * sizeof(AttrNumber));
+		Assert(proj); /* caller should indicate which columns to project */
 		scan->columnScanInfo.num_proj_atts = 0;
 
 		for (AttrNumber i = 0; i < natts; i++)
@@ -635,6 +796,10 @@ aocs_beginscan_internal(Relation relation,
 				scan->columnScanInfo.proj_atts[scan->columnScanInfo.num_proj_atts++] = i;
 		}
 	}
+#ifdef USE_ASSERT_CHECKING
+	else
+		Assert(!proj); /* caller should not indicate anything otherwise */
+#endif
 
 	scan->columnScanInfo.ds = NULL;
 
@@ -668,6 +833,9 @@ aocs_beginscan_internal(Relation relation,
 		}
 	}
 
+	if (scan->rs_base.rs_parallel != NULL)
+		aocs_parallelscan_init(scan);
+
 	return scan;
 }
 
@@ -685,10 +853,70 @@ aocs_rescan(AOCSScanDesc scan)
 	initscan_with_colinfo(scan);
 }
 
+/*
+ * Position an AOCS scan to start from a segno specified by the 'fsInfoIdx' in
+ * the scan's segfile array, and offset specified by blkdir entry 'dirEntry',
+ * for column specified by 'colIdx' in the scan's columnScanInfo.
+ *
+ * If we are unable to position the scan, we return false.
+ */
+bool
+aocs_positionscan(AOCSScanDesc scan,
+				  AppendOnlyBlockDirectoryEntry *dirEntry,
+				  int colIdx,
+				  int fsInfoIdx)
+{
+	int64 			beginFileOffset = dirEntry->range.fileOffset;
+	int64 			afterFileOffset = dirEntry->range.afterFileOffset;
+	DatumStreamRead *ds;
+	int 			dsIdx;
+
+	Assert(colIdx >= 0 && colIdx < scan->columnScanInfo.num_proj_atts);
+	Assert(dirEntry);
+
+	if (colIdx == 0)
+	{
+		if (scan->columnScanInfo.relationTupleDesc == NULL)
+		{
+			scan->columnScanInfo.relationTupleDesc = RelationGetDescr(scan->rs_base.rs_rd);
+			/* Pin it! ... and of course release it upon destruction / rescan */
+			PinTupleDesc(scan->columnScanInfo.relationTupleDesc);
+			initscan_with_colinfo(scan);
+		}
+
+		/* Open segfiles for the given segno for each col the first time through. */
+		if (!open_scan_seg(scan, fsInfoIdx))
+		{
+			/* target segment is empty/awaiting-drop */
+			return false;
+		}
+	}
+
+	/* The datum stream array is always of length relnatts */
+	dsIdx = scan->columnScanInfo.proj_atts[colIdx];
+	Assert(dsIdx >= 0 && dsIdx < RelationGetNumberOfAttributes(scan->rs_base.rs_rd));
+	ds = scan->columnScanInfo.ds[dsIdx];
+
+	if (beginFileOffset > ds->ao_read.logicalEof)
+	{
+		/* position maps to a hole at the end of the segfile */
+		return false;
+	}
+
+	AppendOnlyStorageRead_SetTemporaryStart(&ds->ao_read,
+											beginFileOffset,
+											afterFileOffset);
+
+	return true;
+}
+
 void
 aocs_endscan(AOCSScanDesc scan)
 {
 	close_cur_scan_seg(scan);
+
+	if (scan->seg_first_chunk)
+		pfree(scan->seg_first_chunk);
 
 	if (scan->columnScanInfo.ds)
 	{
@@ -709,6 +937,12 @@ aocs_endscan(AOCSScanDesc scan)
 
 	if (scan->columnScanInfo.proj_atts)
 		pfree(scan->columnScanInfo.proj_atts);
+
+	if (scan->columnScanInfo.attnum_to_rownum)
+	{
+		pfree(scan->columnScanInfo.attnum_to_rownum);
+		scan->columnScanInfo.attnum_to_rownum = NULL;
+	}
 
 	for (int i = 0; i < scan->total_seg; ++i)
 	{
@@ -937,28 +1171,41 @@ aocs_block_remaining_rows(DatumStreamRead *ds)
 
 /*
  * fetches a single column value corresponding to `endrow` (equals to `targrow`)
+ * Return the physical row number.
+ * Optionally, caller passes a chkvisimap pointer to indicate if they want visimap
+ * checking, the result of which will be written to chkvisimap.
  */
-static bool
-aocs_gettuple_column(AOCSScanDesc scan, AttrNumber attno, int64 startrow, int64 endrow, bool chkvisimap, TupleTableSlot *slot)
+static int64
+aocs_gettuple_column(AOCSScanDesc scan, AttrNumber attno, int64 startrow, int64 endrow,
+					 int64 phyrow, bool *chkvisimap, TupleTableSlot *slot)
 {
 	bool isSnapshotAny = (scan->rs_base.rs_snapshot == SnapshotAny);
 	DatumStreamRead *ds = scan->columnScanInfo.ds[attno];
 	int segno = scan->seginfo[scan->cur_seg]->segno;
 	AOTupleId aotid;
-	bool ret = true;
-	int64 rowstoprocess, nrows, rownum;
+	int64 rowstoprocess = 0;
+	int64 nrows, rownum;
 	Datum *values;
 	bool *nulls;
+	bool visible = true;
 
 	if (ds->blockFirstRowNum <= 0)
 		elog(ERROR, "AOCO varblock->blockFirstRowNum should be greater than zero.");
 
 	Assert(segno > InvalidFileSegNumber && segno <= AOTupleId_MaxSegmentFileNum);
-	Assert(startrow <= endrow);
 
-	rowstoprocess = endrow - startrow + 1;
-	nrows = ds->blockRowsProcessed + rowstoprocess;
-	rownum = ds->blockFirstRowNum + nrows - 1;
+	if (phyrow != InvalidAORowNum)
+	{
+		Assert(phyrow > 0);
+		rownum = phyrow;
+	}
+	else
+	{
+		Assert(startrow <= endrow);
+		rowstoprocess = endrow - startrow + 1;
+		nrows = ds->blockRowsProcessed + rowstoprocess;
+		rownum = ds->blockFirstRowNum + nrows - 1;
+	}
 
 	/* form the target tuple TID */
 	AOTupleIdInit(&aotid, segno, rownum);
@@ -967,8 +1214,8 @@ aocs_gettuple_column(AOCSScanDesc scan, AttrNumber attno, int64 startrow, int64 
 	{
 		if (slot != NULL)
 			ExecClearTuple(slot);
-		
-		ret = false;
+
+		visible = false;
 		/* must update tracking vars before return */
 		goto out;
 	}
@@ -985,7 +1232,17 @@ out:
 	/* update rows processed */
 	ds->blockRowsProcessed += rowstoprocess;
 
-	return ret;
+	/* provide visimap checking result if caller asked */
+	if (chkvisimap)
+		*chkvisimap = visible;
+
+	elogif(Debug_appendonly_print_datumstream, LOG,
+		   "aocs_gettuple_column(): [attno: %d, targrow: %ld, startrow: %ld, segno: %d, rownum: %ld, "
+		   "segfirstrow: %ld, segrowsprocessed: %ld, nth: %d, blockRowCount: %d, blockRowsProcessed: %d, ret: %ld]",
+		   attno, endrow, startrow, segno, rownum, scan->segfirstrow, scan->segrowsprocessed, datumstreamread_nth(ds),
+		   ds->blockRowCount, ds->blockRowsProcessed, rownum);
+
+	return rownum;
 }
 
 /*
@@ -997,7 +1254,7 @@ aocs_gettuple(AOCSScanDesc scan, int64 targrow, TupleTableSlot *slot)
 	bool ret = true;
 	int64 rowcount = -1;
 	int64 rowstoprocess;
-	bool chkvisimap = true;
+	int64 phyrow = 0;
 
 	Assert(scan->cur_seg >= 0);
 	Assert(slot != NULL);
@@ -1012,30 +1269,81 @@ aocs_gettuple(AOCSScanDesc scan, int64 targrow, TupleTableSlot *slot)
 		AttrNumber attno = scan->columnScanInfo.proj_atts[i];
 		DatumStreamRead *ds = scan->columnScanInfo.ds[attno];
 		int64 startrow = scan->segfirstrow + scan->segrowsprocessed;
+		bool chkvisimap = true;
+
+		/*
+		 * After scanning the anchor column, we check if the value is 
+		 * missing in this column, if so, we skip the scanning.
+		 */
+		if (scan->columnScanInfo.has_missing_cols &&
+			attno != scan->columnScanInfo.proj_atts[ANCHOR_COL_IN_PROJ])
+		{
+			/* we should've got a valid phyrow when scanning the anchor column */
+			Assert(phyrow > 0);
+			if (AO_ATTR_VAL_IS_MISSING(phyrow,
+									   attno,
+									   scan->seginfo[scan->cur_seg]->segno,
+									   scan->columnScanInfo.attnum_to_rownum))
+			{
+				slot->tts_values[attno] = getmissingattr(slot->tts_tupleDescriptor,
+														 attno + 1,
+														 &slot->tts_isnull[attno]);
+				continue;
+			}
+		}
 
 		if (ds->blockRowCount <= 0)
 			; /* haven't read block */
 		else
 		{
 			/* block was read */
-			rowcount = aocs_block_remaining_rows(ds);
-			Assert(rowcount >= 0);
 
-			if (startrow + rowcount - 1 >= targrow)
+			/*
+			 * After scanning the anchor column, fetch the tuple directly
+			 * as we already know the rowNum which is the same as `phyrow`.
+			 */
+			if (attno != scan->columnScanInfo.proj_atts[ANCHOR_COL_IN_PROJ])
 			{
-				if (!aocs_gettuple_column(scan, attno, startrow, targrow, chkvisimap, slot))
+				if (phyrow >= ds->blockFirstRowNum &&
+					phyrow <= ds->blockFirstRowNum + ds->blockRowCount - 1)
 				{
-					ret = false;
-					/* must update tracking vars before return */
-					goto out;
-				}
+					int64 rownum;
 
-				chkvisimap = false;
-				/* haven't finished scanning on current block */
-				continue;
+					/* read the value, visimap check only needed for the anchor column */
+					rownum = aocs_gettuple_column(scan, 
+												  attno, startrow, targrow, phyrow,
+												  NULL,
+												  slot);
+					/* ensure the returned `rownum` is same as `phyrow` */
+					Assert(rownum == phyrow);
+					continue;
+				}
 			}
 			else
-				startrow += rowcount; /* skip scanning remaining rows */
+			{
+				rowcount = aocs_block_remaining_rows(ds);
+				Assert(rowcount >= 0);
+
+				if (startrow + rowcount - 1 >= targrow)
+				{
+					/* read the value, visimap check only needed for the anchor column */
+					phyrow = aocs_gettuple_column(scan,
+												  attno, startrow, targrow, InvalidAORowNum,
+												  i == ANCHOR_COL_IN_PROJ ? &chkvisimap : NULL,
+												  slot);
+					if (!chkvisimap)
+					{
+						ret = false;
+						/* must update tracking vars before return */
+						goto out;
+					}
+
+					/* haven't finished scanning on current block */
+					continue;
+				}
+				else
+					startrow += rowcount; /* skip scanning remaining rows */
+			}
 		}
 
 		/*
@@ -1053,30 +1361,69 @@ aocs_gettuple(AOCSScanDesc scan, int64 targrow, TupleTableSlot *slot)
 
 			if (datumstreamread_block_info(ds))
 			{
-				rowcount = ds->blockRowCount;
-				Assert(rowcount > 0);
-
 				/* new block, reset blockRowsProcessed */
 				ds->blockRowsProcessed = 0;
 
-				if (startrow + rowcount - 1 >= targrow)
+				/*
+				 * After scanning the anchor column, fetch the tuple directly
+				 * as we already know the rowNum which is the same as `phyrow`.
+				 */
+				if (attno != scan->columnScanInfo.proj_atts[ANCHOR_COL_IN_PROJ])
 				{
-					/* read a new buffer to consume */
-					datumstreamread_block_content(ds);
-
-					if (!aocs_gettuple_column(scan, attno, startrow, targrow, chkvisimap, slot))
+					if (phyrow >= ds->blockFirstRowNum &&
+						phyrow <= ds->blockFirstRowNum + ds->blockRowCount - 1)
 					{
-						ret = false;
-						/* must update tracking vars before return */
-						goto out;
-					}
+						int64 rownum;
 
-					chkvisimap = false;
-					/* done this column */
-					break;
+						/* read a new buffer to consume */
+						datumstreamread_block_content(ds);
+
+						AOCSScanDesc_UpdateTotalBytesRead(scan, attno);
+
+						/* read the value, visimap check only needed for the anchor column */
+						rownum = aocs_gettuple_column(scan, 
+													  attno, startrow, targrow, phyrow,
+													  NULL,
+													  slot);
+
+						/* ensure the returned `rownum` is same as `phyrow` */
+						Assert(rownum == phyrow);
+
+						/* done this column */
+						break;
+					}
+				}
+				else
+				{
+					rowcount = ds->blockRowCount;
+					Assert(rowcount > 0);
+
+					if (startrow + rowcount - 1 >= targrow)
+					{
+						/* read a new buffer to consume */
+						datumstreamread_block_content(ds);
+
+						AOCSScanDesc_UpdateTotalBytesRead(scan, attno);
+
+						/* read the value, visimap check only needed for the anchor column */
+						phyrow = aocs_gettuple_column(scan, 
+													  attno, startrow, targrow, InvalidAORowNum,
+													  i == ANCHOR_COL_IN_PROJ ? &chkvisimap : NULL,
+													  slot);
+						if (!chkvisimap)
+							ret = false;
+
+						/* done this column */
+						break;
+					}
+					else
+						startrow += rowcount;
 				}
 
-				startrow += rowcount;
+				/*
+				 * Note for coding, calling this function only in the case
+				 * where datumstreamread_block_content() wasn't called.
+				 */
 				AppendOnlyStorageRead_SkipCurrentBlock(&ds->ao_read);
 				/* continue next block */
 			}
@@ -1168,7 +1515,7 @@ aocs_getnext_noqual(AOCSScanDesc scan, ScanDirection direction, TupleTableSlot *
 
 ReadNext:
 		/* If necessary, open next seg */
-		if (scan->cur_seg < 0 || err < 0)
+		if (scan->cur_seg < 0 || err < 0 || aocs_parallelscan_chunk_done(scan))
 		{
 			err = open_next_scan_seg(scan);
 			if (err < 0)
@@ -1178,7 +1525,9 @@ ReadNext:
 				scan->cur_seg = -1;
 				return false;
 			}
-			scan->segrowsprocessed = 0;
+			/* parallel scans set it in aocs_parallelscan_next_chunk() */
+			if (scan->rs_base.rs_parallel == NULL)
+				scan->segrowsprocessed = 0;
 		}
 
 		Assert(scan->cur_seg >= 0);
@@ -1190,6 +1539,32 @@ ReadNext:
 		{
 			AttrNumber	attno = scan->columnScanInfo.proj_atts[i];
 
+			/*
+			 * Check missing value before reading from data files.
+			 * 
+			 * We don't need to check the missing value for the anchor column.
+			 * In fact, we cannot do that either because we don't have the
+			 * row number until we've scanned the anchor column.
+			 */
+			if (scan->columnScanInfo.has_missing_cols &&
+				attno != scan->columnScanInfo.proj_atts[ANCHOR_COL_IN_PROJ])
+			{
+				Assert(rowNum > 0);
+				if (AO_ATTR_VAL_IS_MISSING(rowNum,
+															attno,
+															curseginfo->segno,
+															scan->columnScanInfo.attnum_to_rownum))
+				{
+					/*
+					 * XXX: should we temporarily store the missing value to avoid repeatedly calling
+					 * getmissingattr? The performance gain seems not much though. 
+					 */
+					d[attno] = getmissingattr(slot->tts_tupleDescriptor, attno + 1, &null[attno]);
+					continue;
+				}
+			}
+
+			/* otherwise, read from data file */
 			err = datumstreamread_advance(scan->columnScanInfo.ds[attno]);
 			Assert(err >= 0);
 			if (err == 0)
@@ -1242,8 +1617,14 @@ ReadNext:
 					/*
 					 * The tuple is invisible.
 					 * In `analyze`, we can simply return false
+					 *
+					 * GPDB_PORT: upstream checks visibility after the column
+					 * loop and jumps straight to ReadNext; cbdb checks it here
+					 * and keeps going so the remaining columns still advance
+					 * their streams.  Those columns now need rowNum to tell
+					 * whether the value is missing, so leave it alone -- the
+					 * !visible_pass block below resets it before ReadNext.
 					 */
-					rowNum = INT64CONST(-1);
 					visible_pass = false;
 					continue; /* not break, need advance for other cols */
 				}
@@ -1315,7 +1696,7 @@ aocs_getnext_withqual(AOCSScanDesc scan, ScanDirection direction, TupleTableSlot
 
 ReadNext:
 		/* If necessary, open next seg */
-		if (scan->cur_seg < 0 || err < 0)
+		if (scan->cur_seg < 0 || err < 0 || aocs_parallelscan_chunk_done(scan))
 		{
 			err = open_next_scan_seg(scan);
 			if (err < 0)
@@ -1325,7 +1706,9 @@ ReadNext:
 				scan->cur_seg = -1;
 				return false;
 			}
-			scan->segrowsprocessed = 0;
+			/* parallel scans set it in aocs_parallelscan_next_chunk() */
+			if (scan->rs_base.rs_parallel == NULL)
+				scan->segrowsprocessed = 0;
 		}
 
 		Assert(scan->cur_seg >= 0);
@@ -1336,6 +1719,40 @@ ReadNext:
 		for (AttrNumber i = 0; i < scan->columnScanInfo.num_proj_atts; i++)
 		{
 			AttrNumber	attno = scan->columnScanInfo.proj_atts[i];
+
+			/*
+			 * GPDB_PORT: the same missing-value check upstream added to its
+			 * single aocs_getnext().  cbdb splits the scan into _noqual,
+			 * _withqual and _sample, so each of them needs it; without this,
+			 * a qual on a newly added (incomplete) column reads a datum that
+			 * is not there.
+			 *
+			 * We don't need to check the missing value for the anchor column.
+			 * In fact, we cannot do that either because we don't have the
+			 * row number until we've scanned the anchor column.
+			 */
+			if (scan->columnScanInfo.has_missing_cols &&
+				attno != scan->columnScanInfo.proj_atts[ANCHOR_COL_IN_PROJ])
+			{
+				Assert(rowNum > 0);
+				if (AO_ATTR_VAL_IS_MISSING(rowNum,
+															attno,
+															curseginfo->segno,
+															scan->columnScanInfo.attnum_to_rownum))
+				{
+					d[attno] = getmissingattr(slot->tts_tupleDescriptor, attno + 1, &null[attno]);
+
+					/*
+					 * The column still has to be filtered: this loop body
+					 * normally ends by applying the column's pushed-down qual,
+					 * and skipping it here would let the row through as if the
+					 * qual were true.
+					 */
+					if (scan->aos_pushdown_qual && scan->aos_pushdown_qual[i])
+						predicate_pass &= aocs_col_predicate_test(scan, slot, i, true);
+					continue;
+				}
+			}
 
 			err = datumstreamread_advance(scan->columnScanInfo.ds[attno]);
 			Assert(err >= 0);
@@ -1389,7 +1806,12 @@ ReadNext:
 					/*
 					 * The tuple is invisible.
 					 */
-					rowNum = INT64CONST(-1);
+					/*
+					 * GPDB_PORT: do not reset rowNum here -- the remaining
+					 * columns still need it to tell whether their value is
+					 * missing.  The !visible_pass block after the loop resets
+					 * it before ReadNext.  Same as in aocs_getnext_noqual().
+					 */
 					visible_pass = false;
 					continue; /* not break, need advance for other cols */
 				}
@@ -1434,7 +1856,7 @@ aocs_getnext(AOCSScanDesc scan, ScanDirection direction, TupleTableSlot *slot)
 static void
 OpenAOCSDatumStreams(AOCSInsertDesc desc)
 {
-	RelFileNodeBackend rnode;
+	RelFileLocatorBackend rnode;
 	char	   *basepath;
 	char		fn[MAXPGPATH];
 	int32		fileSegNo;
@@ -1466,7 +1888,7 @@ OpenAOCSDatumStreams(AOCSInsertDesc desc)
 
 	desc->rowCount = seginfo->total_tupcount;
 
-	rnode.node = desc->aoi_rel->rd_node;
+	rnode.locator = desc->aoi_rel->rd_locator;
 	rnode.backend = desc->aoi_rel->rd_backend;
 	basepath = relpath(rnode, MAIN_FORKNUM);
 
@@ -1613,7 +2035,7 @@ aocs_insert_values(AOCSInsertDesc idesc, Datum *d, bool *null, AOTupleId *aoTupl
 			void	   *toFree2;
 
 			/* write the block up to this one */
-			datumstreamwrite_block(idesc->ds[i], &idesc->blockDirectory, i, false);
+			datumstreamwrite_block(idesc->ds[i], &idesc->blockDirectory, i);
 			if (itemCount > 0)
 			{
 				/*
@@ -1635,8 +2057,7 @@ aocs_insert_values(AOCSInsertDesc idesc, Datum *d, bool *null, AOTupleId *aoTupl
 				err = datumstreamwrite_lob(idesc->ds[i],
 										   datum,
 										   &idesc->blockDirectory,
-										   i,
-										   false);
+										   i);
 				Assert(err >= 0);
 
 				/*
@@ -1690,7 +2111,7 @@ aocs_insert_finish_guts(AOCSInsertDesc idesc)
 
 	for (i = 0; i < rel->rd_att->natts; ++i)
 	{
-		datumstreamwrite_block(idesc->ds[i], &idesc->blockDirectory, i, false);
+		datumstreamwrite_block(idesc->ds[i], &idesc->blockDirectory, i);
 		datumstreamwrite_close_file(idesc->ds[i]);
 	}
 
@@ -1928,7 +2349,6 @@ openFetchSegmentFile(AOCSFetchDesc aocsFetchDesc,
 	if (logicalEof == 0)
 		return false;
 
-	RelationOpenSmgr(aocsFetchDesc->relation);
 	open_datumstreamread_segfile(aocsFetchDesc->basepath, aocsFetchDesc->relation,
 								 fsInfo,
 								 datumStreamFetchDesc->datumStream,
@@ -1966,7 +2386,7 @@ aocs_fetch_init(Relation relation,
 {
 	AOCSFetchDesc aocsFetchDesc;
 	int			colno;
-	char	   *basePath = relpathbackend(relation->rd_node, relation->rd_backend, MAIN_FORKNUM);
+	char	   *basePath = relpathbackend(relation->rd_locator, relation->rd_backend, MAIN_FORKNUM);
 	TupleDesc	tupleDesc = RelationGetDescr(relation);
 	StdRdOptions **opts = RelationGetAttributeOptions(relation);
 	int			segno;
@@ -1994,6 +2414,11 @@ aocs_fetch_init(Relation relation,
 		(char *) palloc(aocsFetchDesc->segmentFileNameMaxLen);
 	aocsFetchDesc->segmentFileName[0] = '\0';
 	aocsFetchDesc->basepath = basePath;
+
+	/* lastrownums info */
+	/* NULL: the fetch path checks per fetched tuple, not per row of a scan */
+	aocsFetchDesc->attnum_to_rownum = GetAttnumToLastrownumMapping(
+		RelationGetRelid(relation),RelationGetNumberOfAttributes(relation), NULL);
 
 	Assert(proj);
 
@@ -2046,7 +2471,8 @@ aocs_fetch_init(Relation relation,
 	{
 
 		aocsFetchDesc->datumStreamFetchDesc[colno] = NULL;
-		if (proj[colno])
+		/* always need to initialize for the anchor column */
+		if (proj[colno] || colno == aocsFetchDesc->blockDirectory.proj_atts[ANCHOR_COL_IN_PROJ])
 		{
 			char	   *ct;
 			int32		clvl;
@@ -2073,8 +2499,6 @@ aocs_fetch_init(Relation relation,
 
 			aocsFetchDesc->datumStreamFetchDesc[colno] = (DatumStreamFetchDesc)
 				palloc0(sizeof(DatumStreamFetchDescData));
-			
-			RelationOpenSmgr(relation);
 
 			aocsFetchDesc->datumStreamFetchDesc[colno]->datumStream =
 				create_datumstreamread(ct,
@@ -2085,7 +2509,8 @@ aocs_fetch_init(Relation relation,
 									   relation->rd_rel->relname.data,
 									   RelationGetRelid(relation),
 									    /* title */ titleBuf.data,
-									   &relation->rd_node, relation->rd_smgr->smgr_ao);
+									   &relation->rd_locator,
+									   RelationGetSmgr(relation)->smgr_ao);
 
 		}
 		if (opts[colno])
@@ -2103,6 +2528,48 @@ aocs_fetch_init(Relation relation,
 }
 
 /*
+ * Similar to AppendOnlyBlockDirectory_GetEntry, but taking into consideration that
+ * some AOCO column might be missing values and might not have block directory
+ * entry for the rowNum we are checking.
+ */
+static bool
+aocs_blkdir_getentry(AOCSFetchDesc aocsFetchDesc,
+							AOTupleId *aoTupleId,
+							int columnGroupNo,
+							AppendOnlyBlockDirectoryEntry *directoryEntry)
+{
+	int 		ret;
+	int 		segmentFileNum = AOTupleIdGet_segmentFileNum(aoTupleId);
+	int64 		rowNum = AOTupleIdGet_rowNum(aoTupleId); 
+	bool 		valmissing = columnGroupNo != aocsFetchDesc->blockDirectory.proj_atts[ANCHOR_COL_IN_PROJ] &&
+								AO_ATTR_VAL_IS_MISSING(rowNum,
+											columnGroupNo,
+											segmentFileNum,
+											aocsFetchDesc->attnum_to_rownum);
+
+	if (valmissing)
+	{
+		/*
+		 * If value is missing, we know there's no blkdir entry for it, so no
+		 * point checking. Instead, check the anchor column for the confirm.
+		 */
+		ret = blkdir_entry_exists(&aocsFetchDesc->blockDirectory, aoTupleId, aocsFetchDesc->blockDirectory.proj_atts[ANCHOR_COL_IN_PROJ]);
+	}
+	else
+	{
+		/*
+		 * If value is not missing, conduct the regular blkdir entry check.
+		 */
+		ret = AppendOnlyBlockDirectory_GetEntry(&aocsFetchDesc->blockDirectory,
+										   aoTupleId,
+										   columnGroupNo,
+										   directoryEntry,
+										   aocsFetchDesc->attnum_to_rownum);
+	}
+	return ret;
+}
+
+/*
  * Fetch the tuple based on the given tuple id.
  *
  * If the 'slot' is not NULL, the tuple will be assigned to the slot.
@@ -2116,12 +2583,12 @@ aocs_fetch(AOCSFetchDesc aocsFetchDesc,
 {
 	int			segmentFileNum = AOTupleIdGet_segmentFileNum(aoTupleId);
 	int64		rowNum = AOTupleIdGet_rowNum(aoTupleId);
-	int			numCols = aocsFetchDesc->relation->rd_att->natts;
-	int			colno;
+	int			colno = 0; /* initialize to placate compiler, but it should be overwritten later in any case */
 	bool		found = true;
 	bool		isSnapshotAny = (aocsFetchDesc->snapshot == SnapshotAny);
+	bool 		valmissing;
 
-	Assert(numCols > 0);
+	Assert(aocsFetchDesc->relation->rd_att->natts > 0);
 
 	Assert(segmentFileNum >= 0);
 
@@ -2129,12 +2596,14 @@ aocs_fetch(AOCSFetchDesc aocsFetchDesc,
 		ereport(ERROR,
 				(errcode(ERRCODE_INTERNAL_ERROR),
 				 errmsg("Row No. %ld in segment file No. %d is out of scanning scope for target relfilenode %u.",
-				 		rowNum, segmentFileNum, aocsFetchDesc->relation->rd_node.relNode)));
+				 		rowNum, segmentFileNum, aocsFetchDesc->relation->rd_locator.relNumber)));
 
 	/*
-	 * if the rowNum is bigger than lastsequence, skip it.
+	 * skip if the rowNum is not discoverable:
+	 * 1. rowNum is 0 which is invalid.
+	 * 2. rowNum bigger than lastsequence of the segment.
 	 */
-	if (rowNum > aocsFetchDesc->lastSequence[segmentFileNum])
+	if (rowNum == 0 || rowNum > aocsFetchDesc->lastSequence[segmentFileNum])
 	{
 		if (slot != NULL)
 			slot = ExecClearTuple(slot);
@@ -2146,8 +2615,10 @@ aocs_fetch(AOCSFetchDesc aocsFetchDesc,
 	 * requested tuple. If so, fetch it. Otherwise, read the block that
 	 * contains the requested tuple.
 	 */
-	for (colno = 0; colno < numCols; colno++)
+	for (int i = 0; i < aocsFetchDesc->blockDirectory.num_proj_atts; i++)
 	{
+		colno = aocsFetchDesc->blockDirectory.proj_atts[i];
+
 		DatumStreamFetchDesc datumStreamFetchDesc = aocsFetchDesc->datumStreamFetchDesc[colno];
 
 		/* If this column does not need to be fetched, skip it. */
@@ -2180,6 +2651,23 @@ aocs_fetch(AOCSFetchDesc aocsFetchDesc,
 					break;
 				}
 
+				/* Check any missing value before reading from the block. */
+				if (colno != aocsFetchDesc->blockDirectory.proj_atts[ANCHOR_COL_IN_PROJ])
+				{
+					Assert(rowNum > 0);
+					if (AO_ATTR_VAL_IS_MISSING(rowNum,
+														colno,
+														segmentFileNum,
+														aocsFetchDesc->attnum_to_rownum))
+					{
+						slot->tts_values[colno] = getmissingattr(slot->tts_tupleDescriptor,
+															colno + 1,
+															&slot->tts_isnull[colno]);
+						continue;
+					}
+				}
+
+				/* not a missing value, fetch from the current block */
 				fetchFromCurrentBlock(aocsFetchDesc, rowNum, slot, colno);
 				continue;
 			}
@@ -2243,9 +2731,22 @@ aocs_fetch(AOCSFetchDesc aocsFetchDesc,
 			Assert(!datumStreamFetchDesc->currentSegmentFile.isOpen);
 		}
 
+		/*
+		 * Check if this row value is missing in the column.
+		 * Note that, however, even if the value is missing we cannot just
+		 * fetch the missing value and continue at this point. We still need
+		 * to go through the the block directory and the visibilityMap checks.
+		 */
+		valmissing = colno != aocsFetchDesc->blockDirectory.proj_atts[ANCHOR_COL_IN_PROJ] &&
+									AO_ATTR_VAL_IS_MISSING(rowNum,
+												colno,
+												segmentFileNum,
+												aocsFetchDesc->attnum_to_rownum);
+
 		if (!datumStreamFetchDesc->currentSegmentFile.isOpen)
 		{
-			if (!openFetchSegmentFile(aocsFetchDesc,
+			/* no point opening the file if the value is missing in it */
+			if (!valmissing && !openFetchSegmentFile(aocsFetchDesc,
 									  segmentFileNum,
 									  colno))
 			{
@@ -2262,10 +2763,7 @@ aocs_fetch(AOCSFetchDesc aocsFetchDesc,
 		/*
 		 * Need to get the Block Directory entry that covers the TID.
 		 */
-		if (!AppendOnlyBlockDirectory_GetEntry(&aocsFetchDesc->blockDirectory,
-											   aoTupleId,
-											   colno,
-											   &datumStreamFetchDesc->currentBlock.blockDirectoryEntry))
+		if (!aocs_blkdir_getentry(aocsFetchDesc, aoTupleId, colno, &datumStreamFetchDesc->currentBlock.blockDirectoryEntry))
 		{
 			found = false;		/* Row not represented in Block Directory. */
 			/* Must be aborted or deleted and reclaimed. */
@@ -2285,6 +2783,17 @@ aocs_fetch(AOCSFetchDesc aocsFetchDesc,
 
 		positionLimitToEndOfRange(datumStreamFetchDesc);
 
+		/* fetch missing value and proceed to next column */
+		if (valmissing)
+		{
+			slot->tts_values[colno] = getmissingattr(slot->tts_tupleDescriptor,
+												colno + 1,
+												&slot->tts_isnull[colno]);
+
+			continue;
+		}
+
+		/* otherwise, fetch from the segmentfile */
 		if (!scanToFetchValue(aocsFetchDesc, rowNum, slot, colno))
 		{
 			found = false;
@@ -2340,6 +2849,12 @@ aocs_fetch_finish(AOCSFetchDesc aocsFetchDesc)
 		FreeAllAOCSSegFileInfo(aocsFetchDesc->segmentFileInfo, aocsFetchDesc->totalSegfiles);
 		pfree(aocsFetchDesc->segmentFileInfo);
 		aocsFetchDesc->segmentFileInfo = NULL;
+	}
+
+	if (aocsFetchDesc->attnum_to_rownum)
+	{
+		pfree(aocsFetchDesc->attnum_to_rownum);
+		aocsFetchDesc->attnum_to_rownum = NULL;
 	}
 
 	RelationDecrementReferenceCount(aocsFetchDesc->relation);
@@ -2460,8 +2975,6 @@ aocs_begin_headerscan(Relation rel, int colno)
 	ao_attr.compressLevel = 0;
 	ao_attr.overflowSize = 0;
 	hdesc = palloc(sizeof(AOCSHeaderScanDescData));
-	
-	RelationOpenSmgr(rel);
 
 	AppendOnlyStorageRead_Init(&hdesc->ao_read,
 							   NULL, //current memory context
@@ -2470,7 +2983,7 @@ aocs_begin_headerscan(Relation rel, int colno)
 							   RelationGetRelid(rel),
 							   "ALTER TABLE ADD COLUMN scan",
 							   &ao_attr,
-							   &rel->rd_node, rel->rd_smgr->smgr_ao);
+							   &rel->rd_locator, RelationGetSmgr(rel)->smgr_ao);
 	hdesc->colno = colno;
 	hdesc->relid = RelationGetRelid(rel);
 
@@ -2480,7 +2993,7 @@ aocs_begin_headerscan(Relation rel, int colno)
 /*
  * Open AOCS segfile for scanning varblock headers.
  */
-void
+static void
 aocs_headerscan_opensegfile(AOCSHeaderScanDesc hdesc,
 							AOCSFileSegInfo *seginfo,
 							char *basepath)
@@ -2502,7 +3015,7 @@ aocs_headerscan_opensegfile(AOCSHeaderScanDesc hdesc,
 								   vpe->eof);
 }
 
-bool
+static bool
 aocs_get_nextheader(AOCSHeaderScanDesc hdesc)
 {
 	if (hdesc->ao_read.current.firstRowNum > 0)
@@ -2511,7 +3024,7 @@ aocs_get_nextheader(AOCSHeaderScanDesc hdesc)
 	return AppendOnlyStorageRead_ReadNextBlock(&hdesc->ao_read);
 }
 
-void
+static void
 aocs_end_headerscan(AOCSHeaderScanDesc hdesc)
 {
 	AppendOnlyStorageRead_CloseFile(&hdesc->ao_read);
@@ -2520,105 +3033,182 @@ aocs_end_headerscan(AOCSHeaderScanDesc hdesc)
 }
 
 /*
- * Initialize one datum stream per new column for writing.
+ * Initialize one datum stream per column for writing new files
+ * in an add col/rewrite col operation.
  */
-AOCSAddColumnDesc
-aocs_addcol_init(Relation rel,
-				 int num_newcols)
+AOCSWriteColumnDesc
+aocs_writecol_init(Relation rel, List *newvals, AOCSWriteColumnOperation op)
 {
 	char	   *ct;
 	int32		clvl;
-	int32		blksz;
-	AOCSAddColumnDesc desc;
-	int			i;
-	int			iattr;
+	int32               blksz;
+	AOCSWriteColumnDesc desc;
+	int                 i;
 	StringInfoData titleBuf;
 	bool        checksum;
-	RelFileNodeBackend rnode;
+	ListCell    *lc, *lc2;
+	RelFileLocatorBackend rnode;
 
-	rnode.node = rel->rd_node;
+	rnode.locator = rel->rd_locator;
 	rnode.backend = rel->rd_backend;
 
-	desc = palloc(sizeof(AOCSAddColumnDescData));
-	desc->num_newcols = num_newcols;
+	desc = palloc0(sizeof(AOCSWriteColumnDescData));
+	desc->op = op;
+
+	/*
+	 * We filter out the newvals which may contain both of
+	 * ADD COLUMN and ALTER COLUMN newcolvals
+	 * into the column descriptor which will only have filtered list
+	 * corresponding to that particular operation
+	 */
+	foreach(lc, newvals)
+	{
+		NewColumnValue *newval = lfirst(lc);
+		if (op == newval->op || (op == AOCSADDCOLUMN && newval->op == AOCSADDCOLUMN_MISSINGMODE))
+			desc->newcolvals = lappend(desc->newcolvals, newval);
+	}
+
+	desc->num_cols_to_write = list_length(desc->newcolvals);
 	desc->rel = rel;
 	desc->cur_segno = -1;
 
-	/*
-	 * Rewrite catalog phase of alter table has updated catalog with info for
-	 * new columns, which is available through rel.
-	 */
+	/* Get existing attribute options. */
 	StdRdOptions **opts = RelationGetAttributeOptions(rel);
 
-	desc->dsw = palloc(sizeof(DatumStreamWrite *) * desc->num_newcols);
+	desc->dsw = palloc(sizeof(DatumStreamWrite *) * desc->num_cols_to_write);
 
-    GetAppendOnlyEntryAttributes(rel->rd_id,
-                                 NULL,
-                                 NULL,
-                                 &checksum,
-                                 NULL);
+	GetAppendOnlyEntryAttributes(rel->rd_id,
+							NULL,
+							NULL,
+							&checksum,
+							NULL);
 
-	iattr = rel->rd_att->natts - num_newcols;
-
-	for (i = 0; i < num_newcols; ++i, ++iattr)
+	i = 0;
+	foreach(lc, desc->newcolvals)
 	{
-		Form_pg_attribute attr = TupleDescAttr(rel->rd_att, iattr);
+		NewColumnValue *newval = lfirst(lc);
+		AttrNumber attnum = newval->attnum;
+		Form_pg_attribute attr = TupleDescAttr(rel->rd_att, attnum - 1);
+		char *compresstype = NULL;
+		int compresslevel = -1;
+		int blocksize = -1;
 
 		initStringInfo(&titleBuf);
-		appendStringInfo(&titleBuf, "ALTER TABLE ADD COLUMN new segfile");
+		if (op == AOCSADDCOLUMN)
+			appendStringInfo(&titleBuf, "ALTER TABLE ADD COLUMN new segfile");
+		else
+			appendStringInfo(&titleBuf, "ALTER TABLE REWRITE COLUMN new segfile");
 
-		Assert(opts[iattr]);
-		ct = opts[iattr]->compresstype;
-		clvl = opts[iattr]->compresslevel;
-		blksz = opts[iattr]->blocksize;
-		RelationOpenSmgr(rel);
+		/* check any new encoding options, use those if applicable, otherwise use existing ones */
+		foreach(lc2, newval->new_encoding)
+		{
+			DefElem *e = lfirst(lc2);
+			Assert (e->defname);
 
+			/* we should've already transformed and validated the options in phase 2 */
+			if (pg_strcasecmp("compresstype", e->defname) == 0)
+				compresstype = defGetString(e);
+			else if (pg_strcasecmp("compresslevel", e->defname) == 0)
+				compresslevel = pg_strtoint32(defGetString(e));
+			else if (pg_strcasecmp("blocksize", e->defname) == 0)
+				blocksize = pg_strtoint32(defGetString(e));
+			else
+				/* shouldn't happen, but throw a nice error message instead of Assert */
+				ereport(ERROR,
+						(errcode(ERRCODE_INTERNAL_ERROR),
+						 errmsg("unrecognized column encoding option \'%s\' for column \'%s\'",
+								e->defname, attr->attname.data)));
+		}
+		Assert(opts[attnum - 1]);
+		ct = compresstype == NULL ? opts[attnum - 1]->compresstype : compresstype;
+		clvl = compresslevel == -1 ? opts[attnum - 1]->compresslevel : compresslevel;
+		blksz = blocksize == -1 ? opts[attnum - 1]->blocksize : blocksize;
 		desc->dsw[i] = create_datumstreamwrite(ct, clvl, checksum, blksz,
 											   attr, RelationGetRelationName(rel),
 											   RelationGetRelid(rel),
 											   titleBuf.data,
 											   XLogIsNeeded() && RelationNeedsWAL(rel),
 											   &rnode,
-											   rel->rd_smgr->smgr_ao);
+											   RelationGetSmgr(rel)->smgr_ao);
+		i++;
 	}
 	return desc;
 }
 
 /*
- * Create new physical segfiles for each newly added column.
+ * Close segfiles for each column being written
+ * as part of an add/rewrite column operation.
  */
-void
-aocs_addcol_newsegfile(AOCSAddColumnDesc desc,
-					   AOCSFileSegInfo *seginfo,
-					   char *basepath,
-					   RelFileNodeBackend relfilenode)
+static void
+aocs_writecol_closefiles(AOCSWriteColumnDesc desc)
+{
+	int      	colno;
+	ListCell    *lc;
+	int			i = 0;
+
+	Assert(desc->newcolvals->length == desc->num_cols_to_write);
+
+	foreach(lc, desc->newcolvals)
+	{
+		NewColumnValue *newval = lfirst(lc);
+		colno = newval->attnum - 1;
+		datumstreamwrite_block(desc->dsw[i], &desc->blockDirectory, colno);
+		datumstreamwrite_close_file(desc->dsw[i]);
+		i++;
+	}
+	/* Update pg_aocsseg_* with eof of each segfile we just closed. */
+	if (desc->cur_segno >= 0)
+		AOCSFileSegInfoWriteVpe(desc->rel,
+							  desc->cur_segno,
+							  desc,
+							  false /* non-empty VPEntry */ );
+}
+
+/*
+ * Create new physical segfiles for each column being written and initialize
+ * blockDirectory for recording corresponding changes to the table
+ * as part of a column add/rewrite operation.
+ */
+static void
+aocs_writecol_newsegfiles(AOCSWriteColumnDesc desc, AOCSFileSegInfo *seginfo)
 {
 	int32		fileSegNo;
-	char		fn[MAXPGPATH];
 	int			i;
+	ListCell 	*lc;
 	Snapshot	appendOnlyMetaDataSnapshot = RegisterSnapshot(GetCatalogSnapshot(InvalidOid));
+	char 		*basepath = relpathbackend(desc->rel->rd_locator, desc->rel->rd_backend, MAIN_FORKNUM);
+	RelFileLocatorBackend rnode;
 
-	/* Column numbers of newly added columns start from here. */
-	AttrNumber	colno = desc->rel->rd_att->natts - desc->num_newcols;
+	rnode.locator = desc->rel->rd_locator;
+	rnode.backend = desc->rel->rd_backend;
 
 	if (desc->dsw[0]->need_close_file)
 	{
-		aocs_addcol_closefiles(desc);
-		AppendOnlyBlockDirectory_End_addCol(&desc->blockDirectory);
+		aocs_writecol_closefiles(desc);
+		AppendOnlyBlockDirectory_End_writeCols(&desc->blockDirectory,
+											   desc->newcolvals);
 	}
-	AppendOnlyBlockDirectory_Init_addCol(&desc->blockDirectory,
-										 appendOnlyMetaDataSnapshot,
-										 (FileSegInfo *) seginfo,
-										 desc->rel,
-										 seginfo->segno,
-										 desc->num_newcols,
-										 true /* isAOCol */ );
-	for (i = 0; i < desc->num_newcols; ++i, ++colno)
+	AppendOnlyBlockDirectory_Init_writeCols(&desc->blockDirectory,
+											appendOnlyMetaDataSnapshot,
+											(FileSegInfo *) seginfo,
+											desc->rel,
+											seginfo->segno,
+											desc->rel->rd_att->natts,
+											true /* isAOCol */ );
+
+	i = 0;
+	foreach(lc, desc->newcolvals)
 	{
+		char		fn[MAXPGPATH];
 		int			version;
+		FileNumber  filenum;
 
 		/* New filenum for the column */
-		FileNumber  filenum = GetFilenumForAttribute(RelationGetRelid(desc->rel), colno + 1);
+		NewColumnValue *newval = lfirst(lc);
+		if (desc->op == AOCSADDCOLUMN)
+			filenum = GetFilenumForAttribute(RelationGetRelid(desc->rel), newval->attnum);
+		else
+			filenum = GetFilenumForRewriteAttribute(RelationGetRelid(desc->rel), newval->attnum);
 
 		/* Always write in the latest format */
 		version = AOSegfileFormatVersion_GetLatest();
@@ -2628,35 +3218,20 @@ aocs_addcol_newsegfile(AOCSAddColumnDesc desc,
 		Assert(strlen(fn) + 1 <= MAXPGPATH);
 		datumstreamwrite_open_file(desc->dsw[i], fn,
 								   0 /* eof */ , 0 /* eof_uncompressed */ ,
-								   &relfilenode, fileSegNo,
+								   &rnode, fileSegNo,
 								   version);
 		desc->dsw[i]->blockFirstRowNum = 1;
+		i++;
 	}
 	desc->cur_segno = seginfo->segno;
 	UnregisterSnapshot(appendOnlyMetaDataSnapshot);
 }
 
-void
-aocs_addcol_closefiles(AOCSAddColumnDesc desc)
-{
-	int			i;
-	AttrNumber	colno = desc->rel->rd_att->natts - desc->num_newcols;
-
-	for (i = 0; i < desc->num_newcols; ++i)
-	{
-		datumstreamwrite_block(desc->dsw[i], &desc->blockDirectory, i + colno, true);
-		datumstreamwrite_close_file(desc->dsw[i]);
-	}
-	/* Update pg_aocsseg_* with eof of each segfile we just closed. */
-	AOCSFileSegInfoAddVpe(desc->rel, desc->cur_segno, desc,
-						  desc->num_newcols, false /* non-empty VPEntry */ );
-}
-
-void
-aocs_addcol_setfirstrownum(AOCSAddColumnDesc desc, int64 firstRowNum)
+static void
+aocs_writecol_setfirstrownum(AOCSWriteColumnDesc desc, int64 firstRowNum)
 {
        int                     i;
-       for (i = 0; i < desc->num_newcols; ++i)
+       for (i = 0; i < desc->num_cols_to_write; ++i)
        {
                /*
                 * Next block's first row number.
@@ -2669,45 +3244,47 @@ aocs_addcol_setfirstrownum(AOCSAddColumnDesc desc, int64 firstRowNum)
 /*
  * Force writing new varblock in each segfile open for insert.
  */
-void
-aocs_addcol_endblock(AOCSAddColumnDesc desc, int64 firstRowNum)
+static void
+aocs_writecol_endblock(AOCSWriteColumnDesc desc, int64 firstRowNum)
 {
-	int			i;
-	AttrNumber	colno = desc->rel->rd_att->natts - desc->num_newcols;
-
-	for (i = 0; i < desc->num_newcols; ++i)
+	int	i = 0;
+	ListCell *lc;
+	foreach(lc, desc->newcolvals)
 	{
-		datumstreamwrite_block(desc->dsw[i], &desc->blockDirectory, i + colno, true);
+		NewColumnValue *newval = lfirst(lc);
+		int colno = newval->attnum - 1;
+		datumstreamwrite_block(desc->dsw[i], &desc->blockDirectory, colno);
 
 		/*
 		 * Next block's first row number.  In this case, the block being ended
 		 * has less number of rows than its capacity.
 		 */
 		desc->dsw[i]->blockFirstRowNum = firstRowNum;
+		i++;
 	}
 }
 
 /*
- * Insert one new datum for each new column being added.  This is
+ * Insert one new datum for each new column being written.  This is
  * derived from aocs_insert_values().
  */
-void
-aocs_addcol_insert_datum(AOCSAddColumnDesc desc, Datum *d, bool *isnull)
+static void
+aocs_writecol_insert_datum(AOCSWriteColumnDesc desc, Datum *datums, bool *isnulls)
 {
 	void	   *toFree1;
 	void	   *toFree2;
-	Datum		datum;
-	int			err;
-	int			i;
-	int			itemCount;
+	ListCell    *lc;
 
-	/* first column's number */
-	AttrNumber	colno = desc->rel->rd_att->natts - desc->num_newcols;
-
-	for (i = 0; i < desc->num_newcols; ++i)
+	int i = 0;
+	foreach(lc, desc->newcolvals)
 	{
-		datum = d[i];
-		err = datumstreamwrite_put(desc->dsw[i], datum, isnull[i], &toFree1);
+		NewColumnValue *newval = lfirst(lc);
+
+		int colno = newval->attnum - 1;
+		Datum datum = datums[colno];
+		bool isnullcol = isnulls[colno];
+		int err = datumstreamwrite_put(desc->dsw[i], datum, isnullcol, &toFree1);
+
 		if (toFree1 != NULL)
 		{
 			/*
@@ -2721,9 +3298,9 @@ aocs_addcol_insert_datum(AOCSAddColumnDesc desc, Datum *d, bool *isnull)
 			 * We have reached max number of datums that can be accommodated
 			 * in current varblock.
 			 */
-			itemCount = datumstreamwrite_nth(desc->dsw[i]);
+			int itemCount = datumstreamwrite_nth(desc->dsw[i]);
 			/* write the block up to this one */
-			datumstreamwrite_block(desc->dsw[i], &desc->blockDirectory, i + colno, true);
+			datumstreamwrite_block(desc->dsw[i], &desc->blockDirectory, colno);
 			if (itemCount > 0)
 			{
 				/* Next block's first row number */
@@ -2731,17 +3308,16 @@ aocs_addcol_insert_datum(AOCSAddColumnDesc desc, Datum *d, bool *isnull)
 			}
 
 			/* now write this new item to the new block */
-			err = datumstreamwrite_put(desc->dsw[i], datum, isnull[i],
-									   &toFree2);
+			err = datumstreamwrite_put(desc->dsw[i], datum, isnullcol, &toFree2);
+
 			Assert(toFree2 == NULL);
 			if (err < 0)
 			{
-				Assert(!isnull[i]);
+				Assert(!isnullcol);
 				err = datumstreamwrite_lob(desc->dsw[i],
 										   datum,
 										   &desc->blockDirectory,
-										   i + colno,
-										   true);
+										   colno);
 				Assert(err >= 0);
 
 				/*
@@ -2754,17 +3330,22 @@ aocs_addcol_insert_datum(AOCSAddColumnDesc desc, Datum *d, bool *isnull)
 		}
 		if (toFree1 != NULL)
 			pfree(toFree1);
+		i++;
 	}
 }
 
-void
-aocs_addcol_finish(AOCSAddColumnDesc desc)
+static void
+aocs_writecol_finish(AOCSWriteColumnDesc desc)
 {
 	int			i;
+	Oid         blkdirrelid;
+	GetAppendOnlyEntryAuxOids(desc->rel, NULL, &blkdirrelid, NULL, NULL, NULL);
+	aocs_writecol_closefiles(desc);
 
-	aocs_addcol_closefiles(desc);
-	AppendOnlyBlockDirectory_End_addCol(&desc->blockDirectory);
-	for (i = 0; i < desc->num_newcols; ++i)
+	if (OidIsValid(blkdirrelid) && desc->blockDirectory.blkdirRel)
+		AppendOnlyBlockDirectory_End_writeCols(&desc->blockDirectory,
+											   desc->newcolvals);
+	for (i = 0; i < desc->num_cols_to_write; ++i)
 		destroy_datumstreamwrite(desc->dsw[i]);
 	pfree(desc->dsw);
 	desc->dsw = NULL;
@@ -2776,7 +3357,7 @@ aocs_addcol_finish(AOCSAddColumnDesc desc)
  * Add empty VPEs (eof=0) to pg_aocsseg_* catalog, corresponding to
  * each new column being added.
  */
-void
+static void
 aocs_addcol_emptyvpe(Relation rel,
 					 AOCSFileSegInfo **segInfos, int32 nseg,
 					 int num_newcols)
@@ -2793,8 +3374,10 @@ aocs_addcol_emptyvpe(Relation rel,
 			 * VACUUM.  We need to add corresponding tuples with eof=0 for
 			 * each newly added column on QE.
 			 */
-			AOCSFileSegInfoAddVpe(rel, segInfos[i]->segno, NULL,
-								  num_newcols, true /* empty VPEntry */ );
+			AOCSFileSegInfoWriteVpe(rel,
+								  segInfos[i]->segno,
+								  NULL,
+								  true /* empty VPEntry */ );
 		}
 	}
 }
@@ -3001,24 +3584,41 @@ reorder_qual_col(AOCSScanDesc scan)
 {
 	struct qual_sort_item *items;
 	int i, n;
-	n = scan->aos_qual_col_num;
+
+	/*
+	 * Projection position ANCHOR_COL_IN_PROJ holds the anchor column, and it
+	 * has to stay there however selective the other predicates turn out to
+	 * be: it is the column the scan takes the row number from, and the row
+	 * number is what every other column's missing-value check is made
+	 * against.  Letting a column added in missing mode sort into that slot
+	 * both skips its own check and makes the scan read row numbers from a
+	 * stream that starts at lastrownum + 1 instead of 1, which silently
+	 * returns rows built from mismatched columns.
+	 *
+	 * So reorder only what follows the anchor.
+	 */
+	n = scan->aos_qual_col_num - (ANCHOR_COL_IN_PROJ + 1);
 	if (n < 2)
 		return;
 
-	items = palloc(sizeof(struct qual_sort_item) * scan->aos_qual_col_num);
+	items = palloc(sizeof(struct qual_sort_item) * n);
 
 	for (i = 0; i < n; i++)
 	{
-		items[i].aos_qual_rows = scan->aos_qual_rows[i];
-		items[i].proj_atts = scan->columnScanInfo.proj_atts[i];
-		items[i].aos_pushdown_qual = scan->aos_pushdown_qual[i];
+		int			pos = ANCHOR_COL_IN_PROJ + 1 + i;
+
+		items[i].aos_qual_rows = scan->aos_qual_rows[pos];
+		items[i].proj_atts = scan->columnScanInfo.proj_atts[pos];
+		items[i].aos_pushdown_qual = scan->aos_pushdown_qual[pos];
 	}
 	qsort(items, n, sizeof(struct qual_sort_item), compare_qual_item);
 	for (i = 0; i < n; i++)
 	{
-		scan->aos_qual_rows[i] = items[i].aos_qual_rows;
-		scan->columnScanInfo.proj_atts[i] = items[i].proj_atts;
-		scan->aos_pushdown_qual[i] = items[i].aos_pushdown_qual;
+		int			pos = ANCHOR_COL_IN_PROJ + 1 + i;
+
+		scan->aos_qual_rows[pos] = items[i].aos_qual_rows;
+		scan->columnScanInfo.proj_atts[pos] = items[i].proj_atts;
+		scan->aos_pushdown_qual[pos] = items[i].aos_pushdown_qual;
 	}
 	pfree(items);
 }
@@ -3057,7 +3657,7 @@ aocs_getnext_sample(AOCSScanDesc scan, ScanDirection direction, TupleTableSlot *
 
 ReadNext:
 		/* If necessary, open next seg */
-		if (scan->cur_seg < 0 || err < 0)
+		if (scan->cur_seg < 0 || err < 0 || aocs_parallelscan_chunk_done(scan))
 		{
 			err = open_next_scan_seg(scan);
 			if (err < 0)
@@ -3067,7 +3667,9 @@ ReadNext:
 				scan->cur_seg = -1;
 				return false;
 			}
-			scan->segrowsprocessed = 0;
+			/* parallel scans set it in aocs_parallelscan_next_chunk() */
+			if (scan->rs_base.rs_parallel == NULL)
+				scan->segrowsprocessed = 0;
 		}
 
 		Assert(scan->cur_seg >= 0);
@@ -3078,6 +3680,40 @@ ReadNext:
 		for (AttrNumber i = 0; i < scan->columnScanInfo.num_proj_atts; i++)
 		{
 			AttrNumber	attno = scan->columnScanInfo.proj_atts[i];
+
+			/*
+			 * GPDB_PORT: the same missing-value check upstream added to its
+			 * single aocs_getnext().  cbdb splits the scan into _noqual,
+			 * _withqual and _sample, so each of them needs it; without this,
+			 * a qual on a newly added (incomplete) column reads a datum that
+			 * is not there.
+			 *
+			 * We don't need to check the missing value for the anchor column.
+			 * In fact, we cannot do that either because we don't have the
+			 * row number until we've scanned the anchor column.
+			 */
+			if (scan->columnScanInfo.has_missing_cols &&
+				attno != scan->columnScanInfo.proj_atts[ANCHOR_COL_IN_PROJ])
+			{
+				Assert(rowNum > 0);
+				if (AO_ATTR_VAL_IS_MISSING(rowNum,
+															attno,
+															curseginfo->segno,
+															scan->columnScanInfo.attnum_to_rownum))
+				{
+					d[attno] = getmissingattr(slot->tts_tupleDescriptor, attno + 1, &null[attno]);
+
+					/*
+					 * The column still has to be filtered: this loop body
+					 * normally ends by applying the column's pushed-down qual,
+					 * and skipping it here would let the row through as if the
+					 * qual were true.
+					 */
+					if (scan->aos_pushdown_qual && scan->aos_pushdown_qual[i])
+						predicate_pass &= aocs_col_predicate_test(scan, slot, i, true);
+					continue;
+				}
+			}
 
 			err = datumstreamread_advance(scan->columnScanInfo.ds[attno]);
 			Assert(err >= 0);
@@ -3174,4 +3810,1474 @@ ReadNext:
 	Assert(!"Never here");
 	return false;
 }
+/*
+ * Choose the anchor column that has the smallest segfile size so as to
+ * minimize disk I/O in subsequent varblock header scan. The natts arg
+ * includes only existing columns and not the ones being added. Once
+ * we find a segfile with nonzero tuplecount and find the column with
+ * the smallest eof to return, we continue the loop but skip over all
+ * segfiles except for those in AOSEG_STATE_AWAITING_DROP state which
+ * we need to append to our drop list.
+ * 
+ * Note that, the anchor columns has to be "complete", i.e. no missing
+ * values in its data file. We consider the column "complete" column as
+ * indicated by pg_attribute_encoding.lastrownums field of the column -
+ * non-empty means not complete. In addition, the caller can optionally
+ * provide a set of projected columns, and we will pick one from those
+ * over the other columns, if a complete column is being found.
+ */
+int
+get_anchor_col(AOCSFileSegInfo **segInfos, int nseg, int natts,
+						Relation aocsrel, 
+						AttrNumber *proj_atts,
+						AttrNumber num_proj_atts)
+{
+	int scancol_all = -1;
+	int scancol_proj = -1;
+	int segi;
+	int i;
+	AOCSVPInfoEntry *vpe;
+	bool *column_not_complete;
+	Bitmapset *proj_bms = NULL;
 
+	/* 
+	 * Get an array in which each bool indicates whether pg_attribute_encoding.lastrownums
+	 * is not NULL (i.e. exists) for each column. We translate that into meaning whether
+	 * column is complete (exists == not complete).
+	 */
+	column_not_complete = ExistValidLastrownums(RelationGetRelid(aocsrel), natts);
+
+	/* build a bitmapset of the projected columns */
+	for (i = 0; i < num_proj_atts; ++i)
+		proj_bms = bms_add_member(proj_bms, proj_atts[i]);
+
+	for (segi = 0; segi < nseg; ++segi)
+	{
+		HeapTuple atttup;
+		int64 min_eof_all = 0;
+		int64 min_eof_proj = 0;
+
+		/*
+		 * Don't use a AOSEG_STATE_AWAITING_DROP segfile. That seems
+		 * like a bad idea in general, but there's one particular problem:
+		 * the 'vpinfo' of a dropped segfile might be missing information
+		 * for columns that were added later.
+		 */
+		if (segInfos[segi]->state == AOSEG_STATE_AWAITING_DROP)
+			continue;
+
+		/*
+		 * Skip over appendonly segments with no tuples (caused by VACUUM)
+		 */
+		if (segInfos[segi]->total_tupcount > 0)
+		{
+			for (i = 0; i < natts; ++i)
+			{
+				/* skip non-complete (i.e. missing or partially missing column) */
+				if (column_not_complete[i])
+					continue;
+
+				atttup = SearchSysCacheAttNum(RelationGetRelid(aocsrel), i + 1);
+				/* skip dropped column */
+				if (!atttup)
+					continue;
+				ReleaseSysCache(atttup);
+
+				/* 
+				 * skip those do not have aoseg entry yet - this can happen
+				 * when we are in the process of adding a new column
+				 */
+				if (i >= segInfos[segi]->vpinfo.nEntry)
+					continue;
+
+				vpe = getAOCSVPEntry(segInfos[segi], i);
+				if (vpe->eof <= 0)
+					continue;
+
+				if (!min_eof_all || vpe->eof < min_eof_all)
+				{
+					min_eof_all = vpe->eof;
+					scancol_all = i;
+				}
+				if (bms_is_member(i, proj_bms) && (!min_eof_proj || vpe->eof < min_eof_proj))
+				{
+					min_eof_proj = vpe->eof;
+					scancol_proj = i;
+				}
+			}
+		}
+
+		/* stop if we've found our candidate */
+		if (scancol_proj >= 0 || scancol_all >= 0)
+			break;
+	}
+
+	/* Use projected column if found. If there's no column found (e.g. no data in table at all), just return 0 */
+	return scancol_proj != -1 ? scancol_proj : (scancol_all == -1 ? 0 : scancol_all);
+}
+
+/*
+ * Choose the column whose block directory entries are consulted during unique
+ * constraint checks, and for which insert commands persist their placeholder
+ * block directory row (see AppendOnlyBlockDirectory_InsertPlaceholder()).
+ *
+ * Writers and readers must agree on this column: a reader looking up a
+ * different column than the one covered by a concurrent (or same-command)
+ * writer's placeholder row would miss in-progress conflicts. The choice
+ * therefore has to be deterministic and independent of mutable state such as
+ * segfile eofs (which is what rules out get_anchor_col() here).
+ *
+ * The column also has to be "complete" (see get_anchor_col()): an
+ * incomplete column's block directory does not cover rows that predate its
+ * missing-mode ADD COLUMN, so consulting it would miss conflicts with those
+ * rows. We prefer the first non-dropped complete column, but fall back to a
+ * dropped one - block directory entries are written even for dropped columns.
+ */
+int
+aocs_unique_check_col(Relation aocsrel)
+{
+	int			natts = RelationGetNumberOfAttributes(aocsrel);
+	bool	   *column_not_complete;
+	int			checkcol = -1;
+
+	column_not_complete = ExistValidLastrownums(RelationGetRelid(aocsrel), natts);
+
+	for (int i = 0; i < natts; i++)
+	{
+		if (column_not_complete[i])
+			continue;
+
+		if (!TupleDescAttr(RelationGetDescr(aocsrel), i)->attisdropped)
+		{
+			checkcol = i;
+			break;
+		}
+
+		if (checkcol == -1)
+			checkcol = i;
+	}
+
+	pfree(column_not_complete);
+
+	if (checkcol == -1)
+		ereport(ERROR,
+				(errcode(ERRCODE_INTERNAL_ERROR),
+				 errmsg("could not find a complete column for unique check block directory lookups for relation \"%s\"",
+						RelationGetRelationName(aocsrel))));
+
+	return checkcol;
+}
+
+/*
+ * A helper for aocs_writecol_writesegfiles(). It evaluates expression stored in
+ * the 'exprstate' field of the 'newvals', and store the values in 'slot'. In
+ * addition, it performs NOT NULL checks of the values.
+ *
+ * The function is used only for ADD COLUMN so it expects one of the AOCSADDCOLUMN
+ * and AOCSADDCOLUMN_MISSINGMODE. And it only performs the above for the indicated
+ * operation.
+ *
+ * CHECK constraints are deliberately not evaluated here.  This path never
+ * reads the existing columns -- the slot arrives from ExecStoreAllNullTuple()
+ * and only the newly added columns are filled in -- so a CHECK that references
+ * any pre-existing column would see it as NULL.  That is wrong in both
+ * directions: "CHECK (new < old)" would always pass, and
+ * "CHECK (old IS NOT NULL)" would always fail.  ATRewriteTables() runs a
+ * validate-only scan after the columns are written instead, which sees the
+ * tuples as they stand on disk.  A NOT NULL flag on a newly added column is
+ * different: its value is right here in the slot.
+ */
+static void eval_expr_and_check_notnull(Relation rel, List *newvals, ExprContext *econtext, TupleTableSlot *slot, TupleDesc tupdesc, AOCSWriteColumnOperation op)
+{
+	NewColumnValue 		*newval;
+	Form_pg_attribute 	attr;
+	Datum 			*values = slot->tts_values;
+	bool 			*isnull = slot->tts_isnull;
+	ListCell 		*l;
+
+	Assert(op == AOCSADDCOLUMN || op == AOCSADDCOLUMN_MISSINGMODE);
+
+	foreach (l, newvals)
+	{
+		newval = lfirst(l);
+		if (newval->op != op)
+			continue;
+
+		values[newval->attnum-1] =
+			ExecEvalExprSwitchContext(newval->exprstate,
+									  econtext,
+									  &isnull[newval->attnum-1]);
+		/*
+		 * Ensure that NOT NULL constraint for the newly
+		 * added columns is not being violated.  This
+		 * covers the case when explicit "CHECK()"
+		 * constraint is not specified but only "NOT NULL"
+		 * is specified in the new column's definition.
+		 */
+		attr = TupleDescAttr(tupdesc, newval->attnum - 1);
+		if (attr->attnotnull &&	isnull[newval->attnum-1])
+		{
+			ereport(ERROR,
+					(errcode(ERRCODE_NOT_NULL_VIOLATION),
+						errmsg("column \"%s\" of relation \"%s\" contains null values",
+							   NameStr(attr->attname),
+							   RelationGetRelationName(rel))));
+		}
+	}
+}
+
+/*
+ * A helper for aocs_writecols_add(). It scans an existing column for
+ * varblock headers. Write one new segfile each for new columns.
+ */
+static void
+aocs_writecol_writesegfiles(
+	AOCSWriteColumnDesc idesc, AOCSHeaderScanDesc sdesc,
+	ExprContext *econtext, TupleTableSlot *slot)
+{
+	NewColumnValue *newval;
+	TupleDesc tupdesc = RelationGetDescr(idesc->rel);
+	Datum *values = slot->tts_values;
+	bool *isnull = slot->tts_isnull;
+	int64 expectedFRN = -1; /* expected firstRowNum of the next varblock */
+	ListCell *l;
+	int i;
+	bool missing_mode_only = true;
+
+	/*
+	 * Although we do not need to fill the slot for missing-mode columns, we
+	 * still need to verify constraints for them.
+	 */
+	eval_expr_and_check_notnull(idesc->rel, idesc->newcolvals, econtext, slot, tupdesc, AOCSADDCOLUMN_MISSINGMODE);
+	ResetExprContext(econtext);
+
+	/*
+	 * Also check if there's just missing-mode column to add. If so, we don't
+	 * need the rest of the function.
+	 */
+	foreach (l, idesc->newcolvals)
+	{
+		newval = lfirst(l);
+		if (newval->op == AOCSADDCOLUMN)
+		{
+			missing_mode_only = false;
+			break;
+		}
+	}
+	if (missing_mode_only)
+		return;
+
+	/* Now we deal with non-missing columns */
+
+	/* Loop over each varblock in an appendonly segno. */
+	while (aocs_get_nextheader(sdesc))
+	{
+		if (sdesc->ao_read.current.hasFirstRowNum)
+		{
+			if (expectedFRN == -1)
+			{
+				/*
+				 * Initialize expected firstRowNum for each appendonly
+				 * segment.  Initializing it to 1 may not always be
+				 * good.  E.g. if the first insert into an appendonly
+				 * segment is aborted.  A subsequent successful insert
+				 * creates the first varblock having firstRowNum
+				 * greater than 1.
+				 */
+				expectedFRN = sdesc->ao_read.current.firstRowNum;
+				aocs_writecol_setfirstrownum(idesc, expectedFRN);
+			}
+			else
+			{
+				Assert(expectedFRN <= sdesc->ao_read.current.firstRowNum);
+				if (expectedFRN < sdesc->ao_read.current.firstRowNum)
+				{
+					elogif(Debug_appendonly_print_storage_headers, LOG,
+						   "hole in %s: exp FRN: " INT64_FORMAT ", actual FRN: "
+							   INT64_FORMAT, sdesc->ao_read.segmentFileName,
+						   expectedFRN, sdesc->ao_read.current.firstRowNum);
+					/*
+					 * We encountered a break in sequence of row
+					 * numbers (hole), replicate it in the new
+					 * segfiles.
+					 */
+					aocs_writecol_endblock(
+						idesc, sdesc->ao_read.current.firstRowNum);
+				}
+			}
+			for (i = 0; i < sdesc->ao_read.current.rowCount; ++i)
+			{
+				eval_expr_and_check_notnull(idesc->rel, idesc->newcolvals, econtext, slot, tupdesc, AOCSADDCOLUMN);
+				aocs_writecol_insert_datum(idesc,
+										   values,
+										   isnull);
+				ResetExprContext(econtext);
+				CHECK_FOR_INTERRUPTS();
+			}
+			expectedFRN = sdesc->ao_read.current.firstRowNum +
+				sdesc->ao_read.current.rowCount;
+		}
+	}
+}
+
+/*
+ * Optimization for AT ADD COLUMN for AOCO tables for writing new columns
+ * without requiring a full table rewrite
+ *
+ * This involves scanning header blocks in each segfile for one of the columns
+ * and replicating that block structure into new files for the new columns, with
+ * the default value for each row
+ */
+void
+aocs_writecol_add(Oid relid, List *newvals, TupleDesc oldDesc)
+{
+	AOCSFileSegInfo **segInfos;
+	AOCSHeaderScanDesc  sdesc;
+	AOCSWriteColumnDesc idesc;
+	NewColumnValue      *newval;
+	TupleTableSlot *slot;
+	EState *estate;
+	ExprContext *econtext;
+	Relation rel; /* Relation being altered */
+	int32 nseg;
+	int32 segi;
+	char *basepath;
+	int32 scancol; /* chosen column number to scan from */
+	ListCell *l;
+	Snapshot snapshot;
+	int numaddcols;
+
+	snapshot = RegisterSnapshot(GetCatalogSnapshot(InvalidOid));
+
+	estate = CreateExecutorState();
+	Assert(newvals);
+
+	foreach(l, newvals)
+	{
+		newval = lfirst(l);
+		if (newval->op == AOCSREWRITECOLUMN)
+			continue;
+		newval->exprstate = ExecPrepareExpr((Expr *) newval->expr, estate);
+	}
+
+	rel = heap_open(relid, NoLock);
+	Assert(RelationIsAoCols(rel));
+
+	/*
+	 * There might be AWAITING_DROP segments occupying spaces for failing
+	 * to drop at VACUUM in the case of cleaning up happened concurrently
+	 * with earlier readers which was accessing the dead segment files.
+	 *
+	 * We used to call AppendOptimizedRecycleDeadSegments() (current name is
+	 * ao_vacuum_rel_recycle_dead_segments) to recycle those segfiles to save
+	 * spaces in this scenario. But it didn't do corresponding index tuples
+	 * cleanup for unknown reason.
+	 *
+	 * After optimizing VACUUM AO strategy, we did refactor for
+	 * AppendOptimizedRecycleDeadSegments() a little bit and combine
+	 * dead segfiles cleanup with corresponding indexes cleanup together.
+	 * While it seems to be impossible to pass index vacuuming parameter in
+	 * this scenario, so we removed AppendOptimizedRecycleDeadSegments() out
+	 * of this function and dedicated it to be called only in VACUUM scenario.
+	 *
+	 * We are supposed to be fine without recycling spaces here, or find
+	 * another way to fix it if that does become a real problem.
+	 */
+
+	segInfos = GetAllAOCSFileSegInfo(rel, snapshot, &nseg, NULL);
+	basepath = relpathbackend(rel->rd_locator, rel->rd_backend, MAIN_FORKNUM);
+	numaddcols = RelationGetDescr(rel)->natts - oldDesc->natts;
+	if (nseg > 0)
+		aocs_addcol_emptyvpe(rel, segInfos, nseg, numaddcols);
+
+	scancol = get_anchor_col(segInfos, nseg, oldDesc->natts, rel, NULL, 0);
+	elogif(Debug_appendonly_print_storage_headers, LOG,
+		   "using column %d of relation %s for alter table scan",
+		   scancol, RelationGetRelationName(rel));
+
+	/*
+	 * Continue only if a non-empty existing segfile was found above.
+	 */
+	if (Gp_role != GP_ROLE_DISPATCH && scancol != -1)
+	{
+		slot = MakeSingleTupleTableSlot(RelationGetDescr(rel), &TTSOpsVirtual);
+
+		/*
+		 * Initialize expression context for evaluating values and
+		 * constraints of the newly added columns.
+		 */
+		econtext = GetPerTupleExprContext(estate);
+		/*
+		 * The slot's data will be populated for each newly added
+		 * column by ExecEvalExpr().
+		 */
+		econtext->ecxt_scantuple = slot;
+
+		/*
+		 * Mark all attributes including newly added columns as valid.
+		 * Used for per tuple constraint evaluation.
+		 */
+		ExecStoreAllNullTuple(slot);
+
+		sdesc = aocs_begin_headerscan(rel, scancol);
+		/*
+		 * Protect against potential negative number here.
+		 * Note that natts is not decremented to reflect dropped columns,
+		 * so this should be safe
+		 */
+		Assert(numaddcols > 0);
+		idesc = aocs_writecol_init(rel, newvals, AOCSADDCOLUMN);
+
+		/* Loop over all appendonly segments */
+		for (segi = 0; segi < nseg; ++segi)
+		{
+			if (segInfos[segi]->total_tupcount <= 0 ||
+				segInfos[segi]->state == AOSEG_STATE_AWAITING_DROP)
+			{
+				/*
+				 * VACUUM may cause appendonly segments with eof=0.
+				 * We only need to add new rows in pg_aocsseg_* in
+				 * this case for each newly added column.  This is
+				 * accomplished by aocs_addcol_emptyvpe() above.
+				 *
+				 * Compaction leaves redundant segments in
+				 * AOSEG_STATE_AWAITING_DROP.  We skip over them too.
+				 */
+				elogif(Debug_appendonly_print_storage_headers, LOG,
+					   "Skipping over empty segno %d relation %s",
+					   segInfos[segi]->segno, RelationGetRelationName(rel));
+				continue;
+			}
+			/*
+			 * Open aocs segfile for chosen column for current
+			 * appendonly segment.
+			 */
+			aocs_headerscan_opensegfile(sdesc, segInfos[segi], basepath);
+
+			/*
+			 * Create new segfiles for new columns for current
+			 * appendonly segment.
+			 */
+			RelFileLocatorBackend rnode;
+
+			rnode.locator = rel->rd_locator;
+			rnode.backend = rel->rd_backend;
+
+			aocs_writecol_newsegfiles(idesc, segInfos[segi]);
+
+			aocs_writecol_writesegfiles(idesc, sdesc, econtext, slot);
+		}
+		aocs_end_headerscan(sdesc);
+		aocs_writecol_finish(idesc);
+		ExecDropSingleTupleTableSlot(slot);
+	}
+
+	FreeExecutorState(estate);
+	heap_close(rel, NoLock);
+	UnregisterSnapshot(snapshot);
+}
+
+/*
+ * A helper for aocs_writecol_rewrite(). It scans an existing column's segfiles
+ * for all rows including deleted rows. Write one new segfile each for each column
+ *
+ * Note: this is similar to ATAocsWriteNewColumns() with one important difference:
+ * we don't directly iterate over varblocks, but over the tuples (with projection applied).
+ * It also borrows code from ATRewriteTable().
+ */
+static void
+aocs_writecol_rewritesegfiles(
+	AOCSWriteColumnDesc idesc, AOCSScanDesc scanDesc, List *constraints,
+	AppendOnlyVisimap *visimap,
+	ExprContext *econtext, TupleTableSlot *oldslot,
+	TupleTableSlot *newslot, int colno)
+{
+	ListCell *l;
+	bool	 row_is_live;
+	/* expected first row number of the next varblock */
+	int64 expectedFRN = -1;
+	Assert(list_length(idesc->newcolvals) > 0);
+
+	/* Loop over each row in the segment. */
+	while (aocs_getnext(scanDesc, ForwardScanDirection, oldslot))
+	{
+		if (scanDesc->columnScanInfo.ds[colno]->ao_read.current.hasFirstRowNum)
+		{
+			if (expectedFRN == -1)
+			{
+				/* first time init */
+				expectedFRN =
+					scanDesc->columnScanInfo.ds[colno]->ao_read.current.firstRowNum;
+				aocs_writecol_setfirstrownum(idesc, expectedFRN);
+			}
+			else
+			{
+				/* row number grows monotonically */
+				/* we have switched to the next block, so end the current block */
+				if (expectedFRN <
+					scanDesc->columnScanInfo.ds[colno]->ao_read.current.firstRowNum)
+				{
+					elogif(Debug_appendonly_print_storage_headers, LOG,
+						   "hole in %s: exp FRN: " INT64_FORMAT ", actual FRN: "
+							   INT64_FORMAT, scanDesc->columnScanInfo.ds[colno]->ao_read.segmentFileName,
+						   expectedFRN, scanDesc->columnScanInfo.ds[colno]->ao_read.current.firstRowNum);
+					/*
+					 * We encountered a break in sequence of row
+					 * numbers (hole), replicate it in the new
+					 * segfiles.
+					 *
+					 * expectedFRN restarts at the block's first row
+					 * number and nothing more: it is advanced once per
+					 * row at the bottom of the loop.  Adding the block's
+					 * rowCount here as well counted the block twice, ran
+					 * expectedFRN past the start of the next block, and
+					 * so missed the next hole whenever this block held
+					 * more rows than that hole was wide.  The rows after
+					 * it were then written under row numbers their tids
+					 * do not carry, and an index fetch read them from
+					 * other rows or not at all.
+					 */
+					expectedFRN =
+						scanDesc->columnScanInfo.ds[colno]->ao_read.current.firstRowNum;
+					aocs_writecol_endblock(idesc, expectedFRN);
+				}
+			}
+		}
+		ExecClearTuple(newslot);
+
+		memcpy(newslot->tts_values, oldslot->tts_values,
+			   sizeof(Datum) * oldslot->tts_nvalid);
+		memcpy(newslot->tts_isnull, oldslot->tts_isnull,
+			   sizeof(bool) * oldslot->tts_nvalid);
+
+
+		/*
+		 * Is this row part of the table's contents?
+		 *
+		 * The scan runs under SnapshotAny because every row has to be
+		 * rewritten, visible or not, to keep the new segfile's block structure
+		 * -- and so every row number -- aligned with the columns that are not
+		 * being rewritten.  Deleted rows come along for that ride only.  heap
+		 * and ao_row rewrite under an MVCC snapshot and never see them, so
+		 * nothing the user wrote is meant to apply to them: not the
+		 * constraints checked below, and not the expression evaluated just
+		 * here, which for "ALTER COLUMN a TYPE int USING a::int" is a cast
+		 * that fails outright on a row the DELETE already took out of the
+		 * table.  Where the expression is a bare Var it is only a copy, so a
+		 * deleted row keeps its bytes; anything else gets a NULL, there being
+		 * no value of the new type to keep.  No one can read either back.
+		 */
+		row_is_live = (visimap == NULL ||
+					   AppendOnlyVisimap_IsVisible(visimap,
+												   (AOTupleId *) &scanDesc->cdb_fake_ctid));
+
+		/*
+		 * Process supplied expressions to replace selected columns.
+		 *
+		 * First, evaluate expressions whose inputs come from the old
+		 * tuple.
+		 */
+		econtext->ecxt_scantuple = oldslot;
+
+		foreach(l, idesc->newcolvals)
+		{
+			NewColumnValue *ex = lfirst(l);
+			if (ex->is_generated)
+				continue;
+
+			/*
+			 * A bare Var just copies the old value across and cannot fail, so
+			 * a deleted row keeps its bytes.  Anything else is skipped: its
+			 * result is of the new type, there is no old value of that type
+			 * to fall back on, and evaluating it is what can fail.
+			 */
+			if (!row_is_live && !IsA(ex->expr, Var))
+			{
+				newslot->tts_values[ex->attnum - 1] = (Datum) 0;
+				newslot->tts_isnull[ex->attnum - 1] = true;
+				continue;
+			}
+
+			newslot->tts_values[ex->attnum - 1]
+				= ExecEvalExprSwitchContext(ex->exprstate,
+										  econtext,
+										  &newslot->tts_isnull[ex->attnum-1]);
+		}
+
+		ExecStoreVirtualTuple(newslot);
+
+		/*
+		 * Now, evaluate any expressions whose inputs come from the
+		 * new tuple.  We assume these columns won't reference each
+		 * other, so that there's no ordering dependency.
+		 */
+		econtext->ecxt_scantuple = newslot;
+
+		foreach(l, idesc->newcolvals)
+		{
+			NewColumnValue *ex = lfirst(l);
+			if (!ex->is_generated)
+				continue;
+
+			/* see above */
+			if (!row_is_live && !IsA(ex->expr, Var))
+			{
+				newslot->tts_values[ex->attnum - 1] = (Datum) 0;
+				newslot->tts_isnull[ex->attnum - 1] = true;
+				continue;
+			}
+
+			newslot->tts_values[ex->attnum - 1]
+				= ExecEvalExprSwitchContext(ex->exprstate,
+											econtext,
+											&newslot->tts_isnull[ex->attnum-1]);
+		}
+
+		/*
+		 * Verify the rewritten tuple against the constraints the table rewrite
+		 * would otherwise have checked.  econtext->ecxt_scantuple already
+		 * points at newslot, and the scan projects every column
+		 * (aocs_beginrangescan() was given a NULL projection), so a CHECK that
+		 * references columns other than the rewritten one evaluates correctly
+		 * here.  Only the rewritten columns can newly become NULL -- the rest
+		 * were copied over verbatim -- so NOT NULL needs checking for those
+		 * only.
+		 *
+		 * Deleted rows are exempt, for the reason given above where
+		 * row_is_live is worked out.
+		 */
+		if (row_is_live)
+		{
+			foreach(l, idesc->newcolvals)
+			{
+				NewColumnValue    *ex = lfirst(l);
+				Form_pg_attribute  attr = TupleDescAttr(newslot->tts_tupleDescriptor,
+														ex->attnum - 1);
+
+				if (attr->attnotnull && newslot->tts_isnull[ex->attnum - 1])
+					ereport(ERROR,
+							(errcode(ERRCODE_NOT_NULL_VIOLATION),
+							 errmsg("column \"%s\" of relation \"%s\" contains null values",
+									NameStr(attr->attname),
+									RelationGetRelationName(idesc->rel))));
+			}
+
+			foreach(l, constraints)
+			{
+				NewConstraint *con = lfirst(l);
+
+				if (con->contype != CONSTR_CHECK)
+					continue;
+				if (!ExecCheck(con->qualstate, econtext))
+					ereport(ERROR,
+							(errcode(ERRCODE_CHECK_VIOLATION),
+							 errmsg("check constraint \"%s\" of relation \"%s\" is violated by some row",
+									con->name,
+									RelationGetRelationName(idesc->rel))));
+			}
+		}
+
+		/*
+		 * The new datum is stored under row number expectedFRN.  It has to be
+		 * the row number in the row's tid, which is what the indexes and the
+		 * visibility map refer to it by.
+		 */
+		Assert(!scanDesc->columnScanInfo.ds[colno]->ao_read.current.hasFirstRowNum ||
+			   AOTupleIdGet_rowNum((AOTupleId *) &scanDesc->cdb_fake_ctid) == expectedFRN);
+
+		aocs_writecol_insert_datum(idesc,
+								   newslot->tts_values,
+								   newslot->tts_isnull);
+		ResetExprContext(econtext);
+		CHECK_FOR_INTERRUPTS();
+		expectedFRN++;
+	}
+}
+
+/*
+ * Recreate indexes that depend on the columns rewritten during
+ * ALTER TABLE for AOCO tables.
+ */
+static void
+aocs_writecol_reindex(Oid relid, List *newvals)
+{
+	ListCell       *lcindex;
+	ListCell       *lc;
+	Bitmapset      *rewritten = NULL;
+	Relation       OldHeap = relation_open(relid, NoLock);
+	char           oldRelPersistence = OldHeap->rd_rel->relpersistence;
+	List           *indexoidlist = RelationGetIndexList(OldHeap);
+
+	heap_close(OldHeap, NoLock);
+
+	/* The columns this command rewrites, as pull_varattnos() numbers them. */
+	foreach(lc, newvals)
+	{
+		NewColumnValue *newval = lfirst(lc);
+
+		if (newval->op == AOCSREWRITECOLUMN)
+			rewritten = bms_add_member(rewritten,
+									   newval->attnum - FirstLowInvalidHeapAttributeNumber);
+	}
+
+	foreach(lcindex, indexoidlist)
+	{
+		bool       reindex;
+		Oid        indexoid = lfirst_oid(lcindex);
+		Relation   indexRel;
+		IndexInfo *indexInfo;
+		Bitmapset *indexattrs = NULL;
+
+		/*
+		 * Collect every column this index depends on.
+		 *
+		 * GPDB_PORT: upstream tested pg_index.indkey alone, which misses two
+		 * shapes.  An expression index stores InvalidAttrNumber in indkey and
+		 * keeps the column reference in indexprs; a partial index can
+		 * reference a column from its predicate only.  Either way the index
+		 * still has to be rebuilt when that column is rewritten: ATExecAddIndex()
+		 * skipped the build because tab->rewrite is set, expecting phase 3 to do
+		 * it, but the column-only rewrite returns before reindex_relation() and
+		 * this function is what stands in for it.  Missing an index therefore
+		 * leaves its freshly assigned relfilenode empty -- not even a btree
+		 * metapage -- and every later plan fails in _bt_getrootheight() with
+		 * "could not read block 0".
+		 */
+		indexRel = index_open(indexoid, AccessShareLock);
+		indexInfo = BuildIndexInfo(indexRel);
+
+		for (int i = 0; i < indexInfo->ii_NumIndexAttrs; ++i)
+		{
+			AttrNumber attno = indexInfo->ii_IndexAttrNumbers[i];
+
+			if (attno != InvalidAttrNumber)
+				indexattrs = bms_add_member(indexattrs,
+											attno - FirstLowInvalidHeapAttributeNumber);
+		}
+		pull_varattnos((Node *) indexInfo->ii_Expressions, 1, &indexattrs);
+		pull_varattnos((Node *) indexInfo->ii_Predicate, 1, &indexattrs);
+
+		index_close(indexRel, AccessShareLock);
+
+		/*
+		 * The index has to be rebuilt if it depends on any rewritten column.
+		 * A whole-row reference -- an expression or predicate taking the
+		 * table's row type, such as an index on f(tbl) -- shows up from
+		 * pull_varattnos() as attribute number 0 and depends on every column,
+		 * so any rewrite at all changes what it sees.
+		 */
+		reindex = bms_is_member(InvalidAttrNumber - FirstLowInvalidHeapAttributeNumber,
+								indexattrs) ||
+				  bms_overlap(indexattrs, rewritten);
+		bms_free(indexattrs);
+
+		if (reindex)
+		{
+			/*
+			 * GPDB_PORT: upstream passes 0 here, which was the "int options"
+			 * argument back in PG12.  Since PG14 reindex_index() takes a
+			 * ReindexParams pointer and asserts it is non-NULL.
+			 */
+			ReindexParams params = {0};
+
+			reindex_index(indexoid, false, oldRelPersistence, &params);
+		}
+	}
+
+	bms_free(rewritten);
+	list_free(indexoidlist);
+}
+
+/*
+ * Rewrite the segfiles of columns involved in a rewrite operation into new
+ * segfiles using the pg_attribute_encoding.filenum pair
+ * (i, i+MaxHeapAttributeNumber), where i is the attnum of a given column.
+ *
+ * To do this, we scan the old column files segfiles (using projection), including deleted rows,
+ * evaluate new altered datums (eg. ALTER COLUMN TYPE would change the type of
+ * the datums). Then we write the altered datums into a new segfile, determined
+ * by the filenum pair: (i, i+MaxHeapAttributeNumber) where i is the attnum of a
+ * given column and i <= MaxHeapAttributeNumber.
+ */
+void
+aocs_writecol_rewrite(Oid relid, List *newvals, List *constraints,
+					  TupleDesc oldDesc)
+{
+	Relation rel = relation_open(relid, NoLock);
+	Snapshot snapshot = RegisterSnapshot(GetCatalogSnapshot(InvalidOid));
+	ListCell *l;
+	EState *estate;
+	AOCSFileSegInfo **segInfos;
+	ExprContext *econtext;
+	TupleTableSlot *oldslot;
+	TupleTableSlot *newslot;
+	int32 nseg;
+	AOCSWriteColumnDesc idesc;
+	FileNumber newfilenum;
+	AppendOnlyVisimap visimap;
+	bool		validating = false;
+
+	estate = CreateExecutorState();
+	Assert(newvals);
+	segInfos = GetAllAOCSFileSegInfo(rel, snapshot, &nseg, NULL);
+
+	if (Gp_role != GP_ROLE_DISPATCH && nseg >= 1)
+	{
+		idesc = aocs_writecol_init(rel, newvals, AOCSREWRITECOLUMN);
+		foreach(l, idesc->newcolvals)
+		{
+			NewColumnValue *ex = lfirst(l);
+			/* expr already planned */
+			ex->exprstate = ExecInitExpr((Expr *) ex->expr, NULL);
+		}
+
+		/*
+		 * GPDB_PORT: prepare the CHECK constraints so that
+		 * aocs_writecol_rewritesegfiles() can verify them per row.  Skipping
+		 * the table rewrite also skips ATRewriteTable(), which is where the
+		 * constraints -- and the NOT NULL flags -- would otherwise have been
+		 * checked against the rewritten values.  Without this an
+		 * ALTER COLUMN TYPE ... USING that violates a CHECK, or writes a NULL
+		 * into a NOT NULL column, succeeds silently; worse, the planner then
+		 * refutes predicates with a constraint the data no longer satisfies,
+		 * so queries quietly return too few rows.
+		 *
+		 * Unlike the ADD COLUMN sibling, this path can do the checking itself:
+		 * its scan projects every column, so a CHECK naming columns other than
+		 * the rewritten one still evaluates correctly.
+		 */
+		foreach(l, constraints)
+		{
+			NewConstraint *con = lfirst(l);
+
+			switch (con->contype)
+			{
+				case CONSTR_CHECK:
+					con->qualstate = ExecPrepareExpr((Expr *) con->qual, estate);
+					break;
+				case CONSTR_FOREIGN:
+					/* Nothing to do here */
+					break;
+				default:
+					elog(ERROR, "unrecognized constraint type: %d",
+						 (int) con->contype);
+			}
+		}
+
+		/*
+		 * None of what the user wrote applies to the deleted rows the rewrite
+		 * drags along; see the comment in aocs_writecol_rewritesegfiles().
+		 * Open the visibility map when something would otherwise be applied to
+		 * them -- a constraint to check, a NOT NULL to enforce, or an
+		 * expression that can fail, such as the cast in
+		 * "ALTER COLUMN a TYPE int USING a::int".
+		 *
+		 * A bare Var cannot fail, so the rewrites that only restate a column --
+		 * SET ENCODING, and the one DROP COLUMN does to an incomplete column --
+		 * still skip the per-row lookup, which is what it is here to avoid.
+		 */
+		if (constraints != NIL)
+			validating = true;
+		else
+		{
+			foreach(l, idesc->newcolvals)
+			{
+				NewColumnValue *ex = lfirst(l);
+
+				if (TupleDescAttr(RelationGetDescr(rel), ex->attnum - 1)->attnotnull ||
+					!IsA(ex->expr, Var))
+				{
+					validating = true;
+					break;
+				}
+			}
+		}
+
+		if (validating)
+		{
+			Oid		visimaprelid;
+			Oid		visimapidxid;
+
+			GetAppendOnlyEntryAuxOids(rel, NULL, NULL, NULL,
+									  &visimaprelid, &visimapidxid);
+			AppendOnlyVisimap_Init(&visimap, visimaprelid, visimapidxid,
+								   AccessShareLock, snapshot);
+		}
+
+		oldslot = MakeSingleTupleTableSlot(oldDesc, &TTSOpsVirtual);
+		newslot = MakeSingleTupleTableSlot(RelationGetDescr(rel), &TTSOpsVirtual);
+
+		/*
+		 * GENERATED expressions might reference the
+		 * tableoid column, so fill tts_tableOid with the desired
+		 * value. It is sufficient to do it once here, instead of once
+		 * per tuple, as we don't modify this field during the rewrite
+		 * process.
+		 */
+		newslot->tts_tableOid = relid;
+
+		/*
+		 * Initialize expression context for evaluating values
+		 * of the columns being rewritten
+		 */
+		econtext = GetPerTupleExprContext(estate);
+
+		for (int segi = 0; segi < nseg; ++segi)
+		{
+			AOCSScanDesc scanDesc;
+
+			if (segInfos[segi]->total_tupcount <= 0 ||
+				segInfos[segi]->state == AOSEG_STATE_AWAITING_DROP)
+			{
+				/*
+				 * VACUUM may cause appendonly segments with eof=0.
+				 *
+				 * Compaction leaves redundant segments in
+				 * AOSEG_STATE_AWAITING_DROP.
+				 *
+				 * Both of these cases don't require a rewrite.
+				 */
+				elogif(Debug_appendonly_print_storage_headers, LOG,
+					   "Skipping over empty segno %d relation %s total tupcount %ld state %u",
+					   segInfos[segi]->segno, RelationGetRelationName(rel), segInfos[segi]->total_tupcount, segInfos[segi]->state);
+				continue;
+			}
+
+			/*
+			 * We are using SnapshotAny to scan the column here.
+			 * We can't exclude datums from dead rows, unlike a full table rewrite.
+			 * as we need to replicate block structure like other columns to maintain
+			 * tuple id for every row
+			 */
+			scanDesc = aocs_beginrangescan(rel,
+										   SnapshotAny, NULL,
+										   &(segInfos[segi]->segno), 1, NULL);
+
+			aocs_writecol_newsegfiles(idesc, segInfos[segi]);
+			if (idesc->blockDirectory.blkdirRel != NULL)
+			{
+				/*
+				 * Delete the existing block directory entries for the given col and segno.
+				 * New entries for this col and segno will be added during the course of
+				 * the rewrite process.
+				 */
+				ListCell *lc;
+				foreach(lc, idesc->newcolvals)
+				{
+					NewColumnValue *newval = lfirst(lc);
+					AttrNumber     colno   = newval->attnum - 1;
+					AppendOnlyBlockDirectory_DeleteSegmentFile(&idesc->blockDirectory,
+															   colno,
+															   segInfos[segi]->segno,
+															   snapshot);
+				}
+			}
+
+			/* take any column that we are altering, for reading the header info */
+			int colno = get_anchor_col(segInfos, nseg, rel->rd_att->natts, rel, NULL, 0);
+
+			/*
+			 * Rewrite segfiles for columns for current appendonly segment.
+			 */
+			aocs_writecol_rewritesegfiles(idesc,
+										scanDesc,
+										constraints,
+										validating ? &visimap : NULL,
+										econtext,
+										oldslot,
+										newslot,
+										colno);
+			aocs_endscan(scanDesc);
+		}
+
+		if (validating)
+			AppendOnlyVisimap_Finish(&visimap, AccessShareLock);
+
+		aocs_writecol_finish(idesc);
+		FreeExecutorState(estate);
+		ExecDropSingleTupleTableSlot(oldslot);
+		ExecDropSingleTupleTableSlot(newslot);
+	}
+
+	/* Update the filenum, lastrownums, any encoding options in pg_attribute_encoding */
+	foreach(l, newvals)
+	{
+		Datum newattoptions = (Datum)0;
+		NewColumnValue *ex = lfirst(l);
+
+		if (ex->op == AOCSADDCOLUMN || ex->op == AOCSADDCOLUMN_MISSINGMODE)
+			continue;
+
+		newfilenum = GetFilenumForRewriteAttribute(RelationGetRelid(rel), ex->attnum);
+		/* get the attoptions string to be stored in pg_attribute_encoding */
+		if (ex->new_encoding)
+		{
+			newattoptions = transformRelOptions(PointerGetDatum(NULL),
+											ex->new_encoding,
+											NULL,
+											NULL,
+											true,
+											false);
+		}
+
+		update_attribute_encoding_entry(RelationGetRelid(rel), 
+									ex->attnum,
+									newfilenum,
+									0,
+									newattoptions);
+		/*
+		 * lastrownums is not useful after rewriting the column, so clear them.
+		 * As we just update the catalog we need to increment command counter.
+		 * XXX: change update_attribute_encoding_entry so we can nullify
+		 * lastrownums in one call, or use something like NullableDatum.
+		 */
+		CommandCounterIncrement();
+		ClearAttributeEncodingLastrownumsByAttnum(RelationGetRelid(rel), ex->attnum);
+	}
+
+	/* Re-index the ones that contain the columns we just rewrote */
+	aocs_writecol_reindex(relid, newvals);
+
+	heap_close(rel, NoLock);
+	UnregisterSnapshot(snapshot);
+}
+
+/*
+ * Return the number of rows of a segment file that a parallel scan reads.
+ * AWAITING_DROP segment files are skipped.
+ */
+static inline int64
+aocs_segfile_scan_rows(AOCSFileSegInfo *seginfo)
+{
+	/*
+	 * subtle: we must check for AWAITING_DROP before looking at vpinfo, see
+	 * open_next_scan_seg().
+	 */
+	if (seginfo->state == AOSEG_STATE_AWAITING_DROP)
+		return 0;
+
+	if (seginfo->total_tupcount == 0)
+	{
+		for (int i = 0; i < seginfo->vpinfo.nEntry; i++)
+		{
+			if (seginfo->vpinfo.entry[i].eof > 0)
+				elog(ERROR, "inconsistent segment state for segment file %d, "
+					 "column %d, eof " INT64_FORMAT ", tuple count 0",
+					 seginfo->segno, i, (int64) seginfo->vpinfo.entry[i].eof);
+		}
+	}
+
+	return seginfo->total_tupcount;
+}
+
+/*
+ * Return the number of rows in each chunk of a parallel scan.  The last chunk
+ * of a segment file may be shorter.
+ *
+ * The average row size is the uncompressed size of the columns the scan reads
+ * divided by the number of rows, over the segment files the scan reads.  Every
+ * column read is cut at the chunk boundaries, so the chunks are sized by what
+ * is read: a narrow projection of a wide table gets larger chunks, so that a
+ * block of a column read is not loaded by several processes.  Without a
+ * projection, all live columns are read.
+ */
+static int64
+aocs_parallelscan_rows_per_chunk(AOCSScanDesc scan)
+{
+	TupleDesc	tupdesc = RelationGetDescr(scan->rs_base.rs_rd);
+	AttrNumber *proj_atts = scan->columnScanInfo.proj_atts;
+	int			nattrs = proj_atts ? scan->columnScanInfo.num_proj_atts : tupdesc->natts;
+	int64		total_rows = 0;
+	int64		total_bytes = 0;
+
+	for (int i = 0; i < scan->total_seg; i++)
+	{
+		AOCSFileSegInfo *seginfo = scan->seginfo[i];
+		int64		rows = aocs_segfile_scan_rows(seginfo);
+
+		if (rows == 0)
+			continue;
+
+		total_rows += rows;
+		for (int j = 0; j < nattrs; j++)
+		{
+			AttrNumber	attno = proj_atts ? proj_atts[j] : j;
+
+			if (TupleDescAttr(tupdesc, attno)->attisdropped)
+				continue;
+
+			total_bytes += getAOCSVPEntry(seginfo, attno)->eof_uncompressed;
+		}
+	}
+
+	return AppendOnlyParallelScan_RowsPerChunk(total_rows, total_bytes);
+}
+
+/*
+ * Return the number of chunks of a segment file.  Empty and AWAITING_DROP
+ * segment files have none.
+ */
+static inline uint64
+aocs_segfile_chunks(AOCSFileSegInfo *seginfo, int64 rows_per_chunk)
+{
+	return (aocs_segfile_scan_rows(seginfo) + rows_per_chunk - 1) / rows_per_chunk;
+}
+
+/*
+ * Compute this process's copy of the chunk layout, and the number of chunks
+ * in the shared state.
+ *
+ * The chunk size depends on the columns the scan reads, which are not known
+ * when table_parallelscan_initialize() sets up the shared state, so it leaves
+ * phs_nblocks unset.  The first process to get here stores the number of
+ * chunks; that is the process that set up the shared state, which calls this
+ * right after, in the same ExecSeqScanInitializeDSM(), before any other
+ * process of the scan starts.  phs_mutex makes the store safe without relying
+ * on that order.  The other processes run the same plan, so they read the
+ * same columns and compute the same layout, and check that they agree.
+ */
+static void
+aocs_parallelscan_init(AOCSScanDesc scan)
+{
+	ParallelBlockTableScanDesc bpscan;
+	uint64		total_chunks = 0;
+	BlockNumber nblocks;
+
+	bpscan = (ParallelBlockTableScanDesc) scan->rs_base.rs_parallel;
+
+	/*
+	 * For a relation without columns, initscan_with_colinfo() sets up no
+	 * projection and no column readers, so there is nothing to read the rows
+	 * with.  The serial scan fails on such a relation too, once it has rows.
+	 * Without rows, it gets no chunks below and no column is touched.
+	 */
+	if (RelationGetNumberOfAttributes(scan->rs_base.rs_rd) == 0)
+	{
+		for (int i = 0; i < scan->total_seg; i++)
+		{
+			if (aocs_segfile_scan_rows(scan->seginfo[i]) > 0)
+				elog(ERROR, "cannot scan AOCS relation \"%s\" without columns",
+					 RelationGetRelationName(scan->rs_base.rs_rd));
+		}
+	}
+
+	scan->rows_per_chunk = aocs_parallelscan_rows_per_chunk(scan);
+	scan->seg_first_chunk = (uint64 *)
+		palloc(Max(scan->total_seg, 1) * sizeof(uint64));
+
+	/*
+	 * seg_first_chunk[i] is the number of the first chunk of seginfo[i].
+	 * A segment file without chunks gets the same number as the next one.
+	 * aocs_parallelscan_next_chunk() picks the last segment file whose first
+	 * chunk is not after the chunk number, so it never picks such a segment
+	 * file.
+	 */
+	for (int i = 0; i < scan->total_seg; i++)
+	{
+		scan->seg_first_chunk[i] = total_chunks;
+		total_chunks += aocs_segfile_chunks(scan->seginfo[i], scan->rows_per_chunk);
+	}
+
+	if (total_chunks > MaxBlockNumber)
+		elog(ERROR, "too many chunks for parallel scan of relation \"%s\"",
+			 RelationGetRelationName(scan->rs_base.rs_rd));
+
+	SpinLockAcquire(&bpscan->phs_mutex);
+	if (bpscan->phs_nblocks == InvalidBlockNumber)
+		bpscan->phs_nblocks = (BlockNumber) total_chunks;	/* the first process */
+	nblocks = bpscan->phs_nblocks;
+	SpinLockRelease(&bpscan->phs_mutex);
+
+	/*
+	 * All processes of the scan use the same snapshot and read the same
+	 * columns, so they must compute the same layout.  Otherwise rows would be
+	 * skipped or returned twice.
+	 */
+	if (nblocks != total_chunks)
+		elog(ERROR, "parallel scan of relation \"%s\" has " UINT64_FORMAT
+			 " chunks in this process, but %u in the shared state",
+			 RelationGetRelationName(scan->rs_base.rs_rd), total_chunks,
+			 nblocks);
+
+	elog(DEBUG1, "parallel scan of AOCS relation \"%s\": %d segment files, "
+		 "%d columns, " INT64_FORMAT " rows per chunk, " UINT64_FORMAT " chunks",
+		 RelationGetRelationName(scan->rs_base.rs_rd), scan->total_seg,
+		 scan->columnScanInfo.proj_atts ? scan->columnScanInfo.num_proj_atts :
+		 RelationGetNumberOfAttributes(scan->rs_base.rs_rd),
+		 scan->rows_per_chunk, total_chunks);
+}
+
+/*
+ * Has the current chunk of a parallel scan been read completely?
+ */
+static inline bool
+aocs_parallelscan_chunk_done(AOCSScanDesc scan)
+{
+	return scan->rs_base.rs_parallel != NULL &&
+		scan->segrowsprocessed >= scan->chunk_end_row;
+}
+
+/*
+ * Return the number of rows of the current block of a datum stream that have
+ * already been consumed.
+ */
+static inline int64
+aocs_block_rows_consumed(DatumStreamRead *ds)
+{
+	switch (ds->largeObjectState)
+	{
+		case DatumStreamLargeObjectState_None:
+			return DatumStreamBlockRead_Nth(&ds->blockRead) + 1;
+		case DatumStreamLargeObjectState_HaveAoContent:
+			return 0;
+		default:
+			/* a large object block holds exactly one row */
+			return 1;
+	}
+}
+
+/*
+ * Move a column with missing values forward, so that the next
+ * datumstreamread_advance() on it returns the row with row number 'rownum'.
+ *
+ * Its column file only holds the rows after lastrownum, so it cannot be
+ * moved by counting rows.  Row numbers in a block are consecutive, but there
+ * may be holes between blocks, so find the block by the first row numbers in
+ * the block headers.
+ */
+static void
+aocs_parallelscan_seek_rownum(AOCSScanDesc scan, AttrNumber attno, int64 rownum)
+{
+	DatumStreamRead *ds = scan->columnScanInfo.ds[attno];
+
+	if (ds->blockRowCount == 0 ||
+		rownum >= ds->blockFirstRowNum + ds->blockRowCount)
+	{
+		/* the target row is past the current block */
+		for (;;)
+		{
+			CHECK_FOR_INTERRUPTS();
+
+			if (!datumstreamread_block_info(ds))
+				elog(ERROR, "unexpected end of segment file %d, column %d,"
+					 " of relation \"%s\" in parallel scan",
+					 scan->seginfo[scan->cur_seg]->segno, attno + 1,
+					 RelationGetRelationName(scan->rs_base.rs_rd));
+
+			if (ds->getBlockInfo.firstRow < 0 || rownum < ds->blockFirstRowNum)
+				elog(ERROR, "row number " INT64_FORMAT " not found in segment file %d,"
+					 " column %d, of relation \"%s\" in parallel scan",
+					 rownum, scan->seginfo[scan->cur_seg]->segno, attno + 1,
+					 RelationGetRelationName(scan->rs_base.rs_rd));
+
+			if (rownum < ds->blockFirstRowNum + ds->blockRowCount)
+				break;
+
+			AppendOnlyStorageRead_SkipCurrentBlock(&ds->ao_read);
+		}
+
+		datumstreamread_block_content(ds);
+		AOCSScanDesc_UpdateTotalBytesRead(scan, attno);
+	}
+
+	/* stop one row short, as aocs_parallelscan_skip_rows() does */
+	if (rownum > ds->blockFirstRowNum)
+	{
+		Assert(ds->largeObjectState == DatumStreamLargeObjectState_None);
+		datumstreamread_find(ds, rownum - ds->blockFirstRowNum - 1);
+	}
+}
+
+/*
+ * Move every projected column forward by 'nrows' rows, so that the next
+ * datumstreamread_advance() on each of them returns the same row.
+ *
+ * Whole blocks are skipped by reading only their headers, as aocs_gettuple()
+ * does, so skipped blocks are never decompressed.  Each column file has its
+ * own block boundaries; an int column holds about twice as many rows per
+ * block as a bigint column.
+ *
+ * A column added by a missing-mode ADD COLUMN has no data for the rows up to
+ * its lastrownum in the segment file; the scan loops return its missing value
+ * for them.  Such a column is moved by the row number of the target row,
+ * which the anchor column gives, rather than by counting rows.
+ */
+static void
+aocs_parallelscan_skip_rows(AOCSScanDesc scan, int64 nrows)
+{
+	int64		target_rownum = 0;
+
+	if (nrows == 0)
+		return;
+
+	for (AttrNumber i = 0; i < scan->columnScanInfo.num_proj_atts; i++)
+	{
+		AttrNumber	attno = scan->columnScanInfo.proj_atts[i];
+		DatumStreamRead *ds = scan->columnScanInfo.ds[attno];
+		int64		consumed;
+		int64		left = nrows;
+
+		if (scan->columnScanInfo.has_missing_cols && i != ANCHOR_COL_IN_PROJ)
+		{
+			int64		lastrownum;
+
+			lastrownum = scan->columnScanInfo.attnum_to_rownum[attno * MAX_AOREL_CONCURRENCY +
+															   scan->seginfo[scan->cur_seg]->segno];
+			if (lastrownum > 0)
+			{
+				/*
+				 * The scan loops do not read the column for the rows up to
+				 * lastrownum, so if the target row is one of them, the
+				 * column file stays at its beginning.
+				 */
+				if (target_rownum > lastrownum)
+					aocs_parallelscan_seek_rownum(scan, attno, target_rownum);
+				continue;
+			}
+		}
+
+		consumed = aocs_block_rows_consumed(ds);
+
+		if (left >= ds->blockRowCount - consumed)
+		{
+			bool		loaded = false;
+
+			/* the target row is past the current block */
+			left -= (ds->blockRowCount - consumed);
+
+			for (;;)
+			{
+				int64		nextFirstRowNum = ds->blockFirstRowNum + ds->blockRowCount;
+
+				CHECK_FOR_INTERRUPTS();
+
+				if (!datumstreamread_block_info(ds))
+					elog(ERROR, "unexpected end of segment file %d, column %d,"
+						 " of relation \"%s\" in parallel scan",
+						 scan->seginfo[scan->cur_seg]->segno, attno + 1,
+						 RelationGetRelationName(scan->rs_base.rs_rd));
+
+				/* DatumStreamRead: firstRow is expected to be -1 for pre-4.0 blocks */
+				loaded = false;
+				if (ds->getBlockInfo.firstRow < 0)
+				{
+					ds->blockFirstRowNum = nextFirstRowNum;
+					datumstreamread_block_content(ds);
+					AOCSScanDesc_UpdateTotalBytesRead(scan, attno);
+					loaded = true;
+				}
+
+				if (left < ds->blockRowCount)
+					break;
+
+				left -= ds->blockRowCount;
+				if (!loaded)
+					AppendOnlyStorageRead_SkipCurrentBlock(&ds->ao_read);
+			}
+
+			if (!loaded)
+			{
+				datumstreamread_block_content(ds);
+				AOCSScanDesc_UpdateTotalBytesRead(scan, attno);
+			}
+			consumed = 0;
+		}
+
+		/* the anchor column comes first; the target row is in its block */
+		if (i == ANCHOR_COL_IN_PROJ)
+			target_rownum = ds->blockFirstRowNum + consumed + left;
+
+		/*
+		 * Skip forward inside the block.  Stop one row short, because the
+		 * caller's next datumstreamread_advance() returns the target row.
+		 */
+		if (left > 0)
+		{
+			Assert(ds->largeObjectState == DatumStreamLargeObjectState_None);
+			datumstreamread_find(ds, consumed + left - 1);
+		}
+	}
+}
+
+/*
+ * Claim the next chunk of a parallel scan and position the column readers at
+ * its first row.  open_next_scan_seg() calls this for parallel scans.
+ *
+ * Returns the index in seginfo[] of the chunk's segment file, or -1 if all
+ * chunks have been handed out.
+ *
+ * Chunks are numbered in segment file order and phs_nallocated only grows, so
+ * a process's next chunk in the same segment file is always after the point
+ * where it stopped.  A process therefore only moves forward, and reads the
+ * block headers of each column file at most once.
+ */
+static int
+aocs_parallelscan_next_chunk(AOCSScanDesc scan)
+{
+	ParallelBlockTableScanDesc bpscan;
+	DatumStreamRead *ds;
+	uint64		chunk;
+	int64		startrow;
+	int			seg;
+
+	/* building a block directory needs to see every block, in order */
+	Assert(scan->blockDirectory == NULL);
+
+	bpscan = (ParallelBlockTableScanDesc) scan->rs_base.rs_parallel;
+	chunk = pg_atomic_fetch_add_u64(&bpscan->phs_nallocated, 1);
+	if (chunk >= bpscan->phs_nblocks)
+	{
+		close_cur_scan_seg(scan);
+		return -1;
+	}
+
+	seg = AppendOnlyParallelScan_ChunkSegment(scan->seg_first_chunk,
+											  scan->total_seg, chunk);
+
+	startrow = (int64) (chunk - scan->seg_first_chunk[seg]) *
+		scan->rows_per_chunk;
+
+	/*
+	 * The last chunk of a segment file is read to the end of the file, as a
+	 * serial scan does, so that rows are not skipped even if tupcount were
+	 * too small: the scan loops move on to the next chunk when a column file
+	 * ends.  The layout is still computed from tupcount.
+	 */
+	if (startrow + scan->rows_per_chunk >= scan->seginfo[seg]->total_tupcount)
+		scan->chunk_end_row = PG_INT64_MAX;
+	else
+		scan->chunk_end_row = startrow + scan->rows_per_chunk;
+
+	/*
+	 * Reopen the column files and start from the first row of the segment
+	 * file if:
+	 *   - the chunk is in another segment file, or
+	 *   - the files were closed: the scan loops close them at the end of a
+	 *     column file without resetting cur_seg, or
+	 *   - the chunk starts before the current position, which a datum stream
+	 *     cannot go back to.
+	 * Otherwise skip forward from the current position.
+	 */
+	ds = scan->columnScanInfo.ds[scan->columnScanInfo.proj_atts[0]];
+
+	if (scan->cur_seg != seg || !ds->need_close_file ||
+		startrow < scan->segrowsprocessed)
+	{
+		close_cur_scan_seg(scan);
+
+		if (getAOCSVPEntry(scan->seginfo[seg], scan->columnScanInfo.proj_atts[0])->eof == 0)
+			elog(ERROR, "inconsistent segment state for relation %s, segment %d, tuple count " INT64_FORMAT,
+				 RelationGetRelationName(scan->rs_base.rs_rd),
+				 scan->seginfo[seg]->segno,
+				 scan->seginfo[seg]->total_tupcount);
+
+		scan->cur_seg = seg;
+		open_all_datumstreamread_segfiles(scan, scan->seginfo[seg]);
+		scan->segrowsprocessed = 0;
+	}
+
+	aocs_parallelscan_skip_rows(scan, startrow - scan->segrowsprocessed);
+	scan->segrowsprocessed = startrow;
+
+	return seg;
+}

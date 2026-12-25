@@ -135,13 +135,11 @@ gp_exttable_permission_check(PG_FUNCTION_ARGS)
 		}
 		else if(pg_strcasecmp(def->defname, "encoding") == 0)
 		{
-			/*
-			 * Accept either a symbolic encoding name (e.g. 'UTF8', 'GBK')
-			 * or a numeric encoding ID. Reject anything else explicitly,
-			 * rather than letting atoi() silently mistranslate non-numeric
-			 * names to SQL_ASCII.
-			 */
-			(void) parse_fdw_encoding_option((char *) defGetString(def));
+			char	*encoding = (char *) defGetString(def);
+			if (!PG_VALID_ENCODING(atoi(encoding)))
+				ereport(ERROR,
+				        (errcode(ERRCODE_FDW_INVALID_ATTRIBUTE_VALUE),
+				         errmsg("%s is not a valid encoding code", encoding)));
 		}
 	}
 
@@ -162,7 +160,9 @@ gp_exttable_permission_check(PG_FUNCTION_ARGS)
 		        (errcode(ERRCODE_SYNTAX_ERROR),
 		         errmsg("must specify one of location_uris and command option")));
 
-	if(!is_superuser && Gp_role == GP_ROLE_DISPATCH)
+	/* The coordinator and utility sessions must both check permissions. */
+	if (!is_superuser &&
+		(Gp_role == GP_ROLE_DISPATCH || Gp_role == GP_ROLE_UTILITY))
 	{
 		/*----------
 		 * check permissions to create this external table.
@@ -208,8 +208,8 @@ static void
 is_valid_locationuris(List *location_list, bool is_writable)
 {
 	ListCell	*first_uri = list_head(location_list);
-	Value		*v = lfirst(first_uri);
-	char		*uri_str = pstrdup(v->val.str);
+	String 		*v = lfirst(first_uri);
+	char		*uri_str = pstrdup(v->sval);
 	Uri		*uri = ParseExternalTableUri(uri_str);
 
 	if (uri->protocol == URI_FILE)

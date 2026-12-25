@@ -921,24 +921,294 @@ select * from csq_pullup t0 where 1= (select count(*) from csq_pullup t1 where t
 (0 rows)
 
 --
+-- Correlated aggregate subqueries are converted to an inner join with a
+-- grouped derived table. An outer row with no matching group is then
+-- dropped, so the conversion is only correct if the original WHERE clause
+-- would have rejected that row anyway.
+--
+create table csq_agg_outer(a int, b int) distributed by (a);
+create table csq_agg_inner(x int, y int) distributed by (x);
+insert into csq_agg_outer values (1, 1), (5, 2), (0, 3);
+insert into csq_agg_inner values (10, 1), (20, 1), (3, 2);
+analyze csq_agg_outer;
+analyze csq_agg_inner;
+-- count() returns 0 for empty input, and 0 >= 0 is true for b = 3: must not
+-- be converted, and must return (0, 3)
+explain (costs off) select * from csq_agg_outer o where a >= (select count(*) from csq_agg_inner i where i.y = o.b);
+                                 QUERY PLAN                                  
+-----------------------------------------------------------------------------
+ Gather Motion 3:1  (slice1; segments: 3)
+   ->  Seq Scan on csq_agg_outer o
+         Filter: (a >= (SubPlan 1))
+         SubPlan 1
+           ->  Aggregate
+                 ->  Result
+                       Filter: (i.y = o.b)
+                       ->  Materialize
+                             ->  Broadcast Motion 3:3  (slice2; segments: 3)
+                                   ->  Seq Scan on csq_agg_inner i
+ Optimizer: Postgres query optimizer
+(11 rows)
+
+select * from csq_agg_outer o where a >= (select count(*) from csq_agg_inner i where i.y = o.b) order by 1;
+ a | b 
+---+---
+ 0 | 3
+ 5 | 2
+(2 rows)
+
+select * from csq_agg_outer o where a >= (select coalesce(sum(x), 0) from csq_agg_inner i where i.y = o.b) order by 1;
+ a | b 
+---+---
+ 0 | 3
+ 5 | 2
+(2 rows)
+
+select * from csq_agg_outer o where 0 = (select count(*) from csq_agg_inner i where i.y = o.b) order by 1;
+ a | b 
+---+---
+ 0 | 3
+(1 row)
+
+-- the sublink can be wrapped in strict operators, on either side
+explain (costs off) select * from csq_agg_outer o where a * 10 > 1.2 * (select avg(x) from csq_agg_inner i where i.y = o.b);
+                                  QUERY PLAN                                   
+-------------------------------------------------------------------------------
+ Gather Motion 3:1  (slice1; segments: 3)
+   ->  Hash Join
+         Hash Cond: (o.b = "Expr_SUBQUERY".csq_c0)
+         Join Filter: (((o.a * 10))::numeric > (1.2 * "Expr_SUBQUERY".csq_c1))
+         ->  Redistribute Motion 3:3  (slice2; segments: 3)
+               Hash Key: o.b
+               ->  Seq Scan on csq_agg_outer o
+         ->  Hash
+               ->  Subquery Scan on "Expr_SUBQUERY"
+                     ->  HashAggregate
+                           Group Key: i.y
+                           ->  Redistribute Motion 3:3  (slice3; segments: 3)
+                                 Hash Key: i.y
+                                 ->  Seq Scan on csq_agg_inner i
+ Optimizer: Postgres query optimizer
+(15 rows)
+
+select * from csq_agg_outer o where a * 10 > 1.2 * (select avg(x) from csq_agg_inner i where i.y = o.b) order by 1;
+ a | b 
+---+---
+ 5 | 2
+(1 row)
+
+explain (costs off) select * from csq_agg_outer o where (select avg(x) from csq_agg_inner i where i.y = o.b) / 2 < a * 10;
+                                       QUERY PLAN                                       
+----------------------------------------------------------------------------------------
+ Gather Motion 3:1  (slice1; segments: 3)
+   ->  Hash Join
+         Hash Cond: (o.b = "Expr_SUBQUERY".csq_c0)
+         Join Filter: (("Expr_SUBQUERY".csq_c1 / '2'::numeric) < ((o.a * 10))::numeric)
+         ->  Redistribute Motion 3:3  (slice2; segments: 3)
+               Hash Key: o.b
+               ->  Seq Scan on csq_agg_outer o
+         ->  Hash
+               ->  Subquery Scan on "Expr_SUBQUERY"
+                     ->  HashAggregate
+                           Group Key: i.y
+                           ->  Redistribute Motion 3:3  (slice3; segments: 3)
+                                 Hash Key: i.y
+                                 ->  Seq Scan on csq_agg_inner i
+ Optimizer: Postgres query optimizer
+(15 rows)
+
+select * from csq_agg_outer o where (select avg(x) from csq_agg_inner i where i.y = o.b) / 2 < a * 10 order by 1;
+ a | b 
+---+---
+ 1 | 1
+ 5 | 2
+(2 rows)
+
+-- but not in a non-strict one: coalesce(NULL, 0) is not NULL
+explain (costs off) select * from csq_agg_outer o where a >= coalesce((select avg(x) from csq_agg_inner i where i.y = o.b), 0);
+                                 QUERY PLAN                                  
+-----------------------------------------------------------------------------
+ Gather Motion 3:1  (slice1; segments: 3)
+   ->  Seq Scan on csq_agg_outer o
+         Filter: ((a)::numeric >= COALESCE((SubPlan 1), '0'::numeric))
+         SubPlan 1
+           ->  Aggregate
+                 ->  Result
+                       Filter: (i.y = o.b)
+                       ->  Materialize
+                             ->  Broadcast Motion 3:3  (slice2; segments: 3)
+                                   ->  Seq Scan on csq_agg_inner i
+ Optimizer: Postgres query optimizer
+(11 rows)
+
+select * from csq_agg_outer o where a >= coalesce((select avg(x) from csq_agg_inner i where i.y = o.b), 0) order by 1;
+ a | b 
+---+---
+ 0 | 3
+ 5 | 2
+(2 rows)
+
+-- evaluating the conjunct with count() = 0 must not raise an error at plan
+-- time; this query does raise the error at run time, though
+explain (costs off) select * from csq_agg_outer o where 1 = (select 100 / count(*) from csq_agg_inner i where i.y = o.b);
+                                 QUERY PLAN                                  
+-----------------------------------------------------------------------------
+ Gather Motion 3:1  (slice1; segments: 3)
+   ->  Seq Scan on csq_agg_outer o
+         Filter: (1 = (SubPlan 1))
+         SubPlan 1
+           ->  Aggregate
+                 ->  Result
+                       Filter: (i.y = o.b)
+                       ->  Materialize
+                             ->  Broadcast Motion 3:3  (slice2; segments: 3)
+                                   ->  Seq Scan on csq_agg_inner i
+ Optimizer: Postgres query optimizer
+(11 rows)
+
+select * from csq_agg_outer o where 1 = (select 100 / count(*) from csq_agg_inner i where i.y = o.b);
+ERROR:  division by zero  (seg1 slice1 127.0.1.1:7003 pid=430794)
+-- The derived table has a row for every group, including groups that don't
+-- match any outer row. An expression that could raise an error must not be
+-- evaluated on those. Here, b = 4 has no outer row and sum(x) = -1 for it.
+insert into csq_agg_inner values (-1, 4), (0, 5);
+-- the conjunct doesn't refer to the outer rel, so it would be evaluated on
+-- the derived table alone: must not be converted
+explain (costs off) select * from csq_agg_outer o where sqrt((select sum(x) from csq_agg_inner i where i.y = o.b)) > 0;
+                                   QUERY PLAN                                    
+---------------------------------------------------------------------------------
+ Gather Motion 3:1  (slice1; segments: 3)
+   ->  Seq Scan on csq_agg_outer o
+         Filter: (sqrt(((SubPlan 1))::double precision) > '0'::double precision)
+         SubPlan 1
+           ->  Aggregate
+                 ->  Result
+                       Filter: (i.y = o.b)
+                       ->  Materialize
+                             ->  Broadcast Motion 3:3  (slice2; segments: 3)
+                                   ->  Seq Scan on csq_agg_inner i
+ Optimizer: Postgres query optimizer
+(11 rows)
+
+select * from csq_agg_outer o where sqrt((select sum(x) from csq_agg_inner i where i.y = o.b)) > 0 order by 1;
+ a | b 
+---+---
+ 1 | 1
+ 5 | 2
+(2 rows)
+
+-- the expression on top of the aggregate is computed outside the derived
+-- table, in the join filter: 100 / sum(x) must not be evaluated for b = 5
+explain (costs off) select * from csq_agg_outer o where a > (select 100 / sum(x) from csq_agg_inner i where i.y = o.b);
+                                  QUERY PLAN                                  
+------------------------------------------------------------------------------
+ Gather Motion 3:1  (slice1; segments: 3)
+   ->  Hash Join
+         Hash Cond: (o.b = "Expr_SUBQUERY".csq_c0)
+         Join Filter: (o.a > (100 / "Expr_SUBQUERY".csq_c1))
+         ->  Redistribute Motion 3:3  (slice2; segments: 3)
+               Hash Key: o.b
+               ->  Seq Scan on csq_agg_outer o
+         ->  Hash
+               ->  Subquery Scan on "Expr_SUBQUERY"
+                     ->  HashAggregate
+                           Group Key: i.y
+                           ->  Redistribute Motion 3:3  (slice3; segments: 3)
+                                 Hash Key: i.y
+                                 ->  Seq Scan on csq_agg_inner i
+ Optimizer: Postgres query optimizer
+(15 rows)
+
+select * from csq_agg_outer o where a > (select 100 / sum(x) from csq_agg_inner i where i.y = o.b) order by 1;
+ a | b 
+---+---
+(0 rows)
+
+-- an equality forms an equivalence class with the correlation column, which
+-- could give a restriction on the derived table alone: must not be converted
+explain (costs off) select * from csq_agg_outer o where b = (select 100 / sum(x) from csq_agg_inner i where i.y = o.b);
+                                 QUERY PLAN                                  
+-----------------------------------------------------------------------------
+ Gather Motion 3:1  (slice1; segments: 3)
+   ->  Seq Scan on csq_agg_outer o
+         Filter: (b = (SubPlan 1))
+         SubPlan 1
+           ->  Aggregate
+                 ->  Result
+                       Filter: (i.y = o.b)
+                       ->  Materialize
+                             ->  Broadcast Motion 3:3  (slice2; segments: 3)
+                                   ->  Seq Scan on csq_agg_inner i
+ Optimizer: Postgres query optimizer
+(11 rows)
+
+select * from csq_agg_outer o where b = (select 100 / sum(x) from csq_agg_inner i where i.y = o.b) order by 1;
+ a | b 
+---+---
+(0 rows)
+
+drop table csq_agg_outer;
+drop table csq_agg_inner;
+-- The conversion assumes that built-in aggregates with a final function
+-- return NULL for empty input, even if their final function isn't strict or
+-- their initial state isn't NULL (see aggref_is_null_on_empty_input()).
+-- Check that for each of them, with concrete types for polymorphic
+-- arguments. A new one that returns something else must be excluded there.
+create function csq_agg_not_null_on_empty() returns setof text language plpgsql as $$
+declare
+  r record;
+  args text;
+  t text;
+  q text;
+  is_null bool;
+begin
+  for r in select a.aggfnoid::regproc::text as name, p.proargtypes
+           from pg_aggregate a
+           join pg_proc f on f.oid = a.aggfinalfn
+           join pg_proc p on p.oid = a.aggfnoid
+           where a.aggkind = 'n' and a.aggfnoid < 10000
+             and not (a.agginitval is null and f.proisstrict)
+  loop
+    args := '';
+    for i in 0 .. array_length(r.proargtypes::oid[], 1) - 1 loop
+      t := format_type(r.proargtypes[i], null);
+      t := case t when 'anyelement' then 'integer' when 'anynonarray' then 'integer'
+                  when 'anyarray' then 'integer[]' when 'anyrange' then 'int4range'
+                  when 'anymultirange' then 'int4multirange' when '"any"' then 'integer'
+                  else t end;
+      args := args || case when i > 0 then ', ' else '' end || 'null::' || t;
+    end loop;
+    q := format('select %s(%s) is null from (select 1 where false) s', r.name, args);
+    execute q into is_null;
+    if not is_null then
+      return next q;
+    end if;
+  end loop;
+end $$;
+select * from csq_agg_not_null_on_empty();
+ csq_agg_not_null_on_empty 
+---------------------------
+(0 rows)
+
+drop function csq_agg_not_null_on_empty();
+--
 -- NOT EXISTS CSQs to joins
 --
 --
 -- text, text
 --
 explain select * from csq_pullup t0 where not exists (select 1 from csq_pullup t1 where t0.t=t1.t and t1.i = 1);
-                                  QUERY PLAN                                   
--------------------------------------------------------------------------------
- Gather Motion 3:1  (slice1; segments: 3)  (cost=1.02..2.07 rows=4 width=19)
-   ->  Hash Anti Join  (cost=1.02..2.07 rows=2 width=19)
-         Hash Cond: t0.t = t1.t
-         ->  Seq Scan on csq_pullup t0  (cost=0.00..1.01 rows=1 width=19)
-         ->  Hash  (cost=1.01..1.01 rows=1 width=4)
-               ->  Seq Scan on csq_pullup t1  (cost=0.00..1.01 rows=1 width=4)
-                     Filter: t IS NOT NULL AND i = 1
- Settings:  optimizer_segments=3
- Optimizer status: Postgres query optimizer
-(9 rows)
+                                   QUERY PLAN                                   
+--------------------------------------------------------------------------------
+ Gather Motion 3:1  (slice1; segments: 3)  (cost=1.02..2.09 rows=3 width=17)
+   ->  Hash Right Anti Join  (cost=1.02..2.05 rows=1 width=17)
+         Hash Cond: (t1.t = t0.t)
+         ->  Seq Scan on csq_pullup t1  (cost=0.00..1.01 rows=1 width=4)
+               Filter: (i = 1)
+         ->  Hash  (cost=1.01..1.01 rows=1 width=17)
+               ->  Seq Scan on csq_pullup t0  (cost=0.00..1.01 rows=1 width=17)
+ Optimizer: Postgres query optimizer
+(8 rows)
 
 select * from csq_pullup t0 where not exists (select 1 from csq_pullup t1 where t0.t=t1.t and t1.i = 1);
   t  | n | i |  v  
@@ -951,19 +1221,17 @@ select * from csq_pullup t0 where not exists (select 1 from csq_pullup t1 where 
 -- int, function(int)
 --
 explain select * from csq_pullup t0 where not exists (select 1 from csq_pullup t1 where t0.i=t1.i + 1);
-                                           QUERY PLAN                                            
--------------------------------------------------------------------------------------------------
- Gather Motion 3:1  (slice2; segments: 3)  (cost=1.09..2.15 rows=4 width=19)
-   ->  Hash Anti Join  (cost=1.09..2.15 rows=2 width=19)
-         Hash Cond: t0.i = (t1.i + 1)
-         ->  Seq Scan on csq_pullup t0  (cost=0.00..1.01 rows=1 width=19)
-         ->  Hash  (cost=1.05..1.05 rows=1 width=4)
-               ->  Broadcast Motion 3:3  (slice1; segments: 3)  (cost=0.00..1.05 rows=1 width=4)
-                     ->  Seq Scan on csq_pullup t1  (cost=0.00..1.01 rows=1 width=4)
-                           Filter: (i + 1) IS NOT NULL
- Settings:  optimizer_segments=3
- Optimizer status: Postgres query optimizer
-(10 rows)
+                                        QUERY PLAN                                         
+-------------------------------------------------------------------------------------------
+ Gather Motion 3:1  (slice1; segments: 3)  (cost=1.02..2.11 rows=3 width=17)
+   ->  Hash Right Anti Join  (cost=1.02..2.07 rows=1 width=17)
+         Hash Cond: ((t1.i + 1) = t0.i)
+         ->  Broadcast Motion 3:3  (slice2; segments: 3)  (cost=0.00..1.03 rows=1 width=4)
+               ->  Seq Scan on csq_pullup t1  (cost=0.00..1.01 rows=1 width=4)
+         ->  Hash  (cost=1.01..1.01 rows=1 width=17)
+               ->  Seq Scan on csq_pullup t0  (cost=0.00..1.01 rows=1 width=17)
+ Optimizer: Postgres query optimizer
+(8 rows)
 
 select * from csq_pullup t0 where not exists (select 1 from csq_pullup t1 where t0.i=t1.i + 1);
   t  | n | i |  v  
@@ -987,15 +1255,14 @@ analyze subselect_t2;
 explain select * from subselect_t1 where x in (select y from subselect_t2);
                                   QUERY PLAN                                  
 ------------------------------------------------------------------------------
- Gather Motion 3:1  (slice1; segments: 3)  (cost=1.07..2.13 rows=4 width=4)
-   ->  Hash Semi Join  (cost=1.07..2.13 rows=2 width=4)
-         Hash Cond: subselect_t1.x = subselect_t2.y
-         ->  Seq Scan on subselect_t1  (cost=0.00..1.02 rows=1 width=4)
-         ->  Hash  (cost=1.03..1.03 rows=1 width=4)
-               ->  Seq Scan on subselect_t2  (cost=0.00..1.03 rows=1 width=4)
- Settings:  optimizer_segments=3
- Optimizer status: Postgres query optimizer
-(8 rows)
+ Gather Motion 3:1  (slice1; segments: 3)  (cost=1.02..2.09 rows=3 width=4)
+   ->  Hash Semi Join  (cost=1.02..2.05 rows=1 width=4)
+         Hash Cond: (subselect_t1.x = subselect_t2.y)
+         ->  Seq Scan on subselect_t1  (cost=0.00..1.01 rows=1 width=4)
+         ->  Hash  (cost=1.01..1.01 rows=1 width=4)
+               ->  Seq Scan on subselect_t2  (cost=0.00..1.01 rows=1 width=4)
+ Optimizer: Postgres query optimizer
+(7 rows)
 
 select * from subselect_t1 where x in (select y from subselect_t2);
  x 
@@ -1010,14 +1277,14 @@ select * from subselect_t1 where x in (select y from subselect_t2);
 explain select * from subselect_t1 where x in (select y from subselect_t2 union all select y from subselect_t2);
                                             QUERY PLAN                                             
 ---------------------------------------------------------------------------------------------------
- Gather Motion 3:1  (slice1; segments: 3)  (cost=4.19..6.26 rows=4 width=4)
-   ->  Hash Semi Join  (cost=4.19..6.26 rows=2 width=4)
-         Hash Cond: subselect_t1.x = subselect_t2.y
-         ->  Seq Scan on subselect_t1  (cost=0.00..2.02 rows=1 width=4)
-         ->  Hash  (cost=4.12..4.12 rows=2 width=4)
-               ->  Append  (cost=0.00..4.06 rows=2 width=4)
-                     ->  Seq Scan on subselect_t2  (cost=0.00..2.03 rows=1 width=4)
-                     ->  Seq Scan on subselect_t2 subselect_t2_1  (cost=0.00..2.03 rows=1 width=4)
+ Gather Motion 3:1  (slice1; segments: 3)  (cost=2.05..3.12 rows=3 width=4)
+   ->  Hash Semi Join  (cost=2.05..3.08 rows=1 width=4)
+         Hash Cond: (subselect_t1.x = subselect_t2.y)
+         ->  Seq Scan on subselect_t1  (cost=0.00..1.01 rows=1 width=4)
+         ->  Hash  (cost=2.03..2.03 rows=2 width=4)
+               ->  Append  (cost=0.00..2.03 rows=2 width=4)
+                     ->  Seq Scan on subselect_t2  (cost=0.00..1.01 rows=1 width=4)
+                     ->  Seq Scan on subselect_t2 subselect_t2_1  (cost=0.00..1.01 rows=1 width=4)
  Optimizer: Postgres query optimizer
 (9 rows)
 
@@ -1138,18 +1405,17 @@ select * from t1 where a=1 and a=2 and a > (select t2.b from t2);
 explain select * from t1 where a=1 and a=2 and a > (select t2.b from t2);
                    QUERY PLAN                   
 ------------------------------------------------
- Result  (cost=1063.00..1063.01 rows=1 width=0)
+ Result  (cost=1639.00..1639.00 rows=0 width=0)
    One-Time Filter: false
- Settings:  optimizer_segments=3
- Optimizer status: Postgres query optimizer
-(4 rows)
+ Optimizer: Postgres query optimizer
+(3 rows)
 
 explain select * from t1 where a=1 and a=2 and a > (select t2.b from t2)
 union all
 select * from t1 where a=1 and a=2 and a > (select t2.b from t2);
                 QUERY PLAN                
 ------------------------------------------
- Result  (cost=0.00..0.01 rows=1 width=0)
+ Result  (cost=0.00..0.00 rows=0 width=0)
    One-Time Filter: false
  Optimizer: Postgres query optimizer
 (3 rows)
@@ -1164,13 +1430,12 @@ select * from t1 where a=1 and a=2 and a > (select t2.b from t2);
 explain select * from t1,
 (select * from t1 where a=1 and a=2 and a > (select t2.b from t2)) foo
 where t1.a = foo.a;
-                                 QUERY PLAN                                  
------------------------------------------------------------------------------
- Result  (cost=1063.00..1063.01 rows=1 width=0)
+                   QUERY PLAN                   
+------------------------------------------------
+ Result  (cost=1639.00..1639.00 rows=0 width=8)
    One-Time Filter: false
- Settings:  optimizer=off; optimizer_nestloop_factor=1; optimizer_segments=3
- Optimizer status: Postgres query optimizer
-(4 rows)
+ Optimizer: Postgres query optimizer
+(3 rows)
 
 select * from t1,
 (select * from t1 where a=1 and a=2 and a > (select t2.b from t2)) foo
@@ -1284,26 +1549,25 @@ explain select row_number() over (order by seq asc) as id, foo.cnt
 from
 (select seq, (select count(*) from t1_mpp_24563 t1 where t1.id = t2.id) cnt from
 	t2_mpp_24563 t2 where value = 7) foo;
-                                              QUERY PLAN                                              
-------------------------------------------------------------------------------------------------------
- WindowAgg  (cost=1.02..2.12 rows=1 width=8)
+                                                 QUERY PLAN                                                  
+-------------------------------------------------------------------------------------------------------------
+ WindowAgg  (cost=359.19..232173.17 rows=78 width=20)
    Order By: t2.seq
-   ->  Gather Motion 3:1  (slice2; segments: 3)  (cost=1.02..1.05 rows=1 width=8)
+   ->  Gather Motion 3:1  (slice2; segments: 3)  (cost=359.19..360.30 rows=78 width=8)
          Merge Key: t2.seq
-         ->  Sort  (cost=1.02..1.03 rows=1 width=8)
+         ->  Sort  (cost=359.19..359.26 rows=26 width=8)
                Sort Key: t2.seq
-               ->  Seq Scan on t2_mpp_24563 t2  (cost=0.00..1.01 rows=1 width=8)
-                     Filter: value = 7
+               ->  Seq Scan on t2_mpp_24563 t2  (cost=0.00..358.58 rows=26 width=8)
+                     Filter: (value = 7)
    SubPlan 1
-     ->  Aggregate  (cost=1.06..1.07 rows=1 width=8)
-           ->  Result  (cost=1.01..1.02 rows=1 width=0)
-                 Filter: t1.id = $0
-                 ->  Materialize  (cost=1.01..1.02 rows=1 width=0)
-                       ->  Gather Motion 3:1  (slice1; segments: 3)  (cost=0.00..1.01 rows=1 width=0)
-                             ->  Seq Scan on t1_mpp_24563 t1  (cost=0.00..1.01 rows=1 width=0)
- Settings:  optimizer_segments=3
- Optimizer status: Postgres query optimizer
-(17 rows)
+     ->  Aggregate  (cost=2975.75..2975.76 rows=1 width=8)
+           ->  Result  (cost=0.00..2760.50 rows=86100 width=0)
+                 Filter: (t1.id = t2.id)
+                 ->  Materialize  (cost=0.00..1899.50 rows=86100 width=4)
+                       ->  Gather Motion 3:1  (slice1; segments: 3)  (cost=0.00..1469.00 rows=86100 width=4)
+                             ->  Seq Scan on t1_mpp_24563 t1  (cost=0.00..321.00 rows=28700 width=4)
+ Optimizer: Postgres query optimizer
+(16 rows)
 
 drop table t1_mpp_24563;
 drop table t2_mpp_24563;
@@ -1539,17 +1803,17 @@ EXPLAIN SELECT '' AS six, f1 AS "Uncorrelated Field" FROM SUBSELECT_TBL
   WHERE f1 IN (SELECT f2 FROM SUBSELECT_TBL) ORDER BY 2;
                                                 QUERY PLAN                                                 
 -----------------------------------------------------------------------------------------------------------
- Gather Motion 3:1  (slice2; segments: 3)  (cost=6.66..6.84 rows=8 width=36)
+ Gather Motion 3:1  (slice1; segments: 3)  (cost=2.20..2.31 rows=8 width=36)
    Merge Key: subselect_tbl.f1
-   ->  Sort  (cost=6.66..6.68 rows=3 width=36)
+   ->  Sort  (cost=2.20..2.20 rows=3 width=36)
          Sort Key: subselect_tbl.f1
-         ->  Hash Semi Join  (cost=3.34..6.54 rows=3 width=36)
+         ->  Hash Semi Join  (cost=1.11..2.18 rows=3 width=36)
                Hash Cond: (subselect_tbl.f1 = subselect_tbl_1.f2)
-               ->  Seq Scan on subselect_tbl  (cost=0.00..3.08 rows=3 width=4)
-               ->  Hash  (cost=3.24..3.24 rows=3 width=4)
-                     ->  Redistribute Motion 3:3  (slice1; segments: 3)  (cost=0.00..3.24 rows=3 width=4)
+               ->  Seq Scan on subselect_tbl  (cost=0.00..1.03 rows=3 width=4)
+               ->  Hash  (cost=1.08..1.08 rows=3 width=4)
+                     ->  Redistribute Motion 3:3  (slice2; segments: 3)  (cost=0.00..1.08 rows=3 width=4)
                            Hash Key: subselect_tbl_1.f2
-                           ->  Seq Scan on subselect_tbl subselect_tbl_1  (cost=0.00..3.08 rows=3 width=4)
+                           ->  Seq Scan on subselect_tbl subselect_tbl_1  (cost=0.00..1.03 rows=3 width=4)
  Optimizer: Postgres query optimizer
 (12 rows)
 
@@ -1580,19 +1844,19 @@ EXPLAIN SELECT '' AS three, f1, f2
   FROM SUBSELECT_TBL
   WHERE (f1, f2) NOT IN (SELECT f2, CAST(f3 AS int4) FROM SUBSELECT_TBL
                          WHERE f3 IS NOT NULL) ORDER BY 2,3;
-                                                     QUERY PLAN                                                      
----------------------------------------------------------------------------------------------------------------------
- Gather Motion 3:1  (slice2; segments: 3)  (cost=10000000009.64..10000000009.64 rows=4 width=8)
+                                                         QUERY PLAN                                                          
+-----------------------------------------------------------------------------------------------------------------------------
+ Gather Motion 3:1  (slice1; segments: 3)  (cost=10000000004.35..10000000004.40 rows=3 width=40)
    Merge Key: subselect_tbl.f1, subselect_tbl.f2
-   ->  Sort  (cost=10000000009.64..10000000009.64 rows=2 width=8)
+   ->  Sort  (cost=10000000004.35..10000000004.35 rows=1 width=40)
          Sort Key: subselect_tbl.f1, subselect_tbl.f2
-         ->  Nested Loop Left Anti Semi (Not-In) Join  (cost=10000000000.00..10000000009.61 rows=2 width=8)
-               Join Filter: subselect_tbl.f1 = subselect_tbl_1.f2 AND subselect_tbl.f2 = subselect_tbl_1.f3::integer
-               ->  Seq Scan on subselect_tbl  (cost=0.00..3.08 rows=3 width=8)
-               ->  Materialize  (cost=0.00..3.47 rows=7 width=12)
-                     ->  Broadcast Motion 3:3  (slice1; segments: 3)  (cost=0.00..3.36 rows=7 width=12)
-                           ->  Seq Scan on subselect_tbl subselect_tbl_1  (cost=0.00..3.08 rows=3 width=12)
-                                 Filter: f3 IS NOT NULL
+         ->  Nested Loop Left Anti Semi (Not-In) Join  (cost=10000000000.00..10000000004.34 rows=1 width=40)
+               Join Filter: ((subselect_tbl.f1 = subselect_tbl_1.f2) AND (subselect_tbl.f2 = (subselect_tbl_1.f3)::integer))
+               ->  Seq Scan on subselect_tbl  (cost=0.00..1.03 rows=3 width=8)
+               ->  Materialize  (cost=0.00..1.15 rows=7 width=12)
+                     ->  Broadcast Motion 3:3  (slice2; segments: 3)  (cost=0.00..1.12 rows=7 width=12)
+                           ->  Seq Scan on subselect_tbl subselect_tbl_1  (cost=0.00..1.03 rows=2 width=12)
+                                 Filter: (f3 IS NOT NULL)
  Optimizer: Postgres query optimizer
 (12 rows)
 
@@ -1630,59 +1894,57 @@ EXPLAIN SELECT '' AS six, f1 AS "Correlated Field", f2 AS "Second Field"
    Merge Key: upper.f1, upper.f2
    ->  Sort  (cost=2.10..2.11 rows=2 width=8)
          Sort Key: upper.f1, upper.f2
-         ->  Hash Semi Join  (cost=3.11..6.25 rows=2 width=8)
-               Hash Cond: upper.f1 = subselect_tbl.f1
-               ->  Seq Scan on subselect_tbl upper  (cost=0.00..1.01 rows=1 width=8)
-               ->  Hash  (cost=1.01..1.01 rows=1 width=8)
-                     ->  Seq Scan on subselect_tbl  (cost=0.00..1.01 rows=1 width=8)
-                           Filter: f1 = f2
- Settings:  optimizer=off
- Optimizer status: Postgres query optimizer
-(12 rows)
+         ->  Hash Semi Join  (cost=1.05..2.09 rows=1 width=40)
+               Hash Cond: (upper.f1 = subselect_tbl.f1)
+               ->  Seq Scan on subselect_tbl upper  (cost=0.00..1.03 rows=3 width=8)
+               ->  Hash  (cost=1.03..1.03 rows=1 width=8)
+                     ->  Seq Scan on subselect_tbl  (cost=0.00..1.03 rows=1 width=8)
+                           Filter: (f1 = f2)
+ Optimizer: Postgres query optimizer
+(11 rows)
 
 EXPLAIN SELECT '' AS six, f1 AS "Correlated Field", f3 AS "Second Field"
   FROM SUBSELECT_TBL upper
   WHERE f1 IN
     (SELECT f2 FROM SUBSELECT_TBL WHERE CAST(upper.f2 AS float) = f3) ORDER BY 2,3;
-                                                QUERY PLAN                                                 
------------------------------------------------------------------------------------------------------------
- Gather Motion 3:1  (slice2; segments: 3)  (cost=2.13..2.14 rows=4 width=12)
+                                                   QUERY PLAN                                                   
+----------------------------------------------------------------------------------------------------------------
+ Gather Motion 3:1  (slice1; segments: 3)  (cost=2.20..2.28 rows=6 width=44)
    Merge Key: upper.f1, upper.f3
-   ->  Sort  (cost=2.13..2.14 rows=2 width=12)
+   ->  Sort  (cost=2.20..2.20 rows=2 width=44)
          Sort Key: upper.f1, upper.f3
-         ->  Hash Semi Join  (cost=3.36..6.52 rows=2 width=12)
-               Hash Cond: upper.f1 = subselect_tbl.f2 AND upper.f2::double precision = subselect_tbl.f3
-               ->  Seq Scan on subselect_tbl upper  (cost=0.00..1.01 rows=1 width=16)
-               ->  Hash  (cost=1.03..1.03 rows=1 width=12)
-                     ->  Redistribute Motion 3:3  (slice1; segments: 3)  (cost=0.00..1.03 rows=1 width=12)
+         ->  Hash Semi Join  (cost=1.12..2.19 rows=2 width=44)
+               Hash Cond: (((upper.f2)::double precision = subselect_tbl.f3) AND (upper.f1 = subselect_tbl.f2))
+               ->  Seq Scan on subselect_tbl upper  (cost=0.00..1.03 rows=3 width=16)
+               ->  Hash  (cost=1.08..1.08 rows=3 width=12)
+                     ->  Redistribute Motion 3:3  (slice2; segments: 3)  (cost=0.00..1.08 rows=3 width=12)
                            Hash Key: subselect_tbl.f2
-                           ->  Seq Scan on subselect_tbl  (cost=0.00..1.01 rows=1 width=12)
- Settings:  optimizer=off
- Optimizer status: Postgres query optimizer
-(13 rows)
+                           ->  Seq Scan on subselect_tbl  (cost=0.00..1.03 rows=3 width=12)
+ Optimizer: Postgres query optimizer
+(12 rows)
 
 EXPLAIN SELECT '' AS six, f1 AS "Correlated Field", f3 AS "Second Field"
   FROM SUBSELECT_TBL upper
   WHERE f3 IN (SELECT upper.f1 + f2 FROM SUBSELECT_TBL
                WHERE f2 = CAST(f3 AS integer)) ORDER BY 2,3;
-                                                          QUERY PLAN                                                           
--------------------------------------------------------------------------------------------------------------------------------
- Gather Motion 3:1  (slice1; segments: 3)  (cost=10000000002.39..10000000002.44 rows=3 width=44)
+                                                        QUERY PLAN                                                        
+--------------------------------------------------------------------------------------------------------------------------
+ Gather Motion 3:1  (slice1; segments: 3)  (cost=2.37..2.42 rows=3 width=44)
    Merge Key: upper.f1, upper.f3
-   ->  Sort  (cost=10000000002.39..10000000002.40 rows=1 width=44)
+   ->  Sort  (cost=2.37..2.38 rows=1 width=44)
          Sort Key: upper.f1, upper.f3
-         ->  Result  (cost=10000000002.36..10000000002.38 rows=1 width=44)
-               ->  HashAggregate  (cost=10000000002.36..10000000002.37 rows=1 width=12)
+         ->  Result  (cost=2.34..2.36 rows=1 width=44)
+               ->  HashAggregate  (cost=2.34..2.35 rows=1 width=12)
                      Group Key: (RowIdExpr)
-                     ->  Redistribute Motion 3:3  (slice2; segments: 3)  (cost=10000000000.00..10000000002.36 rows=1 width=12)
+                     ->  Redistribute Motion 3:3  (slice2; segments: 3)  (cost=0.00..2.34 rows=1 width=12)
                            Hash Key: (RowIdExpr)
-                           ->  Nested Loop  (cost=10000000000.00..10000000002.34 rows=1 width=12)
-                                 Join Filter: (((upper.f1 + subselect_tbl.f2))::double precision = upper.f3)
-                                 ->  Broadcast Motion 3:3  (slice3; segments: 3)  (cost=0.00..1.13 rows=8 width=12)
-                                       ->  Seq Scan on subselect_tbl upper  (cost=0.00..1.03 rows=3 width=12)
-                                 ->  Materialize  (cost=0.00..1.04 rows=1 width=4)
-                                       ->  Seq Scan on subselect_tbl  (cost=0.00..1.04 rows=1 width=4)
-                                             Filter: (f2 = (f3)::integer)
+                           ->  Nested Loop  (cost=0.00..2.31 rows=1 width=12)
+                                 Join Filter: (upper.f3 = ((upper.f1 + subselect_tbl.f2))::double precision)
+                                 ->  Seq Scan on subselect_tbl  (cost=0.00..1.04 rows=1 width=4)
+                                       Filter: (f2 = (f3)::integer)
+                                 ->  Materialize  (cost=0.00..1.17 rows=8 width=12)
+                                       ->  Broadcast Motion 3:3  (slice3; segments: 3)  (cost=0.00..1.13 rows=8 width=12)
+                                             ->  Seq Scan on subselect_tbl upper  (cost=0.00..1.03 rows=3 width=12)
  Optimizer: Postgres query optimizer
 (17 rows)
 
@@ -1690,20 +1952,20 @@ EXPLAIN SELECT '' AS five, f1 AS "Correlated Field"
   FROM SUBSELECT_TBL
   WHERE (f1, f2) IN (SELECT f2, CAST(f3 AS int4) FROM SUBSELECT_TBL
                      WHERE f3 IS NOT NULL) ORDER BY 2;
-                                                    QUERY PLAN                                                     
--------------------------------------------------------------------------------------------------------------------
- Gather Motion 3:1  (slice2; segments: 3)  (cost=6.67..6.69 rows=8 width=4)
+                                                        QUERY PLAN                                                         
+---------------------------------------------------------------------------------------------------------------------------
+ Gather Motion 3:1  (slice1; segments: 3)  (cost=2.19..2.29 rows=7 width=36)
    Merge Key: subselect_tbl.f1
-   ->  Sort  (cost=6.67..6.69 rows=3 width=4)
+   ->  Sort  (cost=2.19..2.20 rows=2 width=36)
          Sort Key: subselect_tbl.f1
-         ->  Hash Semi Join  (cost=3.33..6.55 rows=3 width=4)
-               Hash Cond: subselect_tbl.f1 = subselect_tbl_1.f2 AND subselect_tbl.f2 = subselect_tbl_1.f3::integer
-               ->  Seq Scan on subselect_tbl  (cost=0.00..3.08 rows=3 width=8)
-               ->  Hash  (cost=3.22..3.22 rows=3 width=12)
-                     ->  Redistribute Motion 3:3  (slice1; segments: 3)  (cost=0.00..3.22 rows=3 width=12)
+         ->  Hash Semi Join  (cost=1.11..2.18 rows=2 width=36)
+               Hash Cond: ((subselect_tbl.f1 = subselect_tbl_1.f2) AND (subselect_tbl.f2 = (subselect_tbl_1.f3)::integer))
+               ->  Seq Scan on subselect_tbl  (cost=0.00..1.03 rows=3 width=8)
+               ->  Hash  (cost=1.07..1.07 rows=2 width=12)
+                     ->  Redistribute Motion 3:3  (slice2; segments: 3)  (cost=0.00..1.07 rows=2 width=12)
                            Hash Key: subselect_tbl_1.f2
-                           ->  Seq Scan on subselect_tbl subselect_tbl_1  (cost=0.00..3.08 rows=3 width=12)
-                                 Filter: f3 IS NOT NULL
+                           ->  Seq Scan on subselect_tbl subselect_tbl_1  (cost=0.00..1.03 rows=2 width=12)
+                                 Filter: (f3 IS NOT NULL)
  Optimizer: Postgres query optimizer
 (13 rows)
 
@@ -1787,18 +2049,18 @@ EXPLAIN select count(*) from
    where unique1 IN (select hundred from tenk1 b)) ss;
                                                         QUERY PLAN                                                         
 ---------------------------------------------------------------------------------------------------------------------------
- Finalize Aggregate  (cost=643.26..643.27 rows=1 width=8)
-   ->  Gather Motion 3:1  (slice2; segments: 3)  (cost=643.23..643.26 rows=1 width=8)
-         ->  Partial Aggregate  (cost=643.23..643.24 rows=1 width=8)
-               ->  Hash Join  (cost=415.48..642.98 rows=34 width=0)
+ Finalize Aggregate  (cost=210.51..210.52 rows=1 width=8)
+   ->  Gather Motion 3:1  (slice1; segments: 3)  (cost=210.45..210.50 rows=3 width=8)
+         ->  Partial Aggregate  (cost=210.45..210.46 rows=1 width=8)
+               ->  Hash Join  (cost=138.92..210.37 rows=33 width=0)
                      Hash Cond: (a.unique1 = b.hundred)
-                     ->  Seq Scan on tenk1 a  (cost=0.00..189.00 rows=3334 width=4)
-                     ->  Hash  (cost=414.23..414.23 rows=34 width=4)
-                           ->  HashAggregate  (cost=413.90..414.23 rows=34 width=4)
+                     ->  Seq Scan on tenk1 a  (cost=0.00..62.33 rows=3333 width=4)
+                     ->  Hash  (cost=137.67..137.67 rows=100 width=4)
+                           ->  HashAggregate  (cost=137.33..137.67 rows=100 width=4)
                                  Group Key: b.hundred
-                                 ->  Redistribute Motion 3:3  (slice1; segments: 3)  (cost=0.00..389.00 rows=3334 width=4)
+                                 ->  Redistribute Motion 3:3  (slice2; segments: 3)  (cost=0.00..129.00 rows=3333 width=4)
                                        Hash Key: b.hundred
-                                       ->  Seq Scan on tenk1 b  (cost=0.00..189.00 rows=3334 width=4)
+                                       ->  Seq Scan on tenk1 b  (cost=0.00..62.33 rows=3333 width=4)
  Optimizer: Postgres query optimizer
 (13 rows)
 
@@ -1807,24 +2069,24 @@ EXPLAIN select count(distinct ss.ten) from
    where unique1 IN (select hundred from tenk1 b)) ss;
                                                                  QUERY PLAN                                                                  
 ---------------------------------------------------------------------------------------------------------------------------------------------
- Finalize Aggregate  (cost=643.64..643.65 rows=1 width=8)
-   ->  Gather Motion 3:1  (slice3; segments: 3)  (cost=643.61..643.64 rows=1 width=8)
-         ->  Partial Aggregate  (cost=643.61..643.62 rows=1 width=8)
-               ->  HashAggregate  (cost=643.57..643.60 rows=1 width=4)
+ Finalize Aggregate  (cost=210.98..210.99 rows=1 width=8)
+   ->  Gather Motion 3:1  (slice1; segments: 3)  (cost=210.92..210.97 rows=3 width=8)
+         ->  Partial Aggregate  (cost=210.92..210.93 rows=1 width=8)
+               ->  HashAggregate  (cost=210.88..210.91 rows=3 width=4)
                      Group Key: a.ten
-                     ->  Redistribute Motion 3:3  (slice2; segments: 3)  (cost=643.48..643.57 rows=1 width=4)
+                     ->  Redistribute Motion 3:3  (slice2; segments: 3)  (cost=210.54..210.83 rows=10 width=4)
                            Hash Key: a.ten
-                           ->  Streaming HashAggregate  (cost=643.48..643.51 rows=1 width=4)
+                           ->  Streaming HashAggregate  (cost=210.54..210.64 rows=10 width=4)
                                  Group Key: a.ten
-                                 ->  Hash Join  (cost=415.48..642.98 rows=34 width=4)
+                                 ->  Hash Join  (cost=138.92..210.37 rows=33 width=4)
                                        Hash Cond: (a.unique1 = b.hundred)
-                                       ->  Seq Scan on tenk1 a  (cost=0.00..189.00 rows=3334 width=8)
-                                       ->  Hash  (cost=414.23..414.23 rows=34 width=4)
-                                             ->  HashAggregate  (cost=413.90..414.23 rows=34 width=4)
+                                       ->  Seq Scan on tenk1 a  (cost=0.00..62.33 rows=3333 width=8)
+                                       ->  Hash  (cost=137.67..137.67 rows=100 width=4)
+                                             ->  HashAggregate  (cost=137.33..137.67 rows=100 width=4)
                                                    Group Key: b.hundred
-                                                   ->  Redistribute Motion 3:3  (slice1; segments: 3)  (cost=0.00..389.00 rows=3334 width=4)
+                                                   ->  Redistribute Motion 3:3  (slice3; segments: 3)  (cost=0.00..129.00 rows=3333 width=4)
                                                          Hash Key: b.hundred
-                                                         ->  Seq Scan on tenk1 b  (cost=0.00..189.00 rows=3334 width=4)
+                                                         ->  Seq Scan on tenk1 b  (cost=0.00..62.33 rows=3333 width=4)
  Optimizer: Postgres query optimizer
 (19 rows)
 
@@ -1833,18 +2095,18 @@ EXPLAIN select count(*) from
    where unique1 IN (select distinct hundred from tenk1 b)) ss;
                                                         QUERY PLAN                                                         
 ---------------------------------------------------------------------------------------------------------------------------
- Finalize Aggregate  (cost=643.26..643.27 rows=1 width=8)
-   ->  Gather Motion 3:1  (slice2; segments: 3)  (cost=643.23..643.26 rows=1 width=8)
-         ->  Partial Aggregate  (cost=643.23..643.24 rows=1 width=8)
-               ->  Hash Join  (cost=415.48..642.98 rows=34 width=0)
+ Finalize Aggregate  (cost=210.51..210.52 rows=1 width=8)
+   ->  Gather Motion 3:1  (slice1; segments: 3)  (cost=210.45..210.50 rows=3 width=8)
+         ->  Partial Aggregate  (cost=210.45..210.46 rows=1 width=8)
+               ->  Hash Join  (cost=138.92..210.37 rows=33 width=0)
                      Hash Cond: (a.unique1 = b.hundred)
-                     ->  Seq Scan on tenk1 a  (cost=0.00..189.00 rows=3334 width=4)
-                     ->  Hash  (cost=414.23..414.23 rows=34 width=4)
-                           ->  HashAggregate  (cost=413.90..414.23 rows=34 width=4)
+                     ->  Seq Scan on tenk1 a  (cost=0.00..62.33 rows=3333 width=4)
+                     ->  Hash  (cost=137.67..137.67 rows=100 width=4)
+                           ->  HashAggregate  (cost=137.33..137.67 rows=100 width=4)
                                  Group Key: b.hundred
-                                 ->  Redistribute Motion 3:3  (slice1; segments: 3)  (cost=0.00..389.00 rows=3334 width=4)
+                                 ->  Redistribute Motion 3:3  (slice2; segments: 3)  (cost=0.00..129.00 rows=3333 width=4)
                                        Hash Key: b.hundred
-                                             ->  Seq Scan on tenk1 b  (cost=0.00..62.33 rows=3333 width=4)
+                                       ->  Seq Scan on tenk1 b  (cost=0.00..62.33 rows=3333 width=4)
  Optimizer: Postgres query optimizer
 (13 rows)
 
@@ -1853,22 +2115,22 @@ EXPLAIN select count(distinct ss.ten) from
    where unique1 IN (select distinct hundred from tenk1 b)) ss;
                                                                  QUERY PLAN                                                                  
 ---------------------------------------------------------------------------------------------------------------------------------------------
- Finalize Aggregate  (cost=643.64..643.65 rows=1 width=8)
-   ->  Gather Motion 3:1  (slice3; segments: 3)  (cost=643.61..643.64 rows=1 width=8)
-         ->  Partial Aggregate  (cost=643.61..643.62 rows=1 width=8)
-               ->  HashAggregate  (cost=643.57..643.60 rows=1 width=4)
+ Finalize Aggregate  (cost=210.98..210.99 rows=1 width=8)
+   ->  Gather Motion 3:1  (slice1; segments: 3)  (cost=210.92..210.97 rows=3 width=8)
+         ->  Partial Aggregate  (cost=210.92..210.93 rows=1 width=8)
+               ->  HashAggregate  (cost=210.88..210.91 rows=3 width=4)
                      Group Key: a.ten
-                     ->  Redistribute Motion 3:3  (slice2; segments: 3)  (cost=643.48..643.57 rows=1 width=4)
+                     ->  Redistribute Motion 3:3  (slice2; segments: 3)  (cost=210.54..210.83 rows=10 width=4)
                            Hash Key: a.ten
-                           ->  Streaming HashAggregate  (cost=643.48..643.51 rows=1 width=4)
+                           ->  Streaming HashAggregate  (cost=210.54..210.64 rows=10 width=4)
                                  Group Key: a.ten
-                                 ->  Hash Join  (cost=415.48..642.98 rows=34 width=4)
+                                 ->  Hash Join  (cost=138.92..210.37 rows=33 width=4)
                                        Hash Cond: (a.unique1 = b.hundred)
-                                       ->  Seq Scan on tenk1 a  (cost=0.00..189.00 rows=3334 width=8)
-                                       ->  Hash  (cost=414.23..414.23 rows=34 width=4)
-                                             ->  HashAggregate  (cost=413.90..414.23 rows=34 width=4)
+                                       ->  Seq Scan on tenk1 a  (cost=0.00..62.33 rows=3333 width=8)
+                                       ->  Hash  (cost=137.67..137.67 rows=100 width=4)
+                                             ->  HashAggregate  (cost=137.33..137.67 rows=100 width=4)
                                                    Group Key: b.hundred
-                                                   ->  Redistribute Motion 3:3  (slice1; segments: 3)  (cost=0.00..389.00 rows=3334 width=4)
+                                                   ->  Redistribute Motion 3:3  (slice3; segments: 3)  (cost=0.00..129.00 rows=3333 width=4)
                                                          Hash Key: b.hundred
                                                          ->  Seq Scan on tenk1 b  (cost=0.00..62.33 rows=3333 width=4)
  Optimizer: Postgres query optimizer

@@ -1784,7 +1784,9 @@ CXformUtils::PstrErrorMessage(CMemoryPool *mp, ULONG major, ULONG minor, ...)
 //
 //	@doc:
 //		Return the array of columns from the given array of columns which appear
-//		in the index key columns
+//		in the index key columns. INCLUDE columns are not keys: the executor
+//		only accepts index quals on key attributes (see ExecIndexBuildScanKeys),
+//		so callers building index conditions must never see them here.
 //
 //---------------------------------------------------------------------------
 CColRefArray *
@@ -1792,7 +1794,7 @@ CXformUtils::PdrgpcrIndexKeys(CMemoryPool *mp, CColRefArray *colref_array,
 							  const IMDIndex *pmdindex,
 							  const IMDRelation *pmdrel)
 {
-	return PdrgpcrIndexColumns(mp, colref_array, pmdindex, pmdrel);
+	return PdrgpcrIndexColumns(mp, colref_array, pmdindex, pmdrel, EicKey);
 }
 
 //---------------------------------------------------------------------------
@@ -1808,7 +1810,7 @@ CColRefSet *
 CXformUtils::PcrsIndexKeys(CMemoryPool *mp, CColRefArray *colref_array,
 						   const IMDIndex *pmdindex, const IMDRelation *pmdrel)
 {
-	return PcrsIndexColumns(mp, colref_array, pmdindex, pmdrel);
+	return PcrsIndexColumns(mp, colref_array, pmdindex, pmdrel, EicKey);
 }
 
 //---------------------------------------------------------------------------
@@ -1817,16 +1819,16 @@ CXformUtils::PcrsIndexKeys(CMemoryPool *mp, CColRefArray *colref_array,
 //
 //	@doc:
 //		Return the set of columns from the given array of columns which appear
-//		in the index columns of the specified type (included / key)
+//		in the index columns of the specified type (key only / key + included)
 //
 //---------------------------------------------------------------------------
 CColRefSet *
 CXformUtils::PcrsIndexColumns(CMemoryPool *mp, CColRefArray *colref_array,
 							  const IMDIndex *pmdindex,
-							  const IMDRelation *pmdrel)
+							  const IMDRelation *pmdrel, EIndexCols eic)
 {
 	CColRefArray *pdrgpcrIndexColumns =
-		PdrgpcrIndexColumns(mp, colref_array, pmdindex, pmdrel);
+		PdrgpcrIndexColumns(mp, colref_array, pmdindex, pmdrel, eic);
 	CColRefSet *pcrsCols = GPOS_NEW(mp) CColRefSet(mp, pdrgpcrIndexColumns);
 
 	pdrgpcrIndexColumns->Release();
@@ -1836,11 +1838,11 @@ CXformUtils::PcrsIndexColumns(CMemoryPool *mp, CColRefArray *colref_array,
 
 //---------------------------------------------------------------------------
 //	@function:
-//		CXformUtils::PdrgpcrIndexColumns
+//		CXformUtils::PcrsIndexReturnableColumns
 //
 //	@doc:
 //		Return the set of columns from the given array of columns which are
-//		retunable through the index (to determine index-only scan capable)
+//		returnable through the index (to determine index-only scan capable)
 //
 //---------------------------------------------------------------------------
 CColRefSet *
@@ -1872,14 +1874,17 @@ CXformUtils::PcrsIndexReturnableColumns(CMemoryPool *mp,
 //
 //	@doc:
 //		Return the ordered list of columns from the given array of columns which
-//		appear in the index columns of the specified type (included / key)
+//		appear in the index columns of the specified type: key columns only
+//		(EicKey), or key columns followed by INCLUDE columns (EicKeyAndIncluded)
 //
 //---------------------------------------------------------------------------
 CColRefArray *
 CXformUtils::PdrgpcrIndexColumns(CMemoryPool *mp, CColRefArray *colref_array,
 								 const IMDIndex *pmdindex,
-								 const IMDRelation *pmdrel)
+								 const IMDRelation *pmdrel, EIndexCols eic)
 {
+	GPOS_ASSERT(EicKey == eic || EicKeyAndIncluded == eic);
+
 	CColRefArray *pdrgpcrIndex = GPOS_NEW(mp) CColRefArray(mp);
 
 	// key columns
@@ -1892,6 +1897,11 @@ CXformUtils::PdrgpcrIndexColumns(CMemoryPool *mp, CColRefArray *colref_array,
 		GPOS_ASSERT(ulPosNonDropped < colref_array->Size());
 		CColRef *colref = (*colref_array)[ulPosNonDropped];
 		pdrgpcrIndex->Append(colref);
+	}
+
+	if (EicKey == eic)
+	{
+		return pdrgpcrIndex;
 	}
 
 	// included columns
@@ -2253,9 +2263,51 @@ CXformUtils::PexprAddCTEProducer(CMemoryPool *mp, ULONG ulCTEId,
 		mp, colref_mapping, true /*must_exist*/);
 	colref_mapping->Release();
 
-	CExpression *pexprProducer = GPOS_NEW(mp) CExpression(
-		mp, GPOS_NEW(mp) CLogicalCTEProducer(mp, ulCTEId, pdrgpcrProd),
-		pexprRemapped);
+	CLogicalCTEProducer *popProducer =
+		GPOS_NEW(mp) CLogicalCTEProducer(mp, ulCTEId, pdrgpcrProd);
+
+	// CTEs created here are not seen by CTranslatorDXLToExpr::PruneCTEs, so
+	// compute the producer's used mask the same way it does. The shared scan
+	// then emits only the columns some consumer needs, and columns that were
+	// already pruned below (e.g. from a pruned CTE consumer in pexpr, which
+	// still lists them in its output) are not required from the child.
+	const ULONG ulCols = colref_array->Size();
+	BOOL *umask = GPOS_NEW_ARRAY(mp, BOOL, ulCols);
+	ULONG ulUsed = 0;
+	for (ULONG ul = 0; ul < ulCols; ul++)
+	{
+		umask[ul] = (CColRef::EUsed == (*colref_array)[ul]->GetUsage(
+											   true /*check_system_col*/,
+											   true /*check_distribution_col*/));
+		ulUsed += umask[ul] ? 1 : 0;
+	}
+
+	// a shared scan without any column cannot be planned, so when no column is
+	// referenced (e.g. count(*) over FULL JOIN ... ON true) keep the columns the
+	// producer requires from its child anyway, see
+	// CPhysicalCTEProducer::PcrsRequired
+	if (0 == ulUsed)
+	{
+		for (ULONG ul = 0; ul < ulCols; ul++)
+		{
+			umask[ul] = (CColRef::EUsed == (*colref_array)[ul]->GetUsage());
+			ulUsed += umask[ul] ? 1 : 0;
+		}
+	}
+
+	if (0 == ulUsed || ulCols == ulUsed)
+	{
+		// no mask: the producer and every consumer keep all columns
+		GPOS_DELETE_ARRAY(umask);
+	}
+	else
+	{
+		// takes ownership of umask
+		popProducer->RecalOutputColumns(umask, ulCols);
+	}
+
+	CExpression *pexprProducer =
+		GPOS_NEW(mp) CExpression(mp, popProducer, pexprRemapped);
 
 	CCTEInfo *pcteinfo = COptCtxt::PoctxtFromTLS()->Pcteinfo();
 	pcteinfo->AddCTEProducer(pexprProducer);
@@ -3026,8 +3078,15 @@ CXformUtils::PexprBitmapSelectBestIndex(
 				continue;
 			}
 
-			CColRefArray *indexColumns = CXformUtils::PdrgpcrIndexKeys(
-				mp, pdrgpcrOutput, pmdindex, pmdrel);
+			// This array is used below for two things: to check the first key
+			// of the index, and to compare candidate indexes by width. The
+			// width comparison is a proxy for how big the index is on disk, so
+			// it must count the INCLUDE columns as well - they are stored in
+			// every index tuple. Key columns still come first, so looking at
+			// element 0 for the first key stays correct.
+			CColRefArray *indexColumns = CXformUtils::PdrgpcrIndexColumns(
+				mp, pdrgpcrOutput, pmdindex, pmdrel,
+				CXformUtils::EicKeyAndIncluded);
 
 			// make sure the first key of index is included in the scalar predicate
 			// (except for BRIN, which are symmetrical)

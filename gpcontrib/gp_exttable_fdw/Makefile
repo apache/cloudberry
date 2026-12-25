@@ -1,5 +1,3 @@
-# contrib/pxf_fdw/Makefile
-
 MODULE_big = gp_exttable_fdw
 OBJS = gp_exttable_fdw.o extaccess.o option.o
 
@@ -9,7 +7,7 @@ SHLIB_LINK_INTERNAL = $(libpq)
 EXTENSION = gp_exttable_fdw
 DATA = gp_exttable_fdw--1.0.sql
 
-REGRESS = gp_exttable_fdw
+REGRESS = gp_exttable_fdw gzip_reader
 
 HEADERS = extaccess.h
 

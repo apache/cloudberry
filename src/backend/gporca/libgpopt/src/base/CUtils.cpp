@@ -72,6 +72,7 @@
 #include "naucrates/base/IDatumOid.h"
 #include "naucrates/exception.h"
 #include "naucrates/md/CMDArrayCoerceCastGPDB.h"
+#include "naucrates/dxl/gpdb_types.h"
 #include "naucrates/md/CMDIdGPDB.h"
 #include "naucrates/md/CMDIdScCmp.h"
 #include "naucrates/md/IMDAggregate.h"
@@ -2162,6 +2163,30 @@ CUtils::FHasCountAgg(CExpression *pexpr,
 }
 
 
+BOOL
+CUtils::FHasScalarAgg(CExpression *pexpr)
+{
+	GPOS_CHECK_STACK_SIZE;
+	GPOS_ASSERT(pexpr->Pop()->FLogical());
+
+	if (COperator::EopLogicalGbAgg == pexpr->Pop()->Eopid() &&
+		0 == CLogicalGbAgg::PopConvert(pexpr->Pop())->Pdrgpcr()->Size())
+	{
+		return true;
+	}
+
+	for (ULONG ul = 0; ul < pexpr->Arity(); ul++)
+	{
+		CExpression *pexprChild = (*pexpr)[ul];
+		if (pexprChild->Pop()->FLogical() && FHasScalarAgg(pexprChild))
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+
 static BOOL
 FCountAggMatchingColumn(CExpression *pexprPrjElem, const CColRef *colref)
 {
@@ -2702,6 +2727,7 @@ CUtils::FScalarConstFalse(CExpression *pexpr)
 }
 
 //	create an array of expression's output columns including a key for grouping
+//  The Key columns' usage can be !=EUsed.
 CColRefArray *
 CUtils::PdrgpcrGroupingKey(
 	CMemoryPool *mp, CExpression *pexpr,
@@ -2739,6 +2765,15 @@ CUtils::PdrgpcrGroupingKey(
 		pdrgpcrKey = pkc->PdrgpcrKey(mp);
 	}
 	GPOS_ASSERT(nullptr != pdrgpcrKey);
+
+	for (ULONG i = 0; i < pdrgpcrKey->Size(); i++)
+	{
+		// Mark keys as EUSED.
+		// This prevents key columns from being pruned later (MakeDXLTableDescr),
+		// which could cause crashes in semijoin/EXISTS query plans
+		// when ORCA uses grouping keys.
+		(*pdrgpcrKey)[i]->MarkAsUsed();
+	}
 
 	CColRefSet *pcrsKey = GPOS_NEW(mp) CColRefSet(mp, pdrgpcrKey);
 	pcrsUsedOuter->Union(pcrsKey);
@@ -3859,6 +3894,8 @@ CUtils::PdrgpcrCopy(CMemoryPool *mp, CColRefArray *colref_array,
 			{
 				(const_cast<CColRefArray *>(crarray))
 					->Append(new_colref);
+				// the map already has this key
+				GPOS_DELETE(producer_cid);
 			}
 		}
 	}
@@ -4833,19 +4870,56 @@ CUtils::FHasAggWindowFunc(CExpression *pexpr)
 	return fHasAggWindowFunc;
 }
 
+// returns true if the given aggregate function has an ORDER BY clause
+BOOL
+CUtils::FAggHasOrderBy(CExpression *pexprAggFunc)
+{
+	GPOS_ASSERT(nullptr != pexprAggFunc);
+	GPOS_ASSERT(COperator::EopScalarAggFunc == pexprAggFunc->Pop()->Eopid());
 
-// returns true if expression contains ordered aggregate function
+	return pexprAggFunc->Arity() > EaggfuncIndexOrder &&
+		   (*pexprAggFunc)[EaggfuncIndexOrder]->Arity() > 0;
+}
+
+// returns true if the result of the aggregate function may depend on the
+// order of its input.  That is assumed for every aggregate that is not known
+// to be order insensitive, including all user-defined ones that are not
+// MIN/MAX-like, see is_agg_order_insensitive().
+BOOL
+CUtils::FOrderSensitiveAgg(IMDId *agg_mdid)
+{
+	CMDAccessor *md_accessor = COptCtxt::PoctxtFromTLS()->Pmda();
+
+	return !md_accessor->RetrieveAgg(agg_mdid)->IsOrderInsensitive();
+}
+
+
+// returns true if expression contains an ordered aggregate function that
+// should be split to an internal gp_percentile aggregate
 BOOL
 CUtils::FHasOrderedAggToSplit(CExpression *pexpr)
 {
 	GPOS_ASSERT(nullptr != pexpr);
 
 	CScalarAggFunc *popScAggFunc = CScalarAggFunc::PopConvert(pexpr->Pop());
-	return popScAggFunc->AggKind() == EaggfunckindOrderedSet &&
-		   (!FScalarConst((*(*pexpr)[1])[0]) ||
-			!FIsConstArray((*(*pexpr)[1])[0])) &&
-		   (FScalarIdent((*(*pexpr)[0])[0]) ||
-			CScalarIdent::FCastedScId((*(*pexpr)[0])[0]));
+	if (popScAggFunc->AggKind() != EaggfunckindOrderedSet)
+	{
+		return false;
+	}
+
+	if (pexpr->Arity() <= EaggfuncIndexOrder ||
+		(*pexpr)[EaggfuncIndexArgs]->Arity() == 0 ||
+		(*pexpr)[EaggfuncIndexDirectArgs]->Arity() == 0 ||
+		(*pexpr)[EaggfuncIndexOrder]->Arity() == 0)
+	{
+		return false;
+	}
+
+	CExpression *pexprArg = (*(*pexpr)[EaggfuncIndexArgs])[0];
+	CExpression *pexprDirectArg = (*(*pexpr)[EaggfuncIndexDirectArgs])[0];
+
+	return (!FScalarConst(pexprDirectArg) || !FIsConstArray(pexprDirectArg)) &&
+		   (FScalarIdent(pexprArg) || CScalarIdent::FCastedScId(pexprArg));
 }
 
 BOOL

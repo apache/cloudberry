@@ -10,6 +10,7 @@ from gppylib.gplog import *
 from gppylib.system.configurationInterface import GpConfigurationProvider
 from gppylib.system.environment import GpCoordinatorEnvironment
 from gppylib.db import dbconn
+from gppylib.gpcatalog import COORDINATOR_ONLY_TABLES_MAPPED, COORDINATOR_ONLY_TABLES_NON_MAPPED
 import io
 import sys
 
@@ -72,6 +73,59 @@ class GpExpand(GpTestCase):
         sys.argv = self.old_sys_argv
         super(GpExpand, self).tearDown()
 
+    @patch('gpexpand.ExecuteSQLStatementsCommand')
+    @patch('gpexpand.Command')
+    @patch('gpexpand.SegmentStart')
+    @patch('gpexpand.catalog.getDatabaseList',
+           return_value=[['postgres'], ['template0'], ['template1'], ['gptest']])
+    def test_cleanup_new_segments_removes_dependencies_of_coordinator_only_objects(
+            self, m_dblist, m_segstart, m_command, m_execsql):
+        new_primary = Segment.initFromString("4|2|p|p|n|u|sdw3|sdw3|40002|/data/primary/gpseg2")
+        new_mirror = Segment.initFromString("5|2|m|m|n|u|sdw4|sdw4|50002|/data/mirror/gpseg2")
+        gp = object.__new__(self.subject.gpexpand)
+        gp.gparray = Mock()
+        gp.gparray.getExpansionSegDbList.return_value = [new_primary, new_mirror]
+        gp.dburl = Mock()
+        gp.newPrimaryCount = 1
+        gp.pool = Mock()
+        gp.logger = self.subject.logger
+        m_command.return_value.get_return_code.return_value = 0
+
+        with patch('gpexpand.dbconn.DbURL') as m_dburl:
+            gp.cleanup_new_segments()
+
+        # Every database except template0, on the new primary only
+        self.assertEqual(['postgres', 'template1', 'gptest'],
+                         [c[1]['dbname'] for c in m_dburl.call_args_list])
+        self.assertEqual({40002}, set(c[1]['port'] for c in m_dburl.call_args_list))
+        self.assertEqual(3, m_execsql.call_count)
+
+        statements = m_execsql.call_args[1]['sqlCommandList']
+        depend = [s for s in statements if 'pg_catalog.pg_depend ' in s]
+        shdepend = [s for s in statements if 'pg_catalog.pg_shdepend ' in s]
+        self.assertEqual(1, len(depend))
+        self.assertEqual(1, len(shdepend))
+        self.assertTrue(depend[0].startswith('delete from pg_catalog.pg_depend where classid in ('))
+        self.assertTrue(shdepend[0].startswith('delete from pg_catalog.pg_shdepend where classid in ('))
+        # pg_shdepend is shared by all databases, only touch the current one
+        self.assertIn('datname = current_database()', shdepend[0])
+        for tab in COORDINATOR_ONLY_TABLES_MAPPED + COORDINATOR_ONLY_TABLES_NON_MAPPED:
+            self.assertIn("'pg_catalog.%s'::regclass" % tab, depend[0])
+            self.assertIn("'pg_catalog.%s'::regclass" % tab, shdepend[0])
+
+    def test_stop_new_primary_segments_uses_configured_shutdown_mode(self):
+        segment_template = self.subject.SegmentTemplate.__new__(self.subject.SegmentTemplate)
+        segment_template.gparray = Mock()
+        segment_template.gparray.getExpansionSegDbList.return_value = [self.primary0]
+        segment_template.pool = Mock()
+        segment_template.shutdown_mode = 'fast'
+
+        with patch('gpexpand.SegmentStop') as segment_stop:
+            segment_template._stop_new_primary_segments()
+
+        segment_stop.assert_called_once()
+        self.assertEqual('fast', segment_stop.call_args[1]['mode'])
+
     @patch('gpexpand.is_cluster_up_and_balanced', return_value=True)
     def test_validate_heap_checksums_aborts_when_cluster_inconsistent(self, mock1):
         self.options.filename = '/tmp/doesnotexist' # Replacement of the sys.argv
@@ -93,10 +147,14 @@ class GpExpand(GpTestCase):
         self.subject.logger.error.assert_called_with("gpexpand failed: Segments have heap_checksum set "
                                                              "inconsistently to coordinator \n\nExiting...")
 
+    # Cloudberry: validate_icproxy_addr() runs between validate_heap_checksums()
+    # and the expected failure.  An empty gp_interconnect_proxy_addresses lets
+    # it pass.
+    @patch('gpexpand.dbconn.queryRow', return_value=('',))
     @patch('gpexpand.FileDirExists.return_value.filedir_exists', return_value=True)
     @patch('gpexpand.FileDirExists', return_value=Mock())
     @patch('gpexpand.is_cluster_up_and_balanced', return_value=True)
-    def test_validate_heap_checksums_completes_when_cluster_consistent(self, mock1, mock2, mock3):
+    def test_validate_heap_checksums_completes_when_cluster_consistent(self, mock1, mock2, mock3, mock4):
         """
         If all the segment checksums match the checksum at the coordinator, then the cluster is consistent.
         This is essentially making sure that the validate_heap_checksums() internal method has not detected any
@@ -109,6 +167,49 @@ class GpExpand(GpTestCase):
         self.subject.logger.info.assert_any_call("Heap checksum setting consistent across cluster")
         self.subject.logger.error.assert_called_with("gpexpand failed: Invalid input file: No expansion "
                                                                   "segments defined \n\nExiting...")
+
+    #
+    # unit tests for validate_icproxy_addr()
+    #
+    def _validate_icproxy_addr(self, addresses, ic_type):
+        expander = Mock()
+        expander.logger = self.subject.logger
+        new_segments = [Mock(dbid='7', contentId='2', hostname='sdw2')]
+        with patch('gpexpand.dbconn.queryRow', side_effect=[(addresses,), (ic_type,)]) as query:
+            self.subject.gpexpand.validate_icproxy_addr(expander, new_segments)
+        return query
+
+    def test_validate_icproxy_addr_fails_without_new_address_in_proxy_mode(self):
+        with self.assertRaisesRegex(Exception, "Checking ICProxy addresses failed"):
+            self._validate_icproxy_addr('1:-1:cdw:1432,2:0:sdw1:16000', 'proxy')
+        self.subject.logger.error.assert_any_call(
+            ' gpconfig -c gp_interconnect_proxy_addresses -v "\'1:-1:cdw:1432,2:0:sdw1:16000,7:2:sdw2:{port}\'"'
+            ' --skipvalidation')
+
+    def test_validate_icproxy_addr_warns_without_new_address_in_other_modes(self):
+        self._validate_icproxy_addr('1:-1:cdw:1432,2:0:sdw1:16000', 'udpifc')
+        self.subject.logger.warning.assert_any_call(' Missing the address of dbid 7 in gp_interconnect_proxy_addresses')
+        self.subject.logger.error.assert_not_called()
+
+    def test_validate_icproxy_addr_passes_with_new_address(self):
+        self._validate_icproxy_addr('1:-1:cdw:1432,2:0:sdw1:16000,7:2:sdw2:16001', 'proxy')
+        self.subject.logger.info.assert_any_call("Checking ICProxy addresses passed")
+        self.subject.logger.warning.assert_not_called()
+
+    def test_validate_icproxy_addr_skips_check_when_addresses_unset(self):
+        self._validate_icproxy_addr('', 'proxy')
+        self.subject.logger.info.assert_not_called()
+        self.subject.logger.warning.assert_not_called()
+
+    def test_validate_icproxy_addr_skips_check_without_ic_proxy(self):
+        # Without --enable-ic-proxy, gp_interconnect_proxy_addresses does not
+        # exist and current_setting(..., true) returns NULL.
+        query = self._validate_icproxy_addr(None, 'udpifc')
+        self.assertEqual(query.call_count, 1)
+        self.get_mock_from_apply_patch('connect').return_value.close.assert_called_once_with()
+        self.subject.logger.info.assert_not_called()
+        self.subject.logger.warning.assert_not_called()
+        self.subject.logger.error.assert_not_called()
 
     #
     # unit tests for interview_setup()
@@ -171,6 +272,87 @@ class GpExpand(GpTestCase):
         self.mirror1 = Segment.initFromString(
             "5|1|m|m|s|u|sdw1|sdw1|50001|/data/mirror1")
         return GpArray([self.coordinator, self.primary0, self.primary1, self.mirror0, self.mirror1])
+
+
+class GpExpandTablespaceTests(GpTestCase):
+    """Tests for tablespace detection in gpexpand (str vs int OID type mismatch)."""
+
+    def setUp(self):
+        gpexpand_file = os.path.abspath(os.path.dirname(__file__) + "/../../../gpexpand")
+        self.subject = imp.load_source('gpexpand', gpexpand_file)
+        self.subject.logger = Mock()
+        self.coordinator = Segment.initFromString("1|-1|p|p|s|u|cdw|cdw|5432|/data/coordinator")
+        self.gparray = GpArray([self.coordinator])
+        self.options = Mock()
+        self.options.filename = "/tmp/testexpand"
+        self.options.simple_progress = True
+
+    def _make_gpexpand(self):
+        gp = object.__new__(self.subject.gpexpand)
+        gp.options = self.options
+        gp.gparray = self.gparray
+        gp.logger = self.subject.logger
+        gp.conn = None
+        return gp
+
+    @patch('gpexpand.os.listdir', return_value=["17019"])
+    @patch('gpexpand.os.path.exists', return_value=False)
+    def test_read_tablespace_file_detects_tablespace_with_int_oids(self, m_exists, m_listdir):
+        # pg_tblspc names are strings, pg_tablespace OIDs are integers.
+        # Without int() every tablespace looked unknown and was skipped
+        # silently. With a tablespace present it must be detected, the input
+        # file generated, and the user asked to review it and re-run with -i.
+        gp = self._make_gpexpand()
+        gp.get_tablespace_oid_names = Mock(return_value={17019: 'mytblspace'})
+        gp.generate_tablespace_inputfile = Mock()
+
+        with self.assertRaises(SystemExit):
+            gp.read_tablespace_file()
+
+        gp.generate_tablespace_inputfile.assert_called_once_with("/tmp/testexpand.ts")
+
+    @patch('gpexpand.os.listdir', return_value=["17019"])
+    @patch('gpexpand.os.readlink', return_value="/tbspc/1")
+    @patch('builtins.open', new_callable=mock_open)
+    def test_generate_tablespace_inputfile_writes_name_and_oid(self, m_open, m_readlink, m_listdir):
+        # Normal case: pg_tblspc and pg_tablespace agree on one tablespace.
+        # The input file must contain its name and OID in the header.
+        gp = self._make_gpexpand()
+        gp.get_tablespace_oid_names = Mock(return_value={17019: 'mytblspace'})
+
+        gp.generate_tablespace_inputfile("/tmp/testexpand.ts")
+
+        handle = m_open()
+        written = "".join(call[0][0] for call in handle.write.call_args_list)
+        self.assertIn("tableSpaceNameOrders=mytblspace", written)
+        self.assertIn("tableSpaceOidOrders=17019", written)
+
+    @patch('gpexpand.os.listdir', return_value=["17019", "99999"])
+    @patch('gpexpand.os.readlink', return_value="/tbspc/1")
+    @patch('builtins.open', new_callable=mock_open)
+    def test_generate_tablespace_inputfile_skips_stray_oid(self, m_open, m_readlink, m_listdir):
+        # An entry in pg_tblspc with no pg_tablespace row has no name and
+        # nothing to copy for the new segments. It must be skipped before the
+        # filesystem is touched: no KeyError, no OID in the input file.
+        gp = self._make_gpexpand()
+        gp.get_tablespace_oid_names = Mock(return_value={17019: 'mytblspace'})
+        segment = Mock()
+        segment.isSegmentPrimary.return_value = True
+        segment.getSegmentDbId.return_value = 2
+        gp.gparray = Mock()
+        gp.gparray.coordinator = self.gparray.coordinator
+        gp.gparray.getExpansionSegDbList.return_value = [segment]
+
+        gp.generate_tablespace_inputfile("/tmp/testexpand.ts")
+
+        handle = m_open()
+        written = "".join(call[0][0] for call in handle.write.call_args_list)
+        self.assertIn("tableSpaceNameOrders=mytblspace", written)
+        self.assertIn("tableSpaceOidOrders=17019", written)
+        self.assertIn("2|/tbspc", written)
+        self.assertNotIn("99999", written)
+        self.assertEqual(m_readlink.call_count, 1)
+
 
 if __name__ == '__main__':
     run_tests()

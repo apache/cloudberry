@@ -146,3 +146,6 @@ select sum(tnumeric[1])::boolean  from dtype;  -- numeric
 ERROR:  cannot cast type numeric to boolean
 LINE 1: select sum(tnumeric[1])::boolean  from dtype;
                                ^
+-- NULL elements must be rejected when the initial aggregate state is NULL.
+select sum(array_fill(NULL::integer, ARRAY[1000000]));
+ERROR:  matrix_add: null array element not allowed in this context

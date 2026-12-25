@@ -32,6 +32,7 @@ CATALOG(gp_fastsequence,7023,FastSequenceRelationId)
 
 /* GPDB added foreign key definitions for gpcheckcat. */
 FOREIGN_KEY(objid REFERENCES pg_class(oid));
+DECLARE_UNIQUE_INDEX(gp_fastsequence_objid_objmod_index, 6067, FastSequenceObjidObjmodIndexId, on gp_fastsequence using btree(objid oid_ops, objmod  int8_ops));
 
 /* ----------------
 *		Form_gp_fastsequence corresponds to a pointer to a tuple with
@@ -70,6 +71,7 @@ extern int64 GetFastSequences(Oid objid, int64 objmod,
 							  int64 minSequence, int64 numSequences);
 
 extern int64 ReadLastSequence(Oid objid, int64 objmod);
+extern void ReadAllLastSequences(Oid objid, int64 *seqs);
 
 /*
  * RemoveFastSequenceEntry
@@ -82,6 +84,6 @@ extern int64 ReadLastSequence(Oid objid, int64 objmod);
  * If the given valid objid does not have an entry in
  * gp_fastsequence, this function errors out.
  */
-extern void RemoveFastSequenceEntry(Oid objid);
+extern void RemoveFastSequenceEntry(Oid relid, Oid objid);
 
 #endif

@@ -72,8 +72,26 @@ github:
     # Enable rebase merging for linear history
     rebase: true
 
-  # Branch protection rules for the main branch
+  # Repository collaborators (triage access)
+  #
+  # Non-committer contributors listed here get triage permission, which
+  # lets GitHub Actions run automatically on their pull requests without
+  # waiting for a committer's manual approval.  This speeds up the
+  # feedback loop for people who contribute regularly.
+  collaborators:
+    - andr-sokolov
+    - Vlasdislav
+    - fairyfar
+    - MutableFire
+    - congxuebin
+    - protectione055
+    - doefimov
+    - Waloid24
+    - krylosov-aa
+
+  # Branch protection rules
   protected_branches:
+    # Branch protection for the main branch
     main:
       # Require status checks to pass before merging
       required_status_checks:
@@ -86,25 +104,45 @@ github:
         # prefix
         contexts:
           - rat-check
-          - check-skip
           - Build Apache Cloudberry RPM
           - RPM Install Test Apache Cloudberry
+          - ic-cbdb-parallel
+          - ic-contrib
+          - ic-datalake-fdw
+          - ic-diskquota
+          - ic-expandshrink
+          - ic-fixme
           - ic-good-opt-off
           - ic-good-opt-on
+          - ic-gpcontrib
+          - ic-isolation2
+          - ic-isolation2-crash
+          - ic-isolation2-hot-standby
+          - ic-orca-parallel
+          - ic-parallel-retrieve-cursor
+          - ic-pl-modules
+          - ic-recovery
+          - ic-singlenode
+          - ic-tap
+          - ic-walrep
           - pax-ic-good-opt-off
           - pax-ic-good-opt-on
           - pax-ic-isolation2-opt-off
           - pax-ic-isolation2-opt-on
-          - ic-expandshrink
-          - ic-singlenode
-          - ic-resgroup-v2
-          - ic-contrib
-          - ic-gpcontrib
-          - ic-fixme
-          - ic-isolation2
-          - ic-isolation2-crash
-          - ic-parallel-retrieve-cursor
           - Generate Apache Cloudberry Build Report
+          - Build Apache Cloudberry
+          - ic-contrib-extra
+          - ic-gp-distribution-policy
+          - pax-unit-test
+          - Build Apache Cloudberry DEB
+          - DEB Install Test Apache Cloudberry
+          - ic-deb-contrib
+          - ic-deb-good-opt-off
+          - ic-deb-good-opt-on
+          - ic-deb-gpcontrib
+          - pax-ic-deb-good-opt-off
+          - pax-ic-deb-good-opt-on
+          - SQLancer
 
       # Pull request review requirements
       required_pull_request_reviews:
@@ -124,6 +162,52 @@ github:
 
     # Branch protection for REL_2_STABLE release branch
     REL_2_STABLE:
+      # Require status checks to pass before merging
+      required_status_checks:
+        # Require branches to be up to date before merging
+        strict: true
+
+        # Required status checks that must pass (exact job names, as on
+        # main above)
+        contexts:
+          - rat-check
+          - Build Apache Cloudberry RPM
+          - RPM Install Test Apache Cloudberry
+          - ic-cbdb-parallel
+          - ic-contrib
+          - ic-diskquota
+          - ic-expandshrink
+          - ic-fixme
+          - ic-good-opt-off
+          - ic-good-opt-on
+          - ic-gpcontrib
+          - ic-isolation2
+          - ic-isolation2-crash
+          - ic-isolation2-hot-standby
+          - ic-orca-parallel
+          - ic-parallel-retrieve-cursor
+          - ic-pl-modules
+          - ic-recovery
+          - ic-singlenode
+          - ic-tap
+          - pax-ic-good-opt-off
+          - pax-ic-good-opt-on
+          - pax-ic-isolation2-opt-off
+          - pax-ic-isolation2-opt-on
+          - Generate Apache Cloudberry Build Report
+          - Build Apache Cloudberry
+          - Build Apache Cloudberry DEB
+          - DEB Install Test Apache Cloudberry
+          - ic-deb-contrib
+          - ic-deb-good-opt-off
+          - ic-deb-good-opt-on
+          - ic-deb-gpcontrib
+          - pax-ic-deb-good-opt-off
+          - pax-ic-deb-good-opt-on
+          - Build Baseline RPM
+          - Build Current RPM
+          - Binary Swap Test
+
       # Pull request review requirements
       required_pull_request_reviews:
         # Require new reviews when new commits are pushed
@@ -134,9 +218,29 @@ github:
       # Require conversation threads to be resolved
       required_conversation_resolution: true
 
-  # Branch cleanup settings
-  # Don't automatically delete branches after merging
-  del_branch_on_merge: true
+    # Branch protection for the branches that we keep for reference only.
+    # An empty rule adds no review or status check requirements, but it
+    # stops force pushes to the branch and the deletion of the branch.
+
+    # Release branch of the 1.x series (before the project joined the ASF)
+    REL_1_STABLE: {}
+
+    # Archive of the main branch (PostgreSQL 14 kernel) before the
+    # PostgreSQL 16 merge
+    PG14_ARCHIVE: {}
+
+  # Pull request settings
+  pull_requests:
+    # Allow a PR to be merged automatically once all required reviews
+    # and status checks pass.  Committers should only enable it on a PR
+    # whose commit history is already in a mergeable shape; PRs that
+    # need squashing or history cleanup are still merged by hand.
+    allow_auto_merge: true
+    # Show the "Update branch" button, since main requires branches to
+    # be up to date before merging (strict status checks)
+    allow_update_branch: true
+    # Automatically delete head branches after merging
+    del_branch_on_merge: true
 
   # Dependabot security settings
   # Enable security vulnerability alerts

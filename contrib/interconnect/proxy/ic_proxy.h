@@ -14,6 +14,8 @@
 
 #include "postgres.h"
 
+#include "port/atomics.h"
+
 #include "ic_internal.h"
 #include "cdb/cdbvars.h"
 #include "nodes/pg_list.h"
@@ -80,5 +82,11 @@ ic_proxy_list_free_deep(List *list)
 
 	return ic_proxy_list_free(list);
 }
+
+/* flag (in SHM) for indicating if peer listener bind/listen failed */
+extern pg_atomic_uint32 *ic_proxy_peer_listener_failed;
+
+extern Size ICProxyShmemSize(void);
+extern void ICProxyShmemInit(void);
 
 #endif   /* IC_PROXY_H */

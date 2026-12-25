@@ -36,7 +36,6 @@ struct TypeCacheEntry;
 using Numeric = struct NumericData *;
 using HeapTuple = struct HeapTupleData *;
 using Relation = struct RelationData *;
-struct Value;
 using TupleDesc = struct TupleDescData *;
 struct Query;
 using ScanKey = struct ScanKeyData *;
@@ -263,6 +262,8 @@ List *ExtractNodesExpression(Node *node, int node_tag,
 // intermediate result type of given aggregate
 Oid GetAggIntermediateResultType(Oid aggid);
 
+bool IsAggFinalFuncVolatile(Oid aggid);
+
 // Identify the specific datatypes passed to an aggregate call.
 int GetAggregateArgTypes(Aggref *aggref, Oid *inputTypes);
 
@@ -301,6 +302,9 @@ bool IsRepSafeAgg(Oid aggid);
 
 // does aggregate have a combine function (and serial/deserial functions, if needed)
 bool IsAggPartialCapable(Oid aggid);
+
+// is the result of the aggregate independent of the order of its input
+bool IsAggOrderInsensitive(Oid aggid);
 
 // intermediate result type of given aggregate
 Oid GetAggregate(const char *agg, Oid type_oid);
@@ -506,10 +510,10 @@ void ListFreeDeep(List *list);
 TypeCacheEntry *LookupTypeCache(Oid type_id, int flags);
 
 // create a value node for a string
-Value *MakeStringValue(char *str);
+String *MakeStringValue(char *str);
 
 // create a value node for an integer
-Value *MakeIntegerValue(long i);
+Integer *MakeIntegerValue(long i);
 
 // create a constant of type int4
 Node *MakeIntConst(int32 intValue);
@@ -690,7 +694,7 @@ int32 CdbHashConstList(List *constants, int num_segments, Oid *hashfuncs);
 unsigned int CdbHashRandomSeg(int num_segments);
 
 // check permissions on range table
-void CheckRTPermissions(List *rtable);
+void CheckRTPermissions(List *rtable, List *rteperminfos);
 
 // throw an error if table has update triggers.
 bool HasUpdateTriggers(Oid relid);
@@ -798,14 +802,21 @@ TargetEntry *FlatCopyTargetEntry(TargetEntry *src_tle);
 
 bool IsTypeRange(Oid typid);
 
+bool IsTypeMultirange(Oid typid);
+
 char *GetRelAmName(Oid reloid);
 
 IndexAmRoutine *GetIndexAmRoutineFromAmHandler(Oid am_handler);
 
 bool TestexprIsHashable(Node *testexpr, List *param_ids);
 
-gpos::BOOL WalkQueryTree(Query *query, bool (*walker)(), void *context,
-						 int flags);
+RTEPermissionInfo *
+GetRTEPermissionInfo(List *rteperminfos, const RangeTblEntry *rte);
+
+// rewrite the attribute numbers of the Vars with the given varno in expr,
+// which are those of from_relid, into those of its partition to_relid
+List *MapPartitionVarattnos(List *expr, int varno, Oid to_relid,
+							Oid from_relid);
 
 }  //namespace gpdb
 

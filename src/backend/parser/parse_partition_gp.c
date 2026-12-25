@@ -34,6 +34,7 @@
 #include "utils/builtins.h"
 #include "utils/date.h"
 #include "utils/datum.h"
+#include "utils/guc.h"
 #include "utils/lsyscache.h"
 #include "utils/partcache.h"
 #include "utils/rel.h"
@@ -329,7 +330,6 @@ static void
 deduceImplicitRangeBounds(ParseState *pstate, Relation parentrel, List *stmts, CreateStmtOrigin origin)
 {
 	PartitionKey key = RelationGetPartitionKey(parentrel);
-	/* GPDB_14_MERGE_FIXEME: most places use true for new api, need to check */
 	PartitionDesc desc = RelationGetPartitionDesc(parentrel, true);
 
 	list_sort_arg(stmts, qsort_stmt_cmp, key);
@@ -1687,7 +1687,7 @@ generatePartitions(Oid parentrelid, GpPartitionDefinition *gpPartSpec,
 			if (elem->accessMethod && strcmp(elem->accessMethod, "ao_column") == 0)
 				elem->colencs = merge_partition_encoding(pstate, elem->colencs, penc_cls);
 			else if (!elem->colencs) {
-				/* For the aoco, used `transformColumnEncodingAocoRootPartition` to
+				/* For the aoco, used `transfromColumnEncodingAocoRootPartition` to
 				 * pass encoding clause in root partition. The logic in that method is
 				 * relate to aoco that means it only validate and pass the aoco encoding
 				 * clause options. So we have to give up pass root partition encoding

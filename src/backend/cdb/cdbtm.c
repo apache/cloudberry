@@ -1553,7 +1553,6 @@ insertedDistributedCommitted(void)
 	 * We don't have to hold ProcArrayLock here because needIncludedInCkpt is used
 	 * during creating checkpoint and we already set delayChkpt before we got here.
 	 */
-	Assert(MyProc->delayChkpt);
 	if (IS_QUERY_DISPATCHER())
 		MyTmGxact->includeInCkpt = true;
 }
@@ -2158,7 +2157,9 @@ performDtxProtocolCommitPrepared(const char *gid, bool raiseErrorIfNotFound)
 	 */
 	PG_TRY();
 	{
-		FinishPreparedTransaction((char *) gid, /* isCommit */ true, raiseErrorIfNotFound);
+		FinishPreparedTransactionExtended(gid, /* isCommit */ true,
+										  raiseErrorIfNotFound,
+										  /* checkOwner */ false);
 	}
 	PG_CATCH();
 	{
@@ -2196,7 +2197,9 @@ performDtxProtocolAbortPrepared(const char *gid, bool raiseErrorIfNotFound)
 	 */
 	PG_TRY();
 	{
-		FinishPreparedTransaction((char *) gid, /* isCommit */ false, raiseErrorIfNotFound);
+		FinishPreparedTransactionExtended(gid, /* isCommit */ false,
+										  raiseErrorIfNotFound,
+										  /* checkOwner */ false);
 	}
 	PG_CATCH();
 	{

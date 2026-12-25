@@ -27,8 +27,6 @@ class GPCatalogException(Exception):
 # See RelationIsMapped().
 
 COORDINATOR_ONLY_TABLES_MAPPED = [
-    'pg_auth_time_constraint',
-    'pg_shdescription',
     'gp_configuration_history',
     'gp_segment_configuration',
     'pg_stat_last_shoperation',
@@ -37,7 +35,6 @@ COORDINATOR_ONLY_TABLES_MAPPED = [
 ]
 
 COORDINATOR_ONLY_TABLES_NON_MAPPED = [
-    'pg_description',
     'pg_stat_last_operation',
     'pg_statistic',
     'pg_statistic_ext',
@@ -327,8 +324,10 @@ class GPCatalog():
         #   - relhasindex/relhasrules/relhastriggers are only cleared when vacuum completes
         #   - relowner has its own checks:
         #       => may want to separate out "owner" columns like acl and oid
+        #   - relmvrefcount is only maintained on the coordinator, together with
+        #     the coordinator-only gp_matview_aux / gp_matview_tables catalogs
         self._tables['pg_class']._setKnownDifferences(
-            "relowner relfilenode relpages reltuples relallvisible relhasindex relhasrules relhastriggers relfrozenxid relminmxid")
+            "relowner relfilenode relpages reltuples relallvisible relhasindex relhasrules relhastriggers relfrozenxid relminmxid relmvrefcount")
 
         # pg_extension:
         #   - postgis has extra entry for extconfig and extcondition column

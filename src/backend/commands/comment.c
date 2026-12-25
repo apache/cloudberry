@@ -4,7 +4,7 @@
  *
  * PostgreSQL object comments utility code.
  *
- * Copyright (c) 1996-2021, PostgreSQL Global Development Group
+ * Copyright (c) 1996-2023, PostgreSQL Global Development Group
  *
  * IDENTIFICATION
  *	  src/backend/commands/comment.c
@@ -55,7 +55,7 @@ CommentObject(CommentStmt *stmt)
 	 */
 	if (stmt->objtype == OBJECT_DATABASE)
 	{
-		char	   *database = strVal((Value *) stmt->object);
+		char	   *database = strVal(stmt->object);
 
 		if (!OidIsValid(get_database_oid(database, true)))
 		{
@@ -102,8 +102,9 @@ CommentObject(CommentStmt *stmt)
 				relation->rd_rel->relkind != RELKIND_PARTITIONED_TABLE)
 				ereport(ERROR,
 						(errcode(ERRCODE_WRONG_OBJECT_TYPE),
-						 errmsg("\"%s\" is not a table, directory table, view, materialized view, composite type, or foreign table",
-								RelationGetRelationName(relation))));
+						 errmsg("cannot set comment on relation \"%s\"",
+								RelationGetRelationName(relation)),
+						 errdetail_relkind_not_supported(relation->rd_rel->relkind)));
 			break;
 		default:
 			break;
@@ -120,10 +121,10 @@ CommentObject(CommentStmt *stmt)
 	}
 
 	/*
-	 * Databases, tablespaces, roles, resource queues/groups are cluster-wide
-	 * objects, so any comments on those objects are recorded in the shared
-	 * pg_shdescription catalog.  Comments on all other objects are recorded in
-	 * pg_description.
+	 * Databases, tablespaces, roles, storage servers, resource queues/groups are
+	 * cluster-wide objects, so any comments on those objects are recorded in
+	 * the shared pg_shdescription catalog.  Comments on all other objects are
+	 * recorded in pg_description.
 	 */
 	switch (stmt->objtype)
 	{
@@ -133,6 +134,7 @@ CommentObject(CommentStmt *stmt)
 		case OBJECT_RESQUEUE:
 		case OBJECT_RESGROUP:
 		case OBJECT_PROFILE:
+		case OBJECT_STORAGE_SERVER:
 		case OBJECT_TAG:
 			CreateSharedComments(address.objectId, address.classId, stmt->comment);
 			break;

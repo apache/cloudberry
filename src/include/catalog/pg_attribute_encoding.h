@@ -38,12 +38,15 @@ typedef int16 FileNumber;
  *		typedef struct FormData_pg_attribute_encoding
  * ----------------
  */
-CATALOG(pg_attribute_encoding,6231,AttributeEncodingRelationId)
+CATALOG(pg_attribute_encoding,6422,AttributeEncodingRelationId)
 {
 	Oid		attrelid;
 	int16	attnum;
 	int16   filenum;
 #ifdef CATALOG_VARLEN			/* variable-length fields start here */
+	int64 	lastrownums[1]; 	/* Last row number of each segfile when this attribute is added.
+					   This is populated up to the highest numbered segfile and can
+					   have a max length of MAX_AOREL_CONCURRENCY. */
 	text	attoptions[1];	
 #endif
 } FormData_pg_attribute_encoding;
@@ -57,21 +60,34 @@ FOREIGN_KEY(attrelid REFERENCES pg_attribute(attrelid));
  * ----------------
  */
 typedef FormData_pg_attribute_encoding *Form_pg_attribute_encoding;
-DECLARE_TOAST(pg_attribute_encoding, 6233, 6234);
+DECLARE_TOAST(pg_attribute_encoding, 6412, 6427);
 
-DECLARE_UNIQUE_INDEX(pg_attribute_encoding_attrelid_filenum_index, 6238, on pg_attribute_encoding using btree(attrelid oid_ops, filenum int2_ops));
-#define AttributeEncodingAttrelidFilenumIndexId        6238
+DECLARE_UNIQUE_INDEX(pg_attribute_encoding_attrelid_filenum_index, 6453, AttributeEncodingAttrelidFilenumIndexId, on pg_attribute_encoding using btree(attrelid oid_ops, filenum int2_ops));
+DECLARE_INDEX(pg_attribute_encoding_attrelid_index, 6467, AttributeEncodingAttrelidIndexId, on pg_attribute_encoding using btree(attrelid oid_ops));
+DECLARE_UNIQUE_INDEX(pg_attribute_encoding_attrelid_attnum_index, 6466, AttributeEncodingAttrelidAttnumIndexId, on pg_attribute_encoding using btree(attrelid oid_ops, attnum int2_ops));
 
 extern PGFunction *get_funcs_for_compression(char *compresstype);
 extern StdRdOptions **RelationGetAttributeOptions(Relation rel);
 extern List **RelationGetUntransformedAttributeOptions(Relation rel);
 
-extern void AddRelationAttributeEncodings(Relation rel, List *attr_encodings);
+extern Datum transform_lastrownums(int64 *lastrownums);
+extern void add_attribute_encoding_entry(Oid relid, AttrNumber attnum, FileNumber filenum, Datum lastrownums, Datum attoptions);
+extern void update_attribute_encoding_entry(Oid relid, AttrNumber attnum, FileNumber newfilenum, Datum newlastrownums, Datum newattoptions);
+extern void AddCOAttributeEncodings(Oid relid, List *attr_encodings);
+extern void AddOrUpdateCOAttributeEncodings(Oid relid, List *attr_encodings);
 extern void RemoveAttributeEncodingsByRelid(Oid relid);
-extern void cloneAttributeEncoding(Oid oldrelid, Oid newrelid, AttrNumber max_attno);
+extern void RemoveAttributeEncodingsByRelidNoCCI(Oid relid);
+extern void CloneAttributeEncodings(Oid oldrelid, Oid newrelid, AttrNumber max_attno);
 extern void UpdateAttributeEncodings(Oid relid, List *new_attr_encodings);
+extern void UpdateOrAddAttributeEncodingsAttoptionsOnly(Relation rel, List *new_attr_encodings);
+extern void ClearAttributeEncodingLastrownums(Oid relid);
+extern bool AttributeEncodingEntryExists(Oid relid, AttrNumber attnum);
+extern void ClearAttributeEncodingLastrownumsByAttnum(Oid relid, int attnum);
 extern FileNumber GetFilenumForAttribute(Oid relid, AttrNumber attnum);
+extern FileNumber GetFilenumForRewriteAttribute(Oid relid, AttrNumber attnum);
 extern List *GetNextNAvailableFilenums(Oid relid, int n);
+extern int64 *GetAttnumToLastrownumMapping(Oid relid, int natts, bool *has_missing);
+extern bool *ExistValidLastrownums(Oid relid, int natts);
 extern Datum *get_rel_attoptions(Oid relid, AttrNumber max_attno);
 extern List * rel_get_column_encodings(Relation rel);
 

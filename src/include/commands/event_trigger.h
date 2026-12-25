@@ -3,7 +3,7 @@
  * event_trigger.h
  *	  Declarations for command trigger handling.
  *
- * Portions Copyright (c) 1996-2021, PostgreSQL Global Development Group
+ * Portions Copyright (c) 1996-2023, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
  *
  * src/include/commands/event_trigger.h
@@ -29,14 +29,21 @@ typedef struct EventTriggerData
 	CommandTag	tag;
 } EventTriggerData;
 
+/*
+ * Reasons for relation rewrites.
+ *
+ * pg_event_trigger_table_rewrite_reason() uses these values, so make sure to
+ * update the documentation when changing this list.
+ */
 #define AT_REWRITE_ALTER_PERSISTENCE	0x01
 #define AT_REWRITE_DEFAULT_VAL			0x02
 #define AT_REWRITE_COLUMN_REWRITE		0x04
 #define AT_REWRITE_ACCESS_METHOD		0x08
-/* set if AOCS and only the AT_PASS_ADD_COL subcmd is populated */
-#define AT_REWRITE_NEW_COLUMNS_ONLY_AOCS	0x10
+/* set if AOCS and only the AT_PASS_ADD_COL or AT_PASS_ALTER_TYPE subcmd is populated */
+#define AT_REWRITE_NEW_COLUMNS_ONLY	 0x10
+#define AT_REWRITE_REWRITE_COLUMNS_ONLY 0x20
 /* set if we need to rewrite a table due to a relopt change. */
-#define AT_REWRITE_ALTER_RELOPTS			0x20
+#define AT_REWRITE_ALTER_RELOPTS			 0x40
 
 /*
  * EventTriggerData is the node type that is passed as fmgr "context" info

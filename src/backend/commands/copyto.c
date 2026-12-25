@@ -3,7 +3,7 @@
  * copyto.c
  *		COPY <table> TO file/program/client
  *
- * Portions Copyright (c) 1996-2021, PostgreSQL Global Development Group
+ * Portions Copyright (c) 1996-2023, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
  *
  *
@@ -38,6 +38,7 @@
 #include "libpq/pqformat.h"
 #include "mb/pg_wchar.h"
 #include "miscadmin.h"
+#include "nodes/makefuncs.h"
 #include "optimizer/optimizer.h"
 #include "pgstat.h"
 #include "rewrite/rewriteHandler.h"
@@ -50,6 +51,7 @@
 #include "utils/metrics_utils.h"
 #include "utils/partcache.h"
 #include "utils/rel.h"
+#include "utils/rls.h"
 #include "utils/snapmgr.h"
 
 #include "cdb/cdbdisp_query.h"
@@ -69,6 +71,8 @@ static void CopyAttributeOutText(CopyToState cstate, char *string);
 static void CopyAttributeOutCSV(CopyToState cstate, char *string,
 								bool use_quote, bool single_attr);
 static uint64 CopyToDispatch(CopyToState cstate);
+static CopyStmt *MakeDispatchCopyToStmt(Relation rel, List *attnamelist,
+										List *options);
 static void CopyToDispatchFlush(CopyToState cstate);
 static uint64 CopyTo(CopyToState cstate);
 static void CopySendChar(CopyToState cstate, char c);
@@ -200,14 +204,19 @@ void CopySendEndOfRow(CopyToState cstate)
 			(void) pq_putmessage('d', fe_msgbuf->data, fe_msgbuf->len);
 			break;
 		case COPY_CALLBACK:
-			/* we don't actually do the write here, we let the caller do it */
+			if (cstate->data_dest_cb)
+				cstate->data_dest_cb(fe_msgbuf->data, fe_msgbuf->len);
+			else
+			{
+				/* we don't actually do the write here, we let the caller do it */
 #ifndef WIN32
-			CopySendChar(cstate, '\n');
+				CopySendChar(cstate, '\n');
 #else
-			CopySendString(cstate, "\r\n");
+				CopySendString(cstate, "\r\n");
 #endif
-			return; /* don't want to reset msgbuf quite yet */
-
+				return; /* don't want to reset msgbuf quite yet */
+			}
+			break;
 	}
 
 	/* Update the progress */
@@ -247,6 +256,17 @@ CopySendInt16(CopyToState cstate, int16 val)
 
 /*
  * Setup CopyToState to read tuples from a table or a query for COPY TO.
+ *
+ * 'rel': Relation to be copied
+ * 'raw_query': Query whose results are to be copied
+ * 'queryRelId': OID of base relation to convert to a query (for RLS)
+ * 'filename': Name of server-local file to write, NULL for STDOUT
+ * 'is_program': true if 'filename' is program to execute
+ * 'data_dest_cb': Callback that processes the output data
+ * 'attnamelist': List of char *, columns to include. NIL selects all cols.
+ * 'options': List of DefElem. See copy_opt_item in gram.y for selections.
+ *
+ * Returns a CopyToState, to be passed to DoCopyTo() and related functions.
  */
 CopyToState
 BeginCopyTo(ParseState *pstate,
@@ -255,6 +275,7 @@ BeginCopyTo(ParseState *pstate,
 			Oid queryRelId,
 			const char *filename,
 			bool is_program,
+			copy_data_dest_cb data_dest_cb,
 			List *attnamelist,
 			List *options)
 {
@@ -323,6 +344,38 @@ BeginCopyTo(ParseState *pstate,
 	else
 		cstate->dispatch_mode = COPY_DIRECT;
 
+	/*
+	 * Cloudberry: CopyToDispatch() sends a COPY statement to the segments.
+	 * For SQL COPY, DoCopy() passes it in glob_copystmt.  A data_dest_cb
+	 * comes from an extension that calls BeginCopyTo() itself, and then
+	 * glob_copystmt is NULL, or left over from an earlier COPY.  In that
+	 * case, or whenever glob_copystmt is NULL, build the statement from our
+	 * arguments.
+	 */
+	if (cstate->dispatch_mode == COPY_DISPATCH)
+	{
+		if (data_dest_cb != NULL || glob_copystmt == NULL)
+		{
+			/*
+			 * DoCopy() turns a COPY of a table with row-level security into a
+			 * query before it gets here.  The segments can't do that: they
+			 * would each have to plan and run the query on their own.
+			 */
+			if (check_enable_rls(RelationGetRelid(rel), InvalidOid,
+								 false) == RLS_ENABLED)
+				ereport(ERROR,
+						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						 errmsg("cannot copy from table \"%s\" with row-level security",
+								RelationGetRelationName(rel)),
+						 errhint("Try the COPY (SELECT ...) TO variant.")));
+
+			cstate->dispatch_stmt = MakeDispatchCopyToStmt(rel, attnamelist,
+														   options);
+		}
+		else
+			cstate->dispatch_stmt = glob_copystmt;
+	}
+
 	if (cstate->opts.on_segment && Gp_role == GP_ROLE_DISPATCH)
 	{
 		/* in ON SEGMENT mode, we don't open anything on the dispatcher. */
@@ -331,6 +384,12 @@ BeginCopyTo(ParseState *pstate,
 			ereport(ERROR,
 					(errcode(ERRCODE_SYNTAX_ERROR),
 					 errmsg("STDOUT is not supported by 'COPY ON SEGMENT'")));
+	}
+	else if (data_dest_cb)
+	{
+		progress_vals[1] = PROGRESS_COPY_TYPE_CALLBACK;
+		cstate->copy_dest = COPY_CALLBACK;
+		cstate->data_dest_cb = data_dest_cb;
 	}
 	else if (pipe)
 	{
@@ -403,7 +462,6 @@ BeginCopyTo(ParseState *pstate,
 			}
 
 			// Increase buffer size to improve performance  (cmcdevitt)
-			/* GPDB_14_MERGE_FIXME: Ret value process. */
 			setvbuf(cstate->copy_file, NULL, _IOFBF, 393216); // 384 Kbytes
 
 			if (fstat(fileno(cstate->copy_file), &st))
@@ -460,7 +518,7 @@ EndCopyTo(CopyToState cstate, uint64 *processed)
 uint64
 DoCopyTo(CopyToState cstate)
 {
-	bool		pipe = (cstate->filename == NULL);
+	bool		pipe = (cstate->filename == NULL && cstate->data_dest_cb == NULL);
 	bool		fe_copy = (pipe && whereToSendOutput == DestRemote);
 	uint64		processed;
 
@@ -634,9 +692,9 @@ CopyOneRowTo(CopyToState cstate, TupleTableSlot *slot)
 	 * Finish off the row: write it to the destination, and update the count.
 	 * However, if we're in the context of a writable external table, we let
 	 * the caller do it - send the data to its local external source (see
-	 * external_insert() ).
+	 * external_insert() ).  That is COPY_CALLBACK without a data_dest_cb.
 	 */
-	if (cstate->copy_dest != COPY_CALLBACK)
+	if (cstate->copy_dest != COPY_CALLBACK || cstate->data_dest_cb != NULL)
 	{
 		CopySendEndOfRow(cstate);
 	}
@@ -1050,6 +1108,26 @@ CopyToDispatchFlush(CopyToState cstate)
 	resetStringInfo(fe_msgbuf);
 }
 
+/*
+ * Cloudberry: build the COPY TO statement that CopyToDispatch() sends to the
+ * segments, for a BeginCopyTo() caller that has no CopyStmt.  The segments
+ * send the rows of "rel" back to us, as for COPY ... TO STDOUT.
+ */
+static CopyStmt *
+MakeDispatchCopyToStmt(Relation rel, List *attnamelist, List *options)
+{
+	CopyStmt   *stmt = makeNode(CopyStmt);
+
+	stmt->relation =
+		makeRangeVar(get_namespace_name(RelationGetNamespace(rel)),
+					 pstrdup(RelationGetRelationName(rel)), -1);
+	stmt->attlist = copyObject(attnamelist);
+	stmt->is_from = false;
+	stmt->options = copyObject(options);
+
+	return stmt;
+}
+
 CopyIntoClause*
 MakeCopyIntoClause(CopyStmt *stmt)
 {
@@ -1147,9 +1225,9 @@ BeginCopy(ParseState *pstate,
 		 * function and is executed repeatedly.  (See also the same hack in
 		 * DECLARE CURSOR and PREPARE.)  XXX FIXME someday.
 		 */
-		rewritten = pg_analyze_and_rewrite(copyObject(raw_query),
-										   pstate->p_sourcetext, NULL, 0,
-										   NULL);
+		rewritten = pg_analyze_and_rewrite_fixedparams(copyObject(raw_query),
+													   pstate->p_sourcetext, NULL, 0,
+													   NULL);
 
 		/* check that we got back something we can work with */
 		if (rewritten == NIL)
@@ -1174,7 +1252,7 @@ BeginCopy(ParseState *pstate,
 				if (q->querySource == QSRC_NON_INSTEAD_RULE)
 					ereport(ERROR,
 							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-							 errmsg("DO ALSO rules are not supported for the COPY")));
+							 errmsg("DO ALSO rules are not supported for COPY")));
 			}
 
 			ereport(ERROR,
@@ -1196,7 +1274,11 @@ BeginCopy(ParseState *pstate,
 					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 					 errmsg("COPY (SELECT INTO) is not supported")));
 
-		Assert(query->utilityStmt == NULL);
+		/* The only other utility command we could see is NOTIFY */
+		if (query->utilityStmt != NULL)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("COPY query must not be a utility command")));
 
 		/*
 		 * Similarly the grammar doesn't enforce the presence of a RETURNING
@@ -1226,8 +1308,8 @@ BeginCopy(ParseState *pstate,
 		/*
 		 * With row level security and a user using "COPY relation TO", we
 		 * have to convert the "COPY relation TO" to a query-based COPY (eg:
-		 * "COPY (SELECT * FROM relation) TO"), to allow the rewriter to add
-		 * in any RLS clauses.
+		 * "COPY (SELECT * FROM ONLY relation) TO"), to allow the rewriter to
+		 * add in any RLS clauses.
 		 *
 		 * When this happens, we are passed in the relid of the originally
 		 * found relation (which we have locked).  As the planner will look up
@@ -1316,52 +1398,6 @@ BeginCopy(ParseState *pstate,
 						 errmsg("FORCE_QUOTE column \"%s\" not referenced by COPY",
 								NameStr(attr->attname))));
 			cstate->opts.force_quote_flags[attnum - 1] = true;
-		}
-	}
-
-	/* Convert FORCE_NOT_NULL name list to per-column flags, check validity */
-	cstate->opts.force_notnull_flags = (bool *) palloc0(num_phys_attrs * sizeof(bool));
-	if (cstate->opts.force_notnull)
-	{
-		List	   *attnums;
-		ListCell   *cur;
-
-		attnums = CopyGetAttnums(tupDesc, cstate->rel, cstate->opts.force_notnull);
-
-		foreach(cur, attnums)
-		{
-			int			attnum = lfirst_int(cur);
-			Form_pg_attribute attr = TupleDescAttr(tupDesc, attnum - 1);
-
-			if (!list_member_int(cstate->attnumlist, attnum))
-				ereport(ERROR,
-						(errcode(ERRCODE_INVALID_COLUMN_REFERENCE),
-						 errmsg("FORCE_NOT_NULL column \"%s\" not referenced by COPY",
-								NameStr(attr->attname))));
-			cstate->opts.force_notnull_flags[attnum - 1] = true;
-		}
-	}
-
-	/* Convert FORCE_NULL name list to per-column flags, check validity */
-	cstate->opts.force_null_flags = (bool *) palloc0(num_phys_attrs * sizeof(bool));
-	if (cstate->opts.force_null)
-	{
-		List	   *attnums;
-		ListCell   *cur;
-
-		attnums = CopyGetAttnums(tupDesc, cstate->rel, cstate->opts.force_null);
-
-		foreach(cur, attnums)
-		{
-			int			attnum = lfirst_int(cur);
-			Form_pg_attribute attr = TupleDescAttr(tupDesc, attnum - 1);
-
-			if (!list_member_int(cstate->attnumlist, attnum))
-				ereport(ERROR,
-						(errcode(ERRCODE_INVALID_COLUMN_REFERENCE),
-						 errmsg("FORCE_NULL column \"%s\" not referenced by COPY",
-								NameStr(attr->attname))));
-			cstate->opts.force_null_flags[attnum - 1] = true;
 		}
 	}
 
@@ -1473,7 +1509,6 @@ BeginCopyToOnSegment(QueryDesc *queryDesc)
 							errmsg("could not open file \"%s\" for writing: %m", filename)));
 
 		// Increase buffer size to improve performance  (cmcdevitt)
-		/* GPDB_14_MERGE_FIXME: Ret value process. */
 		setvbuf(cstate->copy_file, NULL, _IOFBF, 393216); // 384 Kbytes
 
 		fstat(fileno(cstate->copy_file), &st);
@@ -1549,8 +1584,11 @@ BeginCopyToOnSegment(QueryDesc *queryDesc)
 
 				colname = NameStr(attr->attname);
 
-				CopyAttributeOutCSV(cstate, colname, false,
-									list_length(cstate->attnumlist) == 1);
+				if (cstate->opts.csv_mode)
+					CopyAttributeOutCSV(cstate, colname, false,
+										list_length(cstate->attnumlist) == 1);
+				else
+					CopyAttributeOutText(cstate, colname);
 			}
 
 			CopySendEndOfRow(cstate);
@@ -1641,7 +1679,7 @@ void EndCopyToOnSegment(CopyToState cstate)
 static uint64
 CopyToDispatch(CopyToState cstate)
 {
-	CopyStmt   *stmt = glob_copystmt;
+	CopyStmt   *stmt = cstate->dispatch_stmt;
 	TupleDesc	tupDesc;
 	int			num_phys_attrs;
 	int			attr_count;
@@ -1660,6 +1698,18 @@ CopyToDispatch(CopyToState cstate)
 
 	cdbCopy = makeCdbCopyTo(cstate);
 
+	/*
+	 * A callback gets one row per call, so fetch the rows one by one.  As in
+	 * CopyOneRowTo(), it runs in a context that we reset once per row.
+	 */
+	if (cstate->copy_dest == COPY_CALLBACK)
+	{
+		cdbCopy->copy_out_one_row = true;
+		cstate->rowcontext = AllocSetContextCreate(cstate->copycontext,
+												   "COPY TO",
+												   ALLOCSET_DEFAULT_SIZES);
+	}
+
 	/* XXX: lock all partitions */
 
 	/*
@@ -1676,6 +1726,7 @@ CopyToDispatch(CopyToState cstate)
 	PG_TRY();
 	{
 		bool		done;
+		bool		cancel_sent = false;
 
 		cdbCopyStart(cdbCopy, stmt, cstate->file_encoding);
 
@@ -1726,8 +1777,11 @@ CopyToDispatch(CopyToState cstate)
 
 				colname = NameStr(attr->attname);
 
-				CopyAttributeOutCSV(cstate, colname, false,
-									list_length(cstate->attnumlist) == 1);
+				if (cstate->opts.csv_mode)
+					CopyAttributeOutCSV(cstate, colname, false,
+										list_length(cstate->attnumlist) == 1);
+				else
+					CopyAttributeOutText(cstate, colname);
 			}
 
 			/* add a newline and flush the data */
@@ -1743,11 +1797,45 @@ CopyToDispatch(CopyToState cstate)
 		{
 			bool		copy_cancel = (QueryCancelPending ? true : false);
 
+			/*
+			 * Cloudberry: in one-row mode we come here once per row, so ask
+			 * the segments to cancel only once, not once per row.
+			 */
+			if (cdbCopy->copy_out_one_row)
+			{
+				if (cancel_sent)
+					copy_cancel = false;
+				else if (copy_cancel)
+					cancel_sent = true;
+			}
+
 			/* get a chunk of data rows from the QE's */
 			done = cdbCopyGetData(cdbCopy, copy_cancel, &processed);
 
 			/* send the chunk of data rows to destination (file or stdout) */
-			if (cdbCopy->copy_out_buf.len > 0) /* conditional is important! */
+			if (cdbCopy->copy_out_buf.len > 0 &&
+				cstate->copy_dest == COPY_CALLBACK)
+			{
+				/*
+				 * Cloudberry: the buffer holds one row.  A segment ends each
+				 * text or CSV row with a newline, which a callback doesn't
+				 * get: strip it, then let CopySendEndOfRow() call the
+				 * callback.
+				 */
+				int			len = cdbCopy->copy_out_buf.len;
+				MemoryContext oldcontext;
+
+				if (!cstate->opts.binary &&
+					cdbCopy->copy_out_buf.data[len - 1] == '\n')
+					len--;
+
+				MemoryContextReset(cstate->rowcontext);
+				oldcontext = MemoryContextSwitchTo(cstate->rowcontext);
+				CopySendData(cstate, cdbCopy->copy_out_buf.data, len);
+				CopySendEndOfRow(cstate);
+				MemoryContextSwitchTo(oldcontext);
+			}
+			else if (cdbCopy->copy_out_buf.len > 0) /* conditional is important! */
 			{
 				/*
 				 * in the dispatcher we receive chunks of whole rows with row endings.
@@ -1885,6 +1973,8 @@ CopyToDispatchDirectoryTable(CopyToState cstate)
 
 /*
  * Copy from relation or query TO file.
+ *
+ * Returns the number of rows processed.
  */
 static uint64
 CopyTo(CopyToState cstate)
@@ -1984,8 +2074,11 @@ CopyTo(CopyToState cstate)
 
 				colname = NameStr(TupleDescAttr(tupDesc, attnum - 1)->attname);
 
-				CopyAttributeOutCSV(cstate, colname, false,
-									list_length(cstate->attnumlist) == 1);
+				if (cstate->opts.csv_mode)
+					CopyAttributeOutCSV(cstate, colname, false,
+										list_length(cstate->attnumlist) == 1);
+				else
+					CopyAttributeOutText(cstate, colname);
 			}
 
 			CopySendEndOfRow(cstate);
@@ -2027,7 +2120,7 @@ CopyTo(CopyToState cstate)
 		Assert(Gp_role != GP_ROLE_EXECUTE);
 
 		/* run the plan --- the dest receiver will send tuples */
-		ExecutorRun(cstate->queryDesc, ForwardScanDirection, 0L, true);
+		ExecutorRun(cstate->queryDesc, ForwardScanDirection, 0, true);
 		processed = ((DR_copy *) cstate->queryDesc->dest)->processed;
 	}
 
@@ -2386,7 +2479,6 @@ BeginCopyToDirectoryTable(ParseState *pstate,
 			}
 
 			// Increase buffer size to improve performance  (cmcdevitt)
-			/* GPDB_14_MERGE_FIXME: Ret value process. */
 			setvbuf(cstate->copy_file, NULL, _IOFBF, 393216);	// 384 Kbytes
 
 			if (fstat(fileno(cstate->copy_file), &st))
@@ -2413,3 +2505,11 @@ BeginCopyToDirectoryTable(ParseState *pstate,
 	return cstate;
 }
 
+/*
+ * Send text representation of one attribute, with conversion and escaping
+ */
+#define DUMPSOFAR() \
+	do { \
+		if (ptr > start) \
+			CopySendData(cstate, start, ptr - start); \
+	} while (0)

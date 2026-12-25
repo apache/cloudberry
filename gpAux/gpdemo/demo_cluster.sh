@@ -116,7 +116,7 @@ checkDemoConfig(){
 cleanDemo(){
 
     ##
-    ## Attempt to bring down using GPDB cluster instance using gpstop
+    ## Attempt to bring down using Cloudberry cluster instance using gpstop
     ##
 
     (export COORDINATOR_DATA_DIRECTORY=$QDDIR/${SEG_PREFIX}-1;
@@ -314,8 +314,13 @@ cat >> $CLUSTER_CONFIG <<-EOF
 	
 	COORDINATOR_PORT=${COORDINATOR_DEMO_PORT}
 	
-	# Shell to use to execute commands on all hosts
-	TRUSTED_SHELL="$(dirname "$0")/lalshell"
+	# Shell to use to execute commands on all hosts. gpinitsystem sources this
+	# file from whatever directory it runs in, so the path has to be absolute;
+	# \$(dirname \$0) on its own is relative whenever this script was invoked by
+	# a relative path. Resolve the directory holding lalshell -- the one this
+	# script lives in -- and quote it so a path containing whitespace survives
+	# being sourced.
+	TRUSTED_SHELL="$(CDPATH= cd "$(dirname "$0")" && pwd)/lalshell"
 	
 	ENCODING=UNICODE
 EOF
@@ -448,20 +453,30 @@ echo "gpinitsystem returned: ${RETURN}"
 echo "========================================"
 echo ""
 
-if [ "$enable_gpfdist" = "yes" ] && [ "$with_openssl" = "yes" ]; then
+if [ "$enable_gpfdist" = "yes" ] && [ "$with_ssl" = "openssl" ]; then
 	echo "======================================================================"
-	echo "Generating SSL certificates for gpfdists:"
+	echo -n "Generating SSL certificates for gpfdists (see generate_certs.log): "
+	if ./generate_certs.sh >> generate_certs.log 2>&1; then
+		echo "done"
+	else
+		echo "failed"
+		echo "======================================================================"
+		echo "ERROR: certificate generation failed; see $(pwd)/generate_certs.log" >&2
+		echo "The cluster was initialized and is still running, but gpdemo-env.sh was not written." >&2
+		echo "Fix the problem, run 'make destroy-demo-cluster' in $(pwd), then recreate it." >&2
+		exit 1
+	fi
 	echo "======================================================================"
 	echo ""
-
-	./generate_certs.sh >> generate_certs.log
 
 	cp -r certificate/gpfdists $QDDIR/$SEG_PREFIX-1/
 
 	for (( i=1; i<=$NUM_PRIMARY_MIRROR_PAIRS; i++ ))
 	do
 		cp -r certificate/gpfdists $DATADIRS/dbfast$i/${SEG_PREFIX}$((i-1))/
-		cp -r certificate/gpfdists $DATADIRS/dbfast_mirror$i/${SEG_PREFIX}$((i-1))/
+		if [ "${WITH_MIRRORS}" == "true" ]; then
+			cp -r certificate/gpfdists $DATADIRS/dbfast_mirror$i/${SEG_PREFIX}$((i-1))/
+		fi
 	done
 	echo ""
 fi

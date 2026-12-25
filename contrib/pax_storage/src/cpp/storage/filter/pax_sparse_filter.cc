@@ -876,12 +876,11 @@ bool PaxSparseFilter::ExecOpNode(PaxSparseExecContext *exec_ctx,
     // if not match (ex. 11 > 42), current should return true
     // if match (ex. 11 < 42), current should return true
     return DatumGetBool(matches);
-  } else {  // should not more case
-    Assert(false);
+  } else {
+    // Sparse statistics cannot evaluate comparisons with unsupported
+    // expression results. Leave those rows for the executor to check.
+    return true;
   }
-
-  // should not be here
-  return true;
 }
 
 bool PaxSparseFilter::ExecConstNode(PaxSparseExecContext *exec_ctx,
@@ -1071,7 +1070,12 @@ bool PaxSparseFilter::ExecInNode(PaxSparseExecContext *exec_ctx,
     return no_filter;
   }
 
-  Assert(lctx_copy.from_node == VarType && rctx_copy.from_node == ConstType);
+  // Optimizers can fold an IN expression over a NOT NULL column to constants.
+  // Sparse statistics cannot safely prune such a clause, so let the executor
+  // evaluate it instead.
+  if (lctx_copy.from_node != VarType || rctx_copy.from_node != ConstType) {
+    return true;
+  }
 
   column_index = lctx_copy.var_value.attrno - 1;
   attr = CheckAndGetAttr(column_index, lctx_copy.provider, lctx_copy.desc,

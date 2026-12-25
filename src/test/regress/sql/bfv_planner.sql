@@ -468,6 +468,156 @@ drop table t2_issue_593;
 drop table t3_issue_593;
 drop table t4_issue_593;
 
+--
+-- test https://github.com/apache/cloudberry/issues/1950
+-- A pushed-down OR of an outer-side IS NOT NULL and a range condition on the
+-- nullable side yielded a join selectivity slightly above 1.0 and tripped an
+-- assertion in adjust_selectivity_for_nulltest().
+--
+CREATE TABLE t1_issue_1950(c0 inet) DISTRIBUTED BY (c0);
+CREATE TABLE t2_issue_1950(c0 inet) DISTRIBUTED BY (c0);
+INSERT INTO t2_issue_1950 VALUES ('88.147.138.141'), ('76.163.212.11'), ('214.10.65.144');
+ANALYZE t1_issue_1950, t2_issue_1950;
+SELECT COUNT(*) FROM ONLY t1_issue_1950 LEFT OUTER JOIN t2_issue_1950 ON true
+WHERE (t1_issue_1950.c0 IS NOT NULL)
+   OR (t2_issue_1950.c0 BETWEEN SYMMETRIC '75.175.243.19' AND '230.9.216.68');
+
+drop table t1_issue_1950;
+drop table t2_issue_1950;
+
+-- Result of query with subquery which contains window function must be correct
+-- start_ignore
+DROP TABLE IF EXISTS t1_issue_2047, t2_issue_2047, t_out, t_in;
+-- end_ignore
+CREATE TEMP TABLE t1_issue_2047 AS SELECT 4 a, 1 b DISTRIBUTED BY (a);
+CREATE TEMP TABLE t2_issue_2047 AS SELECT v.a FROM (VALUES (1), (1), (2)) AS v(a) DISTRIBUTED BY (a);
+ANALYZE t1_issue_2047, t2_issue_2047;
+
+SELECT * FROM t1_issue_2047
+WHERE t1_issue_2047.a > (
+   SELECT SUM(t2_issue_2047.a) + COUNT(*) OVER ()
+   FROM t2_issue_2047
+   WHERE t2_issue_2047.a = t1_issue_2047.b);
+
+
+CREATE TEMP TABLE t_out AS SELECT 1 a, 2 b DISTRIBUTED BY (b);
+CREATE TEMP TABLE t_in AS SELECT v.a FROM (VALUES (1),(1),(2)) v(a) DISTRIBUTED BY (a);
+ANALYZE t_out, t_in;
+
+-- Orca should be able to plan the following queries
+SET optimizer_trace_fallback = on;
+
+SELECT * FROM t_out
+WHERE t_out.b IN (SELECT count(*) OVER () FROM t_in WHERE t_in.a = t_out.a);
+
+SELECT * FROM t_out
+WHERE t_out.b IN (SELECT count(*) OVER () FROM t_in WHERE t_in.a = t_out.a)
+   OR t_out.a = 5;
+
+SELECT t_out.b IN (SELECT count(*) OVER () FROM t_in WHERE t_in.a = t_out.a)
+FROM t_out;
+
+SELECT * FROM t_out
+WHERE EXISTS (SELECT 1 FROM (SELECT count(*) OVER () c FROM t_in
+                             WHERE t_in.a = t_out.a) s
+              WHERE s.c = t_out.b);
+
+SELECT * FROM t_out
+WHERE NOT EXISTS (SELECT 1 FROM (SELECT count(*) OVER () c FROM t_in
+                                 WHERE t_in.a = t_out.a) s
+                  WHERE s.c = t_out.b);
+
+SELECT * FROM t_out
+WHERE t_out.b = (SELECT max(c) FROM (SELECT count(*) OVER () c FROM t_in
+                                     WHERE t_in.a = t_out.a) s);
+
+SELECT (SELECT max(c) FROM (SELECT count(*) OVER () c FROM t_in
+                            WHERE t_in.a = t_out.a) s)
+FROM t_out;
+
+RESET optimizer_trace_fallback;
+
+
+--Split Update should be used when partition key is updated and expand is in progress
+--start_ignore
+create extension if not exists gp_debug_numsegments;
+drop table if exists t_part, t_part_expr, t_part_attach, t;
+--end_ignore
+select gp_debug_set_create_table_default_numsegments(2);
+
+create table t_part (a int, b int, c int, d int)
+distributed by (a)
+partition by range (b)
+subpartition by list (c)
+subpartition template (
+    subpartition sp1 values (1),
+    subpartition sp2 values (2)
+)
+(start (0) end (20) every (10));
+
+insert into t_part select i, 5, 1, 1 from generate_series(1, 20) i;
+alter table t_part expand partition prepare;
+
+alter table t_part_1_prt_2_2_prt_sp2 set with (REORGANIZE = TRUE) distributed by (a);
+
+explain (costs off) update t_part set b = 15, c = 2;
+explain (costs off) update t_part set b = 15;
+explain (costs off) update t_part set c = 2;
+explain (costs off) update t_part set d = 2;
+update t_part set b = 15, c = 2;
+
+-- Expression-based partition key
+create table t_part_expr (a int, b int, c int)
+distributed by (a)
+partition by range ((b + 1));
+
+create table t_part_expr_p1 partition of t_part_expr for values from (0) to (10);
+create table t_part_expr_p2 partition of t_part_expr for values from (10) to (20);
+
+insert into t_part_expr select i, 5, 1 from generate_series(1, 20) i;
+alter table t_part_expr expand partition prepare;
+alter table t_part_expr_p2 set with (REORGANIZE = TRUE) distributed by (a);
+
+explain (costs off) update t_part_expr set c = 2;
+explain (costs off) update t_part_expr set b = 15;
+update t_part_expr set b = 15;
+
+-- Subpartition with different physical column order after ATTACH PARTITION
+create table t_part_attach (a int, b int, c int, d int)
+distributed by (a)
+partition by range (b);
+
+create table t_part_attach_p1 partition of t_part_attach for values from (0) to (10);
+
+create table t_part_attach_p2 (d int, c int, b int, a int)
+distributed by (a)
+partition by list (c);
+
+create table t_part_attach_p2_sp1 partition of t_part_attach_p2 for values in (1);
+create table t_part_attach_p2_sp2 partition of t_part_attach_p2 for values in (2);
+alter table t_part_attach attach partition t_part_attach_p2 for values from (10) to (20);
+
+insert into t_part_attach select i, 15, 1, 1 from generate_series(1, 20) i;
+alter table t_part_attach expand partition prepare;
+alter table t_part_attach_p2_sp2 set with (REORGANIZE = TRUE) distributed by (a);
+
+explain (costs off) update t_part_attach set c = 2;
+explain (costs off) update t_part_attach set d = 2;
+update t_part_attach set c = 2;
+
+select gp_debug_set_create_table_default_numsegments(3);
+
+create table t as select generate_series(1, 20) a distributed by (a);
+select count(*) from t_part_1_prt_2_2_prt_sp2 join t using (a);
+select count(*) from t_part_expr_p2 join t using (a);
+select count(*) from t_part_attach_p2_sp2 join t using (a);
+
+--cleanup
+select gp_debug_reset_create_table_default_numsegments();
+drop extension gp_debug_numsegments;
+drop table t_part, t_part_expr, t_part_attach, t;
+
+
 -- start_ignore
 drop table if exists bfv_planner_x;
 drop table if exists testbadsql;

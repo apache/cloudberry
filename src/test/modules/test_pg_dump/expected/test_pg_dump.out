@@ -92,3 +92,15 @@ ALTER EXTENSION test_pg_dump DROP SERVER s0;
 ALTER EXTENSION test_pg_dump DROP TABLE test_pg_dump_t1;
 ALTER EXTENSION test_pg_dump DROP TYPE test_pg_dump_e1;
 ALTER EXTENSION test_pg_dump DROP VIEW test_pg_dump_v1;
+DROP OWNED BY regress_dump_test_role RESTRICT;
+DROP ROLE regress_dump_test_role;
+DROP EXTENSION test_pg_dump;
+-- shouldn't be anything left in pg_init_privs
+-- Cloudberry: each database has the gp_toolkit extension, whose objects have
+-- entries here too, so look only for entries of objects that are gone.
+SELECT * FROM pg_init_privs WHERE privtype = 'e'
+  AND pg_describe_object(classoid, objoid, objsubid) IS NULL;
+ objoid | classoid | objsubid | privtype | initprivs 
+--------+----------+----------+----------+-----------
+(0 rows)
+

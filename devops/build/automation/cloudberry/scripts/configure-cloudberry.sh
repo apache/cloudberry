@@ -30,11 +30,10 @@
 # Configuration Features:
 #   - Cloud Storage Integration (gpcloud)
 #   - IC Proxy Support
-#   - MapReduce Processing
 #   - Oracle Compatibility (orafce)
 #   - ORCA Query Optimizer
+#   - Anser Runtime Filters (opt-in, ENABLE_ANSER=true)
 #   - PAX Access Method
-#   - PXF External Table Access
 #   - Test Automation Support (tap-tests)
 #
 # System Integration:
@@ -58,7 +57,6 @@
 #
 #                 When true, enables:
 #                   --enable-debug
-#                   --enable-profiling
 #                   --enable-cassert
 #                   --enable-debug-extensions
 #
@@ -67,6 +65,12 @@
 #
 #                 When true, add option:
 #                   --with-mdblocales
+#
+#   ENABLE_LLVM - Build the LLVM JIT (true/false, defaults to false).
+#                 Needs LLVM and clang.
+#
+#                 When true, add option:
+#                   --with-llvm
 #
 # Prerequisites:
 #   - System dependencies must be installed:
@@ -121,7 +125,12 @@ log_section "Initial Setup"
 execute_cmd sudo rm -rf ${BUILD_DESTINATION} || exit 2
 execute_cmd sudo chmod a+w /usr/local || exit 2
 execute_cmd sudo mkdir -p ${BUILD_DESTINATION}/lib || exit 2
-if [[ "$OS_ID" == "rocky" && "$OS_VERSION" =~ ^(8|9|10) ]]; then
+# Xerces-C is built from source into /usr/local/xerces-c by the build
+# images and shipped in ${BUILD_DESTINATION}/lib.  Copy it whenever it is
+# there: --with-includes below picks up its headers, so linking against
+# any other Xerces-C would fail.
+if [[ ("$OS_ID" == "rocky" && "$OS_VERSION" =~ ^(8|9|10)) ||
+      -f /usr/local/xerces-c/lib/libxerces-c-3.3.so ]]; then
     execute_cmd sudo cp /usr/local/xerces-c/lib/libxerces-c.so \
                 /usr/local/xerces-c/lib/libxerces-c-3.3.so \
                 ${BUILD_DESTINATION}/lib || exit 3
@@ -139,7 +148,6 @@ CONFIGURE_DEBUG_OPTS=""
 
 if [ "${ENABLE_DEBUG:-false}" = "true" ]; then
     CONFIGURE_DEBUG_OPTS="--enable-debug \
-                          --enable-profiling \
                           --enable-cassert \
                           --enable-debug-extensions"
 fi
@@ -149,19 +157,33 @@ if [ "${ENABLE_MDBLOCALES:-false}" = "true" ]; then
     CONFIGURE_MDBLOCALES_OPTS="--with-mdblocales"
 fi
 
+# Anser is opt-in at configure time, and stays opt-in here: passing
+# --with-anser unconditionally would put it into every release artifact, which
+# is the opposite of what the configure default says.  The ic-anser CI job does
+# not need it -- gpcontrib/anser's installcheck-with-install builds, installs
+# and preloads the extension itself.
+CONFIGURE_ANSER_OPTS=""
+if [ "${ENABLE_ANSER:-false}" = "true" ]; then
+    CONFIGURE_ANSER_OPTS="--with-anser"
+fi
+
+CONFIGURE_LLVM_OPTS=""
+if [ "${ENABLE_LLVM:-false}" = "true" ]; then
+    CONFIGURE_LLVM_OPTS="--with-llvm"
+fi
+
 # Configure build
 log_section "Configure"
 execute_cmd ./configure --prefix=${BUILD_DESTINATION} \
             --disable-external-fts \
             --enable-gpcloud \
             --enable-ic-proxy \
-            --enable-mapreduce \
             --enable-orafce \
             --enable-orca \
             --enable-pax \
-            --disable-pxf \
             --enable-tap-tests \
             ${CONFIGURE_DEBUG_OPTS} \
+            ${CONFIGURE_ANSER_OPTS} \
             --with-diskquota \
             --with-gp-stats-collector \
             --with-gssapi \
@@ -169,6 +191,7 @@ execute_cmd ./configure --prefix=${BUILD_DESTINATION} \
             --with-libxml \
             --with-lz4 \
             --with-openssl \
+            --with-zstd \
             --with-pam \
             --with-perl \
             --with-pgport=5432 \
@@ -178,13 +201,14 @@ execute_cmd ./configure --prefix=${BUILD_DESTINATION} \
             --with-openssl \
             --with-uuid=e2fs \
             ${CONFIGURE_MDBLOCALES_OPTS} \
+            ${CONFIGURE_LLVM_OPTS} \
             --with-includes=/usr/local/xerces-c/include \
             --with-libraries=${BUILD_DESTINATION}/lib || exit 4
 log_section_end "Configure"
 
 # Capture version information
 log_section "Version Information"
-execute_cmd ag "GP_VERSION | GP_VERSION_NUM | PG_VERSION | PG_VERSION_NUM | PG_VERSION_STR" src/include/pg_config.h
+execute_cmd grep -E "GP_VERSION|GP_VERSION_NUM|PG_VERSION|PG_VERSION_NUM|PG_VERSION_STR" src/include/pg_config.h || true
 log_section_end "Version Information"
 
 # Log completion

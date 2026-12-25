@@ -10,6 +10,7 @@ import copy
 import datetime
 import os
 import random
+import re
 import sys
 import json
 import shutil
@@ -95,7 +96,7 @@ Remaining TODO items:
 
 _usage = """[-f hosts_file]
 
-gpexpand -i input_file [-B batch_size] [-t segment_tar_dir] [-S]
+gpexpand -i input_file [-B batch_size] [-M shutdown_mode] [-t segment_tar_dir] [-S]
 
 gpexpand [-d duration[hh][:mm[:ss]] | [-e 'YYYY-MM-DD hh:mm:ss']]
          [-a] [-n parallel_processes]
@@ -137,6 +138,9 @@ def parseargs():
                       help='Expansion configuration batch size. Valid values are 1-%d' % MAX_BATCH_SIZE)
     parser.add_option('-n', '--parallel', type="int", default=1, metavar="<parallel_processes>",
                       help='number of tables to expand at a time. Valid values are 1-%d.' % MAX_PARALLEL_EXPANDS)
+    parser.add_option('-M', '--mode', type='choice', choices=['fast', 'immediate', 'smart'],
+                      default='smart', metavar='smart|fast|immediate',
+                      help='shutdown mode for newly initialized segments.')
     parser.add_option('-v', '--verbose', action='store_true',
                       help='debug output.')
     parser.add_option('-S', '--simple-progress', action='store_true',
@@ -588,6 +592,7 @@ class SegmentTemplate:
     def __init__(self, logger, statusLogger, pool,
                  gparray, coordinatorDataDirectory,
                  dburl, conn, tempDir, batch_size, is_hba_hostnames,
+                 shutdown_mode,
                  segTarDir='.', schemaTarFile='gpexpand_schema.tar'):
         self.logger = logger
         self.statusLogger = statusLogger
@@ -595,6 +600,7 @@ class SegmentTemplate:
         self.gparray = gparray
         self.tempDir = tempDir
         self.batch_size = batch_size
+        self.shutdown_mode = shutdown_mode
         self.dburl = dburl
         self.conn = conn
         self.coordinatorDataDirectory = coordinatorDataDirectory
@@ -808,7 +814,7 @@ class SegmentTemplate:
             segStopCmd = SegmentStop(
                 name="Stopping new segment dbid %s on host %s." % (str(seg.getSegmentDbId), seg.getSegmentHostName())
                 , dataDir=seg.getSegmentDataDirectory()
-                , mode='smart'
+                , mode=self.shutdown_mode
                 , nowait=False
                 , ctxt=REMOTE
                 , remoteHost=seg.getSegmentHostName()
@@ -845,6 +851,24 @@ class SegmentTemplate:
         # Now update the primary's hba config with the corresponding primary
         # and mirror information
         update_pg_hba_on_segments(self.gparray, self.isHbaHostnames, self.batch_size, expanded_host_content)
+
+        new_segments = self.gparray.getExpansionSegDbList()
+        chmod_commands_by_host = defaultdict(list)
+
+        for seg in new_segments:
+            if seg.isSegmentMirror():
+                continue
+            datadir = seg.getSegmentDataDirectory()
+            hostname = seg.getSegmentHostName()
+            chmod_commands_by_host[hostname].append("chmod 0750 '%s'" % datadir)
+
+        for host, commands in chmod_commands_by_host.items():
+            if commands:
+                self.pool.addCommand(Command(name='gpexpand fix permissions on %s' % host,
+                                 cmdStr=" && ".join(commands), ctxt=REMOTE, remoteHost=host))
+
+        self.pool.join()
+        self.pool.check_results()
 
         self._start_new_primary_segments()
         self._stop_new_primary_segments()
@@ -1121,17 +1145,19 @@ class gpexpand:
         tblspc_info = {}
 
         for oid in tblspc_oids:
-            if oid not in tblspc_oid_names:
+            if int(oid) not in tblspc_oid_names:
                 continue
             location = os.path.dirname(os.readlink(os.path.join(coordinator_tblspc_dir,
                                                                 oid)))
             tblspc_info[oid] = {"location": location,
                                 "name": tblspc_oid_names[int(oid)]}
 
+        valid_oids = [oid for oid in tblspc_oids if oid in tblspc_info]
+
         with open(filename, 'w') as f:
             names = "|".join([tblspc_info[oid]["name"]
-                              for oid in tblspc_oids])
-            oids = "|".join(tblspc_oids)
+                              for oid in valid_oids])
+            oids = "|".join(valid_oids)
             headline = "tableSpaceNameOrders={names}".format(names=names)
             secline = "tableSpaceOidOrders={oids}".format(oids=oids)
             print(headline, file=f)
@@ -1141,7 +1167,7 @@ class gpexpand:
                 if db.isSegmentPrimary():
                     tmpStr = "{dbid}|{locations}"
                     locations = "|".join([tblspc_info[oid]["location"]
-                                          for oid in tblspc_oids])
+                                          for oid in valid_oids])
                     print(tmpStr.format(dbid=db.getSegmentDbId(),
                                              locations=locations), file=f)
 
@@ -1241,7 +1267,7 @@ class gpexpand:
         tblspc_oid_names = self.get_tablespace_oid_names()
         flag = False
         for oid in tblspc_oids:
-            if oid in tblspc_oid_names:
+            if int(oid) in tblspc_oid_names:
                 flag = True
         if not flag:
             return None
@@ -1312,7 +1338,8 @@ class gpexpand:
                                            tempDir=self.tempDir,
                                            segTarDir=self.options.tardir,
                                            batch_size=self.options.batch_size,
-                                           is_hba_hostnames=self.options.hba_hostnames)
+                                           is_hba_hostnames=self.options.hba_hostnames,
+                                           shutdown_mode=self.options.mode)
         try:
             self.segTemplate.build_segment_template(newTableSpaceInfo)
             self.segTemplate.build_new_segments()
@@ -1377,7 +1404,7 @@ class gpexpand:
         dbconn.execSQL(self.conn, "CHECKPOINT")
         self.conn.close()
 
-        # increase expand version 
+        # increase expand version
         self.conn = dbconn.connect(self.dburl, utility=True, encoding='UTF8')
         dbconn.execSQL(self.conn, "select gp_expand_bump_version()")
         self.conn.close()
@@ -1448,7 +1475,21 @@ class gpexpand:
         """
         delete_statements = ["delete from pg_catalog.%s" % tab for tab in COORDINATOR_ONLY_TABLES_MAPPED]
         truncate_statements = ["truncate pg_catalog.%s" % tab for tab in COORDINATOR_ONLY_TABLES_NON_MAPPED]
-        statements = delete_statements + truncate_statements
+        """
+        The new segments are copies of the coordinator, so they also have the
+        pg_depend and pg_shdepend entries of the objects in those tables, such
+        as gp_matview_aux -> pg_class or the owner of an event trigger. Remove
+        them too, otherwise dropping the referenced object on a new segment
+        looks up an object that no longer exists there and fails.
+        """
+        classids = ", ".join("'pg_catalog.%s'::regclass" % tab
+                             for tab in COORDINATOR_ONLY_TABLES_MAPPED + COORDINATOR_ONLY_TABLES_NON_MAPPED)
+        depend_statements = [
+            "delete from pg_catalog.pg_depend where classid in (%s)" % classids,
+            "delete from pg_catalog.pg_shdepend where classid in (%s) and dbid = "
+            "(select oid from pg_catalog.pg_database where datname = current_database())" % classids,
+        ]
+        statements = delete_statements + truncate_statements + depend_statements
         """
           Connect to each database in the new segments, and clean up the catalog tables.
         """
@@ -1728,7 +1769,7 @@ WHERE
             FROM
                 pg_inherits a,
                 pg_partitioned_table b,
-                pg_class c, 
+                pg_class c,
                 pg_class d,
                 pg_namespace n
             WHERE
@@ -1969,6 +2010,61 @@ WHERE
         else:
             self.logger.info("Heap checksum setting consistent across cluster")
 
+    def validate_icproxy_addr(self, inputFileEntryList):
+        """
+        If we are in icproxy mode: the proxy addresses of newly added segments are still empty after
+        expansion. It will cause queries to hang forever.
+        So, we have to check if the user have already set gp_interconnect_proxy_addresses before.
+        And prompt user to set a proper value via gpconfig before expansion.
+        """
+
+        # get GUC value
+        # Cloudberry: gp_interconnect_proxy_addresses exists only in builds
+        # with --enable-ic-proxy.  Without it there is nothing to check.
+        sql = "SELECT pg_catalog.current_setting('gp_interconnect_proxy_addresses', true);"
+        conn = dbconn.connect(self.dburl, encoding='UTF8')
+        try:
+            icproxy_addresses_string = dbconn.queryRow(conn, sql)[0]
+            if icproxy_addresses_string is None:
+                self.logger.debug("gp_interconnect_proxy_addresses does not exist, skipping the ICProxy address check")
+                return
+            icproxy_addresses_string = icproxy_addresses_string.strip()
+            sql = "show gp_interconnect_type;"
+            ic_type = dbconn.queryRow(conn, sql)[0].strip()
+        finally:
+            conn.close()
+
+        # check if newly added dbid exists in gp_interconnect_proxy_addresses
+        need_prompt = False
+        new_addresses_string = icproxy_addresses_string
+        if icproxy_addresses_string:
+            self.logger.info("ICProxy addresses has been set to: %s, start to checking if it contains newly added segs", icproxy_addresses_string)
+
+            dbid_set = set()
+            # icproxy_addresses_string example: 1:-1:gpdb:1432,2:0:gpdb:2000,3:1:gpdb:2001
+            for addr in icproxy_addresses_string.split(','):
+                db_id, content_id, host, port = addr.split(':')
+                dbid_set.add(db_id)
+
+            for seg in inputFileEntryList:
+                if seg.dbid not in dbid_set:
+                    need_prompt = True
+                    new_addresses_string += ",%s:%s:%s:{port}" % (seg.dbid, seg.contentId, seg.hostname.strip())
+                    self.logger.warning(" Missing the address of dbid %s in gp_interconnect_proxy_addresses" % (seg.dbid))
+
+            # prompt user to use gpconfig to set the proper value of gp_interconnect_proxy_addresses
+            if need_prompt:
+                if ic_type == "proxy":
+                    self.logger.error("Please run gpconfig to set gp_interconnect_proxy_addresses (replace the {port} with a proper value):")
+                    self.logger.error(" gpconfig -c gp_interconnect_proxy_addresses -v \"'%s'\" --skipvalidation" % (new_addresses_string))
+                    self.logger.error('then rerun gpexpand -i {input_file}')
+                    raise Exception("Checking ICProxy addresses failed")
+                else:
+                    self.logger.warning("Recommended that run gpconfig to set gp_interconnect_proxy_addresses (replace the {port} with a proper value):")
+                    self.logger.warning(" gpconfig -c gp_interconnect_proxy_addresses -v \"'%s'\" --skipvalidation" % (new_addresses_string))
+            else:
+                self.logger.info("Checking ICProxy addresses passed")
+        return
 
 # -----------------------------------------------
 class ExpandTable():
@@ -2043,8 +2139,17 @@ class ExpandTable():
 
         # check is atomic in python
         if not cancel_flag:
-            dbconn.execSQL(table_conn, sql)
-            # the ALTER TABLE command requires a commit to execute
+            try:
+                dbconn.execSQL(table_conn, sql)
+            except DatabaseError as e:
+                if re.search(r'DETAIL:\s*table has already been expanded', str(e)):
+                    logger.info('Table %s.%s seems to be already expanded, marking as done' % (self.dbname, self.fq_name))
+                elif re.search(r'\s*could not open relation with (OID \d+ )?', str(e)):
+                    logger.warning('Encountered unexpected issue when expanding table %s.%s, skipping' % (self.dbname, self.fq_name))
+                    table_conn.rollback()
+                    return False
+                else:
+                    raise
             table_conn.commit()
             if self.options.analyze:
                 sql = 'ANALYZE %s' % (self.fq_name)
@@ -2509,6 +2614,7 @@ def main(options, args, parser):
         elif gpexpand_db_status is None and gpexpand_file_status is None and options.filename:
             _gp_expand.validate_heap_checksums()
             newSegList = _gp_expand.read_input_files()
+            _gp_expand.validate_icproxy_addr(newSegList)
             _gp_expand.addNewSegments(newSegList)
             newTableSpaceInfo = _gp_expand.read_tablespace_file()
             _gp_expand.sync_packages()

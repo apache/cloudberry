@@ -1211,9 +1211,12 @@ CTranslatorRelcacheToDXL::RetrieveType(CMemoryPool *mp, IMDId *mdid)
 	INT iFlags = TYPECACHE_EQ_OPR | TYPECACHE_LT_OPR | TYPECACHE_GT_OPR |
 				 TYPECACHE_CMP_PROC | TYPECACHE_EQ_OPR_FINFO |
 				 TYPECACHE_CMP_PROC_FINFO | TYPECACHE_TUPDESC;
-	// special case for range type: fetch HASH_PROC that handles ranges as a
-	// container and returns the hash proc if the underlying element has one
-	if (gpdb::IsTypeRange(oid_type))
+	// special case for range and multirange types: fetch HASH_PROC that
+	// handles them as a container and returns the hash proc only if the
+	// underlying element has one
+	BOOL is_range_or_multirange =
+		gpdb::IsTypeRange(oid_type) || gpdb::IsTypeMultirange(oid_type);
+	if (is_range_or_multirange)
 	{
 		iFlags |= TYPECACHE_HASH_PROC;
 	}
@@ -1251,8 +1254,9 @@ CTranslatorRelcacheToDXL::RetrieveType(CMemoryPool *mp, IMDId *mdid)
 		GPOS_NEW(mp) CMDIdGPDB(IMDId::EmdidGeneral, ptce->cmp_proc);
 
 	BOOL is_hashable = false;
-	// decide if range operator is hashable based on returned hash proc
-	if (gpdb::IsTypeRange(oid_type))
+	// decide if range or multirange operator is hashable based on returned
+	// hash proc
+	if (is_range_or_multirange)
 	{
 		is_hashable = OidIsValid(ptce->hash_proc);
 	}
@@ -1634,7 +1638,9 @@ CTranslatorRelcacheToDXL::RetrieveAgg(CMemoryPool *mp, IMDId *mdid)
 
 	CMDAggregateGPDB *pmdagg = GPOS_NEW(mp) CMDAggregateGPDB(
 		mp, mdid, mdname, result_type_mdid, intermediate_result_type_mdid,
-		is_ordered, is_splittable, is_hash_agg_capable, is_repsafe);
+		is_ordered, is_splittable, is_hash_agg_capable, is_repsafe,
+		gpdb::IsAggFinalFuncVolatile(agg_oid),
+		gpdb::IsAggOrderInsensitive(agg_oid));
 	return pmdagg;
 }
 
@@ -2692,11 +2698,14 @@ CTranslatorRelcacheToDXL::RetrievePartKeysAndTypes(CMemoryPool *mp,
 				   GPOS_WSZ_LIT("partitioning by expression"));
 	}
 
-	if (PARTITION_STRATEGY_HASH == part_type)
-	{
-		GPOS_RAISE(gpdxl::ExmaMD, gpdxl::ExmiMDObjUnsupported,
-				   GPOS_WSZ_LIT("hash partitioning"));
-	}
+	// Hash-partitioned tables are supported for scanning only. ORCA cannot
+	// express a hash partition's membership rule (the satisfies_hash_partition
+	// call, i.e. hash(key) mod modulus = remainder) as a btree interval
+	// constraint, so it does no static partition pruning for hash partitions
+	// and simply scans every leaf partition. Range and list partitions keep
+	// full pruning support. Letting the strategy flow through here (instead of
+	// raising ExmiMDObjUnsupported) keeps such queries inside ORCA rather than
+	// falling back to the Postgres planner.
 
 	(*part_keys)->Append(GPOS_NEW(mp) ULONG(attno - 1));
 	(*part_types)->Append(GPOS_NEW(mp) CHAR(part_type));

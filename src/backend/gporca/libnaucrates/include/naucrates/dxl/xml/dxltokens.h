@@ -116,6 +116,7 @@ enum Edxltoken
 	EdxltokenPhysicalResult,
 	EdxltokenPhysicalAggregate,
 	EdxltokenPhysicalAppend,
+	EdxltokenPhysicalParallelAppend,
 	EdxltokenPhysicalMaterialize,
 	EdxltokenPhysicalDynamicForeignScan,
 	EdxltokenPhysicalSequence,
@@ -321,6 +322,7 @@ enum Edxltoken
 	EdxltokenAggrefOid,
 	EdxltokenAggrefDistinct,
 	EdxltokenAggrefIsAggStar,
+	EdxltokenAggrefIsPresorted,
 	EdxltokenAggrefArgTypes,
 	EdxltokenAggrefKind,
 	EdxltokenAggrefStage,
@@ -502,6 +504,7 @@ enum Edxltoken
 	EdxltokenLintValue,
 	EdxltokenDoubleValue,
 	EdxltokenAssignedQueryIdForTargetRel,
+	EdxltokenSecurityQualsId,
 
 	EdxltokenRelTemporary,
 
@@ -667,6 +670,8 @@ enum Edxltoken
 	EdxltokenGPDBAggIntermediateResultTypeId,
 	EdxltokenGPDBAggSplittable,
 	EdxltokenGPDBAggHashAggCapable,
+	EdxltokenGPDBAggFinalFuncVolatile,
+	EdxltokenGPDBAggOrderInsensitive,
 
 	EdxltokenEntireRow,
 

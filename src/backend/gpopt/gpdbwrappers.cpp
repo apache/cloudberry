@@ -36,9 +36,12 @@
 #include "catalog/pg_collation.h"
 extern "C" {
 #include "access/amapi.h"
+#include "commands/defrem.h"
 #include "access/external.h"
 #include "access/genam.h"
 #include "access/parallel.h"
+#include "access/table.h"
+#include "catalog/partition.h"
 #include "catalog/pg_aggregate.h"
 #include "catalog/pg_inherits.h"
 #include "cdb/cdbvars.h"
@@ -151,17 +154,6 @@ gpdb::WalkExpressionTree(Node *node, bool (*walker)(Node *, void *), void *conte
 	GP_WRAP_START;
 	{
 		return expression_tree_walker_wrapper(node, walker, context);
-	}
-	GP_WRAP_END;
-	return false;
-}
-
-gpos::BOOL
-gpdb::WalkQueryTree(Query *query, bool (*walker)(), void *context, int flags)
-{
-	GP_WRAP_START;
-	{
-		return query_tree_walker(query, walker, context, flags);
 	}
 	GP_WRAP_END;
 	return false;
@@ -414,6 +406,24 @@ gpdb::GetAggIntermediateResultType(Oid aggid)
 	return 0;
 }
 
+bool
+gpdb::IsAggFinalFuncVolatile(Oid aggid)
+{
+	GP_WRAP_START;
+	{
+		HeapTuple agg_tuple = SearchSysCache1(AGGFNOID, ObjectIdGetDatum(aggid));
+		if (!HeapTupleIsValid(agg_tuple))
+			elog(ERROR, "cache lookup failed for aggregate %u", aggid);
+
+		Oid final_func = ((Form_pg_aggregate) GETSTRUCT(agg_tuple))->aggfinalfn;
+		ReleaseSysCache(agg_tuple);
+		return OidIsValid(final_func) &&
+			   func_volatile(final_func) == PROVOLATILE_VOLATILE;
+	}
+	GP_WRAP_END;
+	return false;
+}
+
 int
 gpdb::GetAggregateArgTypes(Aggref *aggref, Oid *inputTypes)
 {
@@ -601,6 +611,18 @@ gpdb::IsAggPartialCapable(Oid aggid)
 	{
 		/* catalog tables: pg_aggregate */
 		return is_agg_partial_capable(aggid);
+	}
+	GP_WRAP_END;
+	return false;
+}
+
+bool
+gpdb::IsAggOrderInsensitive(Oid aggid)
+{
+	GP_WRAP_START;
+	{
+		/* catalog tables: pg_aggregate, pg_amop, pg_amproc */
+		return is_agg_order_insensitive(aggid);
 	}
 	GP_WRAP_END;
 	return false;
@@ -1380,7 +1402,7 @@ gpdb::LookupTypeCache(Oid type_id, int flags)
 	return nullptr;
 }
 
-Value *
+String *
 gpdb::MakeStringValue(char *str)
 {
 	GP_WRAP_START;
@@ -1391,7 +1413,7 @@ gpdb::MakeStringValue(char *str)
 	return nullptr;
 }
 
-Value *
+Integer *
 gpdb::MakeIntegerValue(long i)
 {
 	GP_WRAP_START;
@@ -1874,7 +1896,8 @@ gpdb::GetMVNDistinct(Oid stat_oid)
 {
 	GP_WRAP_START;
 	{
-		return statext_ndistinct_load(stat_oid);
+		bool inh = has_subclass(StatisticsGetRelation(stat_oid, false));
+		return statext_ndistinct_load(stat_oid, inh);
 	}
 	GP_WRAP_END;
 }
@@ -1884,7 +1907,8 @@ gpdb::GetMVDependencies(Oid stat_oid)
 {
 	GP_WRAP_START;
 	{
-		return statext_dependencies_load(stat_oid, true);
+		bool inh = has_subclass(StatisticsGetRelation(stat_oid, false));
+		return statext_dependencies_load(stat_oid, inh, true);
 	}
 	GP_WRAP_END;
 }
@@ -2082,11 +2106,11 @@ gpdb::CdbHashRandomSeg(int num_segments)
 
 // check permissions on range table
 void
-gpdb::CheckRTPermissions(List *rtable)
+gpdb::CheckRTPermissions(List *rtable, List *rteperminfos)
 {
 	GP_WRAP_START;
 	{
-		ExecCheckRTPerms(rtable, true);
+		ExecCheckPermissions(rtable, rteperminfos, true);
 		return;
 	}
 	GP_WRAP_END;
@@ -2721,6 +2745,19 @@ gpdb::IsTypeRange(Oid typid)
 	return false;
 }
 
+// Returns true if type is a MULTIRANGE
+// pg_type (typtype = 'm')
+bool
+gpdb::IsTypeMultirange(Oid typid)
+{
+	GP_WRAP_START;
+	{
+		return type_is_multirange(typid);
+	}
+	GP_WRAP_END;
+	return false;
+}
+
 char *
 gpdb::GetRelAmName(Oid reloid)
 {
@@ -2752,6 +2789,40 @@ gpdb::TestexprIsHashable(Node *testexpr, List *param_ids)
 	}
 	GP_WRAP_END;
 	return false;
+}
+
+RTEPermissionInfo *
+gpdb::GetRTEPermissionInfo(List *rteperminfos, const RangeTblEntry *rte)
+{
+	GP_WRAP_START;
+	{
+		// Cast away const: upstream getRTEPermissionInfo() only reads
+		// rte->perminfoindex and rte->relid but its signature lacks const.
+		return getRTEPermissionInfo(rteperminfos, (RangeTblEntry *) rte);
+	}
+	GP_WRAP_END;
+}
+
+List *
+gpdb::MapPartitionVarattnos(List *expr, int varno, Oid to_relid,
+							Oid from_relid)
+{
+	GP_WRAP_START;
+	{
+		// both relations are locked already: the ancestor by the parser or
+		// the rewriter, the partition by the scan being translated
+		Relation to_rel = table_open(to_relid, NoLock);
+		Relation from_rel = table_open(from_relid, NoLock);
+
+		List *result = map_partition_varattnos(expr, varno, to_rel, from_rel);
+
+		table_close(from_rel, NoLock);
+		table_close(to_rel, NoLock);
+
+		return result;
+	}
+	GP_WRAP_END;
+	return NIL;
 }
 
 // check if parallel mode is OK (comprehensive check)

@@ -142,7 +142,7 @@ AOCSSegmentFileTruncateToEOF(Relation aorel, int segno, AOCSVPInfo *vpinfo, AOVa
 			   get_namespace_name(RelationGetNamespace(aorel)),
 			   relname,
 			   aorel->rd_id,
-			   aorel->rd_node.relNode,
+			   aorel->rd_locator.relNumber,
 			   j,
 			   segno,
 			   fileSegNo,
@@ -159,7 +159,7 @@ AOCSSegmentFileTruncateToEOF(Relation aorel, int segno, AOCSVPInfo *vpinfo, AOVa
 				   get_namespace_name(RelationGetNamespace(aorel)),
 				   relname,
 				   aorel->rd_id,
-				   aorel->rd_node.relNode,
+				   aorel->rd_locator.relNumber,
 				   j,
 				   segno,
 				   fileSegNo,
@@ -172,7 +172,7 @@ AOCSSegmentFileTruncateToEOF(Relation aorel, int segno, AOCSVPInfo *vpinfo, AOVa
 				   get_namespace_name(RelationGetNamespace(aorel)),
 				   relname,
 				   aorel->rd_id,
-				   aorel->rd_node.relNode,
+				   aorel->rd_locator.relNumber,
 				   j,
 				   segno,
 				   fileSegNo,
@@ -185,7 +185,8 @@ static void
 AOCSMoveTuple(TupleTableSlot *slot,
 			  AOCSInsertDesc insertDesc,
 			  ResultRelInfo *resultRelInfo,
-			  EState *estate)
+			  EState *estate,
+			  AOVacuumRelStats *vacrelstats)
 {
 	AOTupleId  *oldAoTupleId;
 	AOTupleId	newAoTupleId;
@@ -207,9 +208,7 @@ AOCSMoveTuple(TupleTableSlot *slot,
 	/* insert index' tuples if needed */
 	if (resultRelInfo->ri_NumIndices > 0)
 	{
-		ExecInsertIndexTuples(resultRelInfo,
-							  slot, estate, false, false,
-							  NULL, NIL);
+		ao_vacuum_insert_index_tuples(resultRelInfo, slot, estate, vacrelstats);
 		ResetPerTupleExprContext(estate);
 	}
 
@@ -269,7 +268,7 @@ AOCSSegmentFileFullCompaction(Relation aorel,
 
 	scanDesc = aocs_beginrangescan(aorel,
 								   snapshot, snapshot,
-								   &compact_segno, 1);
+								   &compact_segno, 1, NULL);
 
 	tupDesc = RelationGetDescr(aorel);
 	slot = MakeSingleTupleTableSlot(tupDesc, &TTSOpsVirtual);
@@ -312,7 +311,7 @@ AOCSSegmentFileFullCompaction(Relation aorel,
 		AOCSMoveTuple(slot,
 					  insertDesc,
 					  resultRelInfo,
-					  estate);
+					  estate, vacrelstats);
 
 		if (aocs_compaction_delete_hook)
 			(*aocs_compaction_delete_hook) (aorel, &otid);
@@ -323,7 +322,7 @@ AOCSSegmentFileFullCompaction(Relation aorel,
 		tupleCount++;
 		if (VacuumCostActive && tupleCount % tuplePerPage == 0)
 		{
-			vacuum_delay_point();
+			vacuum_delay_point(false);
 		}
 
 		/*
@@ -354,13 +353,9 @@ AOCSSegmentFileFullCompaction(Relation aorel,
 										compact_segno);
 
 	/* Delete all mini pages of the segment files if block directory exists */
-	if (OidIsValid(insertDesc->blkdirrelid))
-	{
-		AppendOnlyBlockDirectory_DeleteSegmentFile(aorel,
-												   snapshot,
-												   compact_segno,
-												   0);
-	}
+	AppendOnlyBlockDirectory_DeleteSegmentFiles(insertDesc->blkdirrelid,
+												snapshot,
+												compact_segno);
 
 	elogif(Debug_appendonly_print_compaction, LOG,
 		   "Finished compaction: "
