@@ -14,6 +14,7 @@
 #include "gpos/base.h"
 
 #include "gpopt/base/CColRefSet.h"
+#include "gpopt/base/CKeyCollection.h"
 #include "gpopt/operators/CExpression.h"
 #include "gpopt/operators/CExpressionHandle.h"
 
@@ -51,19 +52,48 @@ CLogicalFullOuterJoin::DeriveMaxCard(CMemoryPool *,	 // mp
 	CMaxCard left_child_maxcard = exprhdl.DeriveMaxCard(0);
 	CMaxCard right_child_maxcard = exprhdl.DeriveMaxCard(1);
 
-	if (left_child_maxcard.Ull() > 0 && right_child_maxcard.Ull() > 0)
+	// either all pairs of rows match, or none does
+	CMaxCard all_match = left_child_maxcard;
+	all_match *= right_child_maxcard;
+	CMaxCard none_match = left_child_maxcard;
+	none_match += right_child_maxcard;
+
+	return all_match <= none_match ? none_match : all_match;
+}
+
+//---------------------------------------------------------------------------
+//	@function:
+//		CLogicalFullOuterJoin::DeriveKeyCollection
+//
+//	@doc:
+//		The combined keys of the children are a key, unless each child can have
+//		an unmatched row with a NULL key: both of these rows have only NULLs in
+//		the combined key.
+//
+//---------------------------------------------------------------------------
+CKeyCollection *
+CLogicalFullOuterJoin::DeriveKeyCollection(CMemoryPool *mp,
+										   CExpressionHandle &exprhdl) const
+{
+	CKeyCollection *pkc = PkcCombineKeys(mp, exprhdl);
+	if (nullptr == pkc)
 	{
-		CMaxCard result_max_card = left_child_maxcard;
-		result_max_card *= right_child_maxcard;
-		return result_max_card;
+		return nullptr;
 	}
 
-	if (left_child_maxcard <= right_child_maxcard)
+	CColRefArray *colref_array = pkc->PdrgpcrKey(mp);
+	CColRefSet *pcrsKey = GPOS_NEW(mp) CColRefSet(mp, colref_array);
+	colref_array->Release();
+	BOOL is_key = !pcrsKey->IsDisjoint(exprhdl.DeriveNotNullColumns(0)) ||
+				  !pcrsKey->IsDisjoint(exprhdl.DeriveNotNullColumns(1));
+	pcrsKey->Release();
+	if (!is_key)
 	{
-		return right_child_maxcard;
+		pkc->Release();
+		return nullptr;
 	}
 
-	return left_child_maxcard;
+	return pkc;
 }
 
 //---------------------------------------------------------------------------
