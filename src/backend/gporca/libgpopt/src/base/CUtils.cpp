@@ -23,6 +23,8 @@
 #include "gpopt/base/CColRefTable.h"
 #include "gpopt/base/CConstraintInterval.h"
 #include "gpopt/base/CDistributionSpecRandom.h"
+#include "gpopt/base/CDistributionSpecReplicatedWorkers.h"
+#include "gpopt/base/CDistributionSpecWorkerRandom.h"
 #include "gpopt/base/CKeyCollection.h"
 #include "gpopt/base/COptCtxt.h"
 #include "gpopt/exception.h"
@@ -1374,6 +1376,35 @@ CUtils::FPhysicalMotion(COperator *pop)
 	}
 
 	return (nullptr != popMotion);
+}
+
+//---------------------------------------------------------------------------
+//	@function:
+//		CUtils::UlWorkersOfDistribution
+//
+//	@doc:
+//		Number of workers per segment that the rows of the given
+//		distribution are delivered to, or 0 if it is not a worker-level
+//		distribution.
+//
+//		A new worker-level distribution must be added here: a missing one
+//		returns 0 without an error, and a parallel hash join above it is
+//		then costed like a serial hash join.
+//
+//---------------------------------------------------------------------------
+ULONG
+CUtils::UlWorkersOfDistribution(CDistributionSpec *pds)
+{
+	switch (pds->Edt())
+	{
+		case CDistributionSpec::EdtWorkerRandom:
+			return CDistributionSpecWorkerRandom::PdsConvert(pds)->UlWorkers();
+		case CDistributionSpec::EdtReplicatedWorkers:
+			return CDistributionSpecReplicatedWorkers::PdsConvert(pds)
+				->UlWorkers();
+		default:
+			return 0;
+	}
 }
 
 //---------------------------------------------------------------------------

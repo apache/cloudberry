@@ -32,7 +32,6 @@
 #include "gpopt/operators/CPhysicalIndexScan.h"
 #include "gpopt/operators/CPhysicalParallelTableScan.h"
 #include "gpopt/operators/CPhysicalParallelAppendTableScan.h"
-#include "gpopt/operators/CPhysicalParallelHashJoin.h"
 #include "gpopt/operators/CPhysicalMotion.h"
 #include "gpopt/operators/CPhysicalMotionBroadcast.h"
 #include "gpopt/operators/CPhysicalPartitionSelector.h"
@@ -1239,16 +1238,31 @@ CCostModelGPDB::CostParallelHashJoin(CMemoryPool *mp, CExpressionHandle &exprhdl
 	GPOS_ASSERT(nullptr != pcmgpdb);
 	GPOS_ASSERT(nullptr != pci);
 
-	COperator *pop = exprhdl.Pop();
 	// Support both parallel inner join and parallel left outer join
-	GPOS_ASSERT(CUtils::FParallelHashJoin(pop));
+	GPOS_ASSERT(CUtils::FParallelHashJoin(exprhdl.Pop()));
 
-	// Get the parallel hash join operator to extract worker count
-	CPhysicalParallelHashJoin *popParallelHashJoin =
-		CPhysicalParallelHashJoin::PopConvert(pop);
-
-	// Use probe workers for cost estimation (probe phase dominates parallel benefit)
-	ULONG ulWorkers = popParallelHashJoin->UlProbeWorkers(exprhdl);
+	// Cost the join with the number of workers its probe side runs on in
+	// this context, i.e. the worker count of the distribution the probe's
+	// selected plan delivers (the probe phase dominates the parallel
+	// benefit).  A Motion below the join can change that number, so the
+	// degree of a parallel scan found in the probe group is not a
+	// substitute: it would cost the same join slice differently depending
+	// on the scan underneath the Motion.
+	//
+	// When only a lower bound of the cost is computed for pruning, the
+	// plans of the children are not known yet: CPartialPlan attaches the
+	// handle to the group expression alone, and Pop() of a child returns
+	// null then.  Assume the most workers a worker-level distribution can
+	// have, max_parallel_workers_per_gather, so that the bound does not
+	// exceed the cost of any plan of this group expression: the local cost
+	// below, base / (workers * efficiency(workers)), only decreases as the
+	// number of workers grows.
+	ULONG ulWorkers = (ULONG) max_parallel_workers_per_gather;
+	if (nullptr != exprhdl.Pop(0))
+	{
+		ulWorkers =
+			CUtils::UlWorkersOfDistribution(exprhdl.Pdpplan(0)->Pds());
+	}
 
 	// If only 1 worker, fallback to regular hash join cost
 	if (ulWorkers <= 1)

@@ -136,33 +136,6 @@ CPhysicalParallelHashJoin::UlExtractRequestedWorkers(
 
 //---------------------------------------------------------------------------
 //	@function:
-//		CPhysicalParallelHashJoin::ExtractWorkersIfNeeded
-//
-//	@doc:
-//		Extract probe/build workers from child distributions
-//		This is a legacy function kept for compatibility but no longer used
-//		Worker extraction now happens in FValidContext()
-//
-//---------------------------------------------------------------------------
-void
-CPhysicalParallelHashJoin::ExtractWorkersIfNeeded(
-	CExpressionHandle &exprhdl) const
-{
-	// Extract workers by scanning child groups for parallel operators
-	GPOS_ASSERT(nullptr != exprhdl.Pgexpr() &&
-		"ExtractWorkersIfNeeded requires group expression to access child groups");
-
-	CGroup *pgroupOuter = exprhdl.Pgexpr()->Pdrgpgroup()->operator[](0);
-	m_ulProbeWorkers = CUtils::UlExtractWorkersFromGroup(
-		pgroupOuter, true /*fStopAtMotion*/);
-
-	CGroup *pgroupInner = exprhdl.Pgexpr()->Pdrgpgroup()->operator[](1);
-	m_ulBuildWorkers = CUtils::UlExtractWorkersFromGroup(
-		pgroupInner, true /*fStopAtMotion*/);
-}
-
-//---------------------------------------------------------------------------
-//	@function:
 //		CPhysicalParallelHashJoin::PdsRequiredRedistribute
 //
 //	@doc:
