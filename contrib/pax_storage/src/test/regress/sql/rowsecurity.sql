@@ -828,6 +828,18 @@ SET SESSION AUTHORIZATION regress_rls_bob;
 -- Fails, since ALL WCO are enforced:
 -- INSERT INTO document VALUES (1, (SELECT cid from category WHERE cname = 'novel'), 1, 'regress_rls_bob', 'my first novel')
 --     ON CONFLICT (did) DO UPDATE SET dauthor = 'regress_rls_carol';
+-- The ON CONFLICT WHERE clause must not be evaluated against an existing row
+-- that fails the USING policy clauses, so f_leak must not emit a NOTICE here
+-- INSERT INTO document VALUES (3, (SELECT cid from category WHERE cname = 'novel'), 1, 'regress_rls_bob', 'another novel')
+--     ON CONFLICT (did) DO UPDATE SET dtitle = EXCLUDED.dtitle
+--     WHERE f_leak(document.dtitle) RETURNING did, dtitle;
+-- Nor may the outcome depend on the WHERE clause's result
+-- INSERT INTO document VALUES (3, (SELECT cid from category WHERE cname = 'novel'), 1, 'regress_rls_bob', 'another novel')
+--     ON CONFLICT (did) DO UPDATE SET dtitle = EXCLUDED.dtitle
+--     WHERE document.dlevel = 2 RETURNING did, dtitle;
+-- INSERT INTO document VALUES (3, (SELECT cid from category WHERE cname = 'novel'), 1, 'regress_rls_bob', 'another novel')
+--     ON CONFLICT (did) DO UPDATE SET dtitle = EXCLUDED.dtitle
+--     WHERE document.dlevel = 99 RETURNING did, dtitle;
 
 --
 -- ROLE/GROUP
@@ -1307,8 +1319,10 @@ COPY copy_t FROM STDIN; --ok
 SET SESSION AUTHORIZATION regress_rls_bob;
 SET row_security TO OFF;
 COPY copy_t FROM STDIN; --fail - would be affected by RLS.
+\.
 SET row_security TO ON;
 COPY copy_t FROM STDIN; --fail - COPY FROM not supported by RLS.
+\.
 
 -- Check COPY FROM as user with permissions and BYPASSRLS
 SET SESSION AUTHORIZATION regress_rls_exempt_user;
@@ -1324,8 +1338,10 @@ COPY copy_t FROM STDIN; --ok
 SET SESSION AUTHORIZATION regress_rls_carol;
 SET row_security TO OFF;
 COPY copy_t FROM STDIN; --fail - permission denied.
+\.
 SET row_security TO ON;
 COPY copy_t FROM STDIN; --fail - permission denied.
+\.
 
 RESET SESSION AUTHORIZATION;
 DROP TABLE copy_t;
@@ -1800,6 +1816,13 @@ DROP POLICY p1 ON dob_t1; -- should succeed
 CREATE POLICY p1 ON dob_t2 TO regress_rls_dob_role1,regress_rls_dob_role2 USING (true);
 DROP OWNED BY regress_rls_dob_role1;
 DROP POLICY p1 ON dob_t2; -- should succeed
+
+-- only owner can change policies
+CREATE POLICY p1 ON dob_t1 TO regress_rls_dob_role1 USING (true);
+SET SESSION AUTHORIZATION regress_rls_dob_role1;
+DROP OWNED BY regress_rls_dob_role1; -- should warn
+RESET SESSION AUTHORIZATION;
+DROP POLICY p1 ON dob_t1; -- should succeed
 
 DROP USER regress_rls_dob_role1;
 DROP USER regress_rls_dob_role2;
