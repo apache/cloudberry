@@ -68,3 +68,33 @@ SELECT total_vacuum_time > 0 AS database_vacuum_timed
   FROM gp_stat_vacuum_summary
  WHERE datname = current_database();
 DROP TABLE core_summary_test, core_timing_repl;
+--
+-- BUFFER_USAGE_LIMIT must be dispatched to the segments, including 0, which
+-- means not to use a ring buffer.  I/O done through the ring buffer is counted
+-- in context 'vacuum'.  Auto-analyze on the segments is counted there too, so
+-- this has to run with autovacuum disabled.
+--
+CREATE TABLE vac_buffer_limit (a int, b text) USING heap
+  WITH (autovacuum_enabled = false) DISTRIBUTED BY (a);
+INSERT INTO vac_buffer_limit SELECT i, repeat('x', 200) FROM generate_series(1, 10000) i;
+CREATE VIEW vac_ring_io AS
+  SELECT coalesce(sum(reads + hits), 0) AS cnt FROM gp_stat_io
+  WHERE gp_segment_id >= 0 AND backend_type = 'client backend'
+    AND object = 'relation' AND context = 'vacuum';
+SELECT gp_stat_force_next_flush();
+SELECT cnt AS ring_io_0 FROM vac_ring_io \gset
+DELETE FROM vac_buffer_limit WHERE a % 4 = 0;
+VACUUM (BUFFER_USAGE_LIMIT 0) vac_buffer_limit;
+SELECT gp_stat_force_next_flush();
+SELECT cnt AS ring_io_1 FROM vac_ring_io \gset
+DELETE FROM vac_buffer_limit WHERE a % 4 = 1;
+VACUUM (BUFFER_USAGE_LIMIT '128 kB') vac_buffer_limit;
+SELECT gp_stat_force_next_flush();
+SELECT cnt AS ring_io_2 FROM vac_ring_io \gset
+SELECT :ring_io_1 - :ring_io_0 AS ring_io_with_limit_0,
+       :ring_io_2 > :ring_io_1 AS ring_used_with_limit_128kb;
+-- allowed with FULL if ANALYZE is given too
+VACUUM (FULL, ANALYZE, BUFFER_USAGE_LIMIT 0) vac_buffer_limit;
+VACUUM (FULL, ANALYZE, BUFFER_USAGE_LIMIT '512 kB') vac_buffer_limit;
+DROP VIEW vac_ring_io;
+DROP TABLE vac_buffer_limit;
