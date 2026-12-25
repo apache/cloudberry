@@ -85,6 +85,21 @@ reset optimizer_discard_redistribute_hashjoin;
 reset optimizer_penalize_skew;
 
 --
+-- a parallel scan never uses more than max_parallel_workers_per_gather
+-- workers per segment, even if the table's parallel_workers asks for more
+--
+create table phj_w4 (a int, b int)
+with (parallel_workers = 4) distributed by (a);
+insert into phj_w4 select i, i from generate_series(1, 1000) i;
+analyze phj_w4;
+explain (costs off)
+select count(*) from phj_w4;
+select count(*) from phj_w4;
+explain (costs off)
+select count(*) from phj_large l join phj_w4 w on l.c = w.a;
+select count(*) from phj_large l join phj_w4 w on l.c = w.a;
+
+--
 -- optimizer_enable_parallel_hashjoin = off leaves the serial hash joins
 --
 set optimizer_enable_parallel_hashjoin = off;

@@ -44,9 +44,6 @@ bool IsParallelModeOK(void);
 
 using namespace gpopt;
 
-// Use gpdbwrappers for parallel checks
-extern int max_parallel_workers_per_gather;
-
 //---------------------------------------------------------------------------
 //	@function:
 //		CXformDynamicGet2ParallelAppendTableScan::CXformDynamicGet2ParallelAppendTableScan
@@ -150,25 +147,11 @@ CXformDynamicGet2ParallelAppendTableScan::Transform(CXformContext *pxfctxt,
 	popGet->GetPartitionMdids()->AddRef();
 	popGet->GetRootColMappingPerPart()->AddRef();
 
-	// Determine parallel workers degree
-	// Priority: table-level parallel_workers setting > GUC max_parallel_workers_per_gather > default
-	ULONG ulParallelWorkers = 2;  // default
-
-	// Check if table has a specific parallel_workers setting
+	// Determine parallel workers degree: the table's parallel_workers setting,
+	// capped at max_parallel_workers_per_gather
 	CMDAccessor *md_accessor = COptCtxt::PoctxtFromTLS()->Pmda();
 	const IMDRelation *pmdrel = md_accessor->RetrieveRel(ptabdesc->MDId());
-	INT table_parallel_workers = pmdrel->ParallelWorkers();
-
-	if (table_parallel_workers > 0)
-	{
-		// Use table-level setting if explicitly configured
-		ulParallelWorkers = (ULONG)table_parallel_workers;
-	}
-	else if (max_parallel_workers_per_gather > 0)
-	{
-		// Fall back to GUC setting
-		ulParallelWorkers = (ULONG)max_parallel_workers_per_gather;
-	}
+	ULONG ulParallelWorkers = CXformUtils::UlParallelScanWorkers(pmdrel);
 
 	// Mark that we have parallel operators in the query
 	COptCtxt::PoctxtFromTLS()->SetHasParallelOperators();

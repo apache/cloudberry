@@ -71,6 +71,8 @@
 #include "naucrates/md/IMDTypeOid.h"
 #include "naucrates/statistics/CFilterStatsProcessor.h"
 
+extern int max_parallel_workers_per_gather;
+
 using namespace gpopt;
 
 // predicates less selective than this threshold
@@ -98,6 +100,43 @@ CXformUtils::ExfpLogicalJoin2PhysicalJoin(CExpressionHandle &exprhdl)
 	}
 
 	return CXform::ExfpHigh;
+}
+
+//---------------------------------------------------------------------------
+//	@function:
+//		CXformUtils::UlParallelScanWorkers
+//
+//	@doc:
+//		Number of workers per segment for a parallel scan of the given
+//		relation: its parallel_workers reloption if set, otherwise
+//		max_parallel_workers_per_gather, and never more than
+//		max_parallel_workers_per_gather, as the Postgres planner does in
+//		compute_parallel_worker().
+//
+//---------------------------------------------------------------------------
+ULONG
+CXformUtils::UlParallelScanWorkers(const IMDRelation *pmdrel)
+{
+	GPOS_ASSERT(nullptr != pmdrel);
+
+	ULONG ulParallelWorkers = 2;
+	INT table_parallel_workers = pmdrel->ParallelWorkers();
+	if (table_parallel_workers > 0)
+	{
+		ulParallelWorkers = (ULONG) table_parallel_workers;
+	}
+	else if (max_parallel_workers_per_gather > 0)
+	{
+		ulParallelWorkers = (ULONG) max_parallel_workers_per_gather;
+	}
+
+	if (max_parallel_workers_per_gather > 0 &&
+		ulParallelWorkers > (ULONG) max_parallel_workers_per_gather)
+	{
+		ulParallelWorkers = (ULONG) max_parallel_workers_per_gather;
+	}
+
+	return ulParallelWorkers;
 }
 
 //---------------------------------------------------------------------------
