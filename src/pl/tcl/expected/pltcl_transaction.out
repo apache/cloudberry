@@ -99,6 +99,7 @@ SELECT * FROM test1;
 -- check handling of an error during COMMIT
 CREATE TABLE testpk (id int PRIMARY KEY);
 CREATE TABLE testfk(f1 int REFERENCES testpk DEFERRABLE INITIALLY DEFERRED);
+WARNING:  referential integrity (FOREIGN KEY) constraints are not supported in Apache Cloudberry, will not be enforced
 CREATE PROCEDURE transaction_testfk()
 LANGUAGE pltcl
 AS $$
@@ -107,8 +108,27 @@ spi_exec "INSERT INTO testfk VALUES (0)"
 commit
 elog WARNING "should not get here"
 $$;
+-- start_ignore
+-- Cloudberry: foreign keys are not enforced, so the COMMIT would not fail.
+-- Inject an error where the deferred triggers fire instead, in this session
+-- only.
+SELECT gp_inject_fault('after_trigger_fire_deferred', 'error', '','','',2,2,0, dbid, current_setting('gp_session_id')::int) from gp_segment_configuration where role='p' and content=-1;
+ gp_inject_fault 
+-----------------
+ Success:
+(1 row)
+
+-- end_ignore
 CALL transaction_testfk();
-ERROR:  insert or update on table "testfk" violates foreign key constraint "testfk_f1_fkey"
+ERROR:  fault triggered, fault name:'after_trigger_fire_deferred' fault type:'error'
+-- start_ignore
+SELECT gp_inject_fault('after_trigger_fire_deferred', 'reset', dbid) from gp_segment_configuration where role='p' and content=-1;
+ gp_inject_fault 
+-----------------
+ Success:
+(1 row)
+
+-- end_ignore
 SELECT * FROM testpk;
  id 
 ----
@@ -131,8 +151,24 @@ if [catch {commit} msg] {
 spi_exec "INSERT INTO testpk VALUES (1)"
 spi_exec "INSERT INTO testfk VALUES (1)"
 $$;
+-- start_ignore
+SELECT gp_inject_fault('after_trigger_fire_deferred', 'error', '','','',2,2,0, dbid, current_setting('gp_session_id')::int) from gp_segment_configuration where role='p' and content=-1;
+ gp_inject_fault 
+-----------------
+ Success:
+(1 row)
+
+-- end_ignore
 CALL transaction_testfk();
-INFO:  insert or update on table "testfk" violates foreign key constraint "testfk_f1_fkey"
+INFO:  fault triggered, fault name:'after_trigger_fire_deferred' fault type:'error'
+-- start_ignore
+SELECT gp_inject_fault('after_trigger_fire_deferred', 'reset', dbid) from gp_segment_configuration where role='p' and content=-1;
+ gp_inject_fault 
+-----------------
+ Success:
+(1 row)
+
+-- end_ignore
 SELECT * FROM testpk;
  id 
 ----

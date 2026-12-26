@@ -107,7 +107,16 @@ commit
 elog WARNING "should not get here"
 $$;
 
+-- start_ignore
+-- Cloudberry: foreign keys are not enforced, so the COMMIT would not fail.
+-- Inject an error where the deferred triggers fire instead, in this session
+-- only.
+SELECT gp_inject_fault('after_trigger_fire_deferred', 'error', '','','',2,2,0, dbid, current_setting('gp_session_id')::int) from gp_segment_configuration where role='p' and content=-1;
+-- end_ignore
 CALL transaction_testfk();
+-- start_ignore
+SELECT gp_inject_fault('after_trigger_fire_deferred', 'reset', dbid) from gp_segment_configuration where role='p' and content=-1;
+-- end_ignore
 
 SELECT * FROM testpk;
 SELECT * FROM testfk;
@@ -125,7 +134,13 @@ spi_exec "INSERT INTO testpk VALUES (1)"
 spi_exec "INSERT INTO testfk VALUES (1)"
 $$;
 
+-- start_ignore
+SELECT gp_inject_fault('after_trigger_fire_deferred', 'error', '','','',2,2,0, dbid, current_setting('gp_session_id')::int) from gp_segment_configuration where role='p' and content=-1;
+-- end_ignore
 CALL transaction_testfk();
+-- start_ignore
+SELECT gp_inject_fault('after_trigger_fire_deferred', 'reset', dbid) from gp_segment_configuration where role='p' and content=-1;
+-- end_ignore
 
 SELECT * FROM testpk;
 SELECT * FROM testfk;

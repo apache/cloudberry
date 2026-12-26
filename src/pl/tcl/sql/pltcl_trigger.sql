@@ -13,29 +13,33 @@
 -- The values for field key2 in T_pkey2 are silently converted to
 -- upper case on insert/update.
 --
+-- Cloudberry: row triggers fire on the segments, where SPI can read only
+-- catalogs and replicated tables.  So the tables that the trigger functions
+-- query are replicated.
+--
 create table T_pkey1 (
     key1	int4,
     key2	char(20),
     txt		char(40)
-);
+) distributed replicated;
 
 create table T_pkey2 (
     key1	int4,
     key2	char(20),
     txt		char(40)
-);
+) distributed replicated;
 
 create table T_dta1 (
     tkey	char(10),
     ref1	int4,
     ref2	char(20)
-);
+) distributed replicated;
 
 create table T_dta2 (
     tkey	char(10),
     ref1	int4,
     ref2	char(20)
-);
+) distributed replicated;
 
 
 --
@@ -75,6 +79,11 @@ CREATE TABLE trigger_test_generated (
    i int,
    j int GENERATED ALWAYS AS (i * 2) STORED
 );
+
+-- Cloudberry: an UPDATE of the distribution key is not allowed on a table with
+-- update triggers.
+ALTER TABLE trigger_test SET DISTRIBUTED RANDOMLY;
+ALTER TABLE trigger_test_generated SET DISTRIBUTED RANDOMLY;
 
 CREATE VIEW trigger_test_view AS SELECT i, v FROM trigger_test;
 
@@ -126,6 +135,7 @@ $_$;
 CREATE TRIGGER show_trigger_data_trig
 BEFORE INSERT OR UPDATE OR DELETE ON trigger_test
 FOR EACH ROW EXECUTE PROCEDURE trigger_data(23,'skidoo');
+-- Cloudberry: statement triggers are not supported.
 CREATE TRIGGER statement_trigger
 BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON trigger_test
 FOR EACH STATEMENT EXECUTE PROCEDURE trigger_data(42,'statement trigger');
@@ -137,6 +147,7 @@ CREATE TRIGGER show_trigger_data_trig_after
 AFTER INSERT OR UPDATE OR DELETE ON trigger_test_generated
 FOR EACH ROW EXECUTE PROCEDURE trigger_data();
 
+-- Cloudberry: INSTEAD OF triggers are not supported.
 CREATE TRIGGER show_trigger_data_view_trig
 INSTEAD OF INSERT OR UPDATE OR DELETE ON trigger_test_view
 FOR EACH ROW EXECUTE PROCEDURE trigger_data(24,'skidoo view');
@@ -515,6 +526,8 @@ update T_pkey1 set key2 = 'key1-9' where key1 = 1 and key2 = 'key1-1';
 delete from T_pkey1 where key1 = 2 and key2 = 'key2-2';
 delete from T_pkey1 where key1 = 1 and key2 = 'key1-2';
 
+-- Cloudberry: these fail, because trig_pkey2_after changes T_dta2 and SPI
+-- cannot write on a segment.
 update T_pkey2 set key2 = 'KEY2-9' where key1 = 2 and key2 = 'KEY2-1';
 update T_pkey2 set key2 = 'KEY1-9' where key1 = 1 and key2 = 'KEY1-1';
 delete from T_pkey2 where key1 = 2 and key2 = 'KEY2-2';
@@ -547,9 +560,8 @@ insert into trigger_test_generated (i) values (1);
 update trigger_test_generated set i = 11 where i = 1;
 delete from trigger_test_generated;
 
-insert into trigger_test_view values(2,'insert');
-update trigger_test_view set v = 'update' where i=1;
-delete from trigger_test_view;
+-- Cloudberry: without the INSTEAD OF trigger, DML on trigger_test_view would
+-- change trigger_test itself, so it is left out here.
 
 update trigger_test set v = 'update', test_skip=true where i = 1;
 update trigger_test set v = 'update' where i = 1;
@@ -578,6 +590,8 @@ $$
   }
   return OK
 $$;
+-- Cloudberry: statement triggers are not supported, so there is no output from
+-- the transition tables.
 CREATE TRIGGER a_t AFTER UPDATE ON transition_table_test
   REFERENCING OLD TABLE AS old_table NEW TABLE AS new_table
   FOR EACH STATEMENT EXECUTE PROCEDURE transition_table_test_f();
