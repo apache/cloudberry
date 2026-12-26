@@ -294,7 +294,10 @@ jobs:
                                "contrib/uuid-ossp:installcheck",
                                "contrib/oid2name:installcheck",
                                "contrib/pg_prewarm:installcheck",
-                               "contrib/vacuumlo:installcheck"]
+                               "contrib/vacuumlo:installcheck",
+                               "contrib/basic_archive:check",
+                               "contrib/pg_freespacemap:check",
+                               "contrib/tcn:installcheck"]
               },
               {"test":"ic-datalake-fdw",
                "make_configs":["contrib/datalake_fdw:installcheck"],
@@ -397,6 +400,8 @@ jobs:
                                "src/test/modules/test_ddl_deparse:install installcheck",
                                "src/test/modules/test_ginpostinglist:install installcheck",
                                "src/test/modules/test_integerset:install installcheck",
+                               "src/test/modules/test_slru:install check",
+                               "src/test/modules/commit_ts:check TAP_TESTS=",
                                "src/test/modules/test_lfind:install installcheck",
                                "src/test/modules/test_parser:install installcheck",
                                "src/test/modules/test_pg_dump:install installcheck",

@@ -739,7 +739,9 @@ convert_line(StringInfo line, replacements *repls)
 	replace_string(line, "@testtablespace@", repls->testtablespace);
 	replace_string(line, "@libdir@", repls->dlpath);
 	replace_string(line, "@DLSUFFIX@", repls->dlsuffix);
-	replace_string(line, "@bindir@", repls->bindir);
+	/* Cloudberry: bindir is NULL after "--bindir="; leave @bindir@ alone */
+	if (repls->bindir)
+		replace_string(line, "@bindir@", repls->bindir);
 	replace_string(line, "@hostname@", repls->content_zero_hostname);
 	replace_string(line, "@curusername@", (char *) repls->username);
 	if (repls->amname)
@@ -1287,7 +1289,12 @@ initialize_environment(void)
 	setenv("PG_LIBDIR", dlpath, 1);
 	setenv("PG_DLSUFFIX", DLSUFFIX, 1);
 	setenv("PG_CURUSERNAME", get_user_name(&errstr), 1);
-	setenv("PG_BINDDIR", bindir, 1);
+	/*
+	 * Cloudberry: "--bindir=" leaves bindir NULL, meaning "use PATH"; passing
+	 * NULL to setenv() crashes, so leave PG_BINDDIR unset then.
+	 */
+	if (bindir)
+		setenv("PG_BINDDIR", bindir, 1);
 	setenv("PG_HOSTNAME", get_host_name(is_singlenode_mode ? -1 : 0, 'p'), 1);
 
 	if (nolocale)
