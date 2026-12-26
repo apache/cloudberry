@@ -2722,6 +2722,11 @@ CTranslatorDXLToPlStmt::TranslateDXLParallelHash(
 		plan->parallel_aware = true;
 		plan->parallel_safe = true;
 		hash->sync_barrier = true;
+		// ExecHashTableCreate sizes the shared hash table of a parallel-aware
+		// Hash from rows_total, the estimated rows of all workers, instead of
+		// the per-worker plan_rows of its child. If rows_total is 0, it falls
+		// back to an estimate of 1000 rows.
+		hash->rows_total = left_plan->plan_rows * recvslice->parallel_workers;
 	}
 	else
 	{
