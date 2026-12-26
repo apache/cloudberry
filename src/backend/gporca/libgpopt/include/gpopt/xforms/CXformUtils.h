@@ -291,6 +291,15 @@ public:
 	static CXform::EXformPromise ExfpExpandJoinOrder(CExpressionHandle &exprhdl,
 													 const CXform *xform);
 
+	// number of workers per segment for a parallel scan of a relation
+	static ULONG UlParallelScanWorkers(const IMDRelation *pmdrel);
+
+	// check if memo contains operations incompatible with parallel execution
+	static BOOL FHasParallelIncompatibleOps(CMemo *pmemo);
+
+	// check if memo (extracted from expression handle) contains operations incompatible with parallel execution
+	static BOOL FHasParallelIncompatibleOps(CExpressionHandle &exprhdl);
+
 	// extract foreign key
 	static CColRefSet *PcrsFKey(CMemoryPool *mp, CExpressionArray *pdrgpexpr,
 								CColRefSet *prcsOutput, CColRefSet *pcrsKey);

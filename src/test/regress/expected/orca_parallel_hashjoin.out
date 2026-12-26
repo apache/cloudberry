@@ -1,0 +1,479 @@
+--
+-- ORCA Parallel Hash Join
+--
+-- ORCA can implement inner and left outer joins as a parallel-aware hash
+-- join whose workers share one hash table. The alternative is gated by
+-- optimizer_enable_parallel_hashjoin, and like every other hash join also
+-- by optimizer_enable_hashjoin, optimizer_penalize_skew and
+-- optimizer_discard_redistribute_hashjoin.
+--
+-- All GUCs are set locally in this file; the plans must stay stable with
+-- 3 segments and max_parallel_workers_per_gather = 2 (4 where set).
+--
+create schema orca_parallel_hashjoin;
+set search_path = orca_parallel_hashjoin, public;
+set optimizer = on;
+set optimizer_trace_fallback = on;
+create table phj_small (a int, b int)
+with (parallel_workers = 2) distributed by (a);
+create table phj_large (c int, d int)
+with (parallel_workers = 2) distributed by (c);
+insert into phj_small select i, i + 1 from generate_series(1, 1000) i;
+insert into phj_large select i, i + 2 from generate_series(1, 20000) i;
+analyze phj_small;
+analyze phj_large;
+-- join key with only two values
+create table phj_skew_outer (id int, k int)
+with (parallel_workers = 2) distributed by (id);
+create table phj_skew_inner (id int, k int)
+with (parallel_workers = 2) distributed by (id);
+insert into phj_skew_outer select i, i % 2 from generate_series(1, 20000) i;
+insert into phj_skew_inner select i, i % 2 from generate_series(1, 1000) i;
+analyze phj_skew_outer;
+analyze phj_skew_inner;
+set enable_parallel = on;
+set max_parallel_workers_per_gather = 2;
+set parallel_setup_cost = 0;
+set min_parallel_table_scan_size = 0;
+set min_parallel_index_scan_size = 0;
+set optimizer_enable_parallel_hashjoin = on;
+--
+-- both GUCs on: parallel inner and left outer hash joins
+--
+explain (costs off)
+select count(*) from phj_large l join phj_small s on l.c = s.a;
+                           QUERY PLAN                           
+----------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 6:1  (slice1; segments: 6)
+         ->  Partial Aggregate
+               ->  Parallel Hash Join
+                     Hash Cond: (l.c = s.a)
+                     ->  Parallel Seq Scan on phj_large l
+                     ->  Parallel Hash
+                           ->  Parallel Seq Scan on phj_small s
+ Optimizer: GPORCA
+(9 rows)
+
+select count(*) from phj_large l join phj_small s on l.c = s.a;
+ count 
+-------
+  1000
+(1 row)
+
+explain (costs off)
+select count(*), count(s.b) from phj_large l left join phj_small s on l.c = s.a;
+                           QUERY PLAN                           
+----------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 6:1  (slice1; segments: 6)
+         ->  Partial Aggregate
+               ->  Parallel Hash Left Join
+                     Hash Cond: (l.c = s.a)
+                     ->  Parallel Seq Scan on phj_large l
+                     ->  Parallel Hash
+                           ->  Parallel Seq Scan on phj_small s
+ Optimizer: GPORCA
+(9 rows)
+
+select count(*), count(s.b) from phj_large l left join phj_small s on l.c = s.a;
+ count | count 
+-------+-------
+ 20000 |  1000
+(1 row)
+
+--
+-- optimizer_enable_hashjoin = off disables the parallel hash joins too
+--
+set optimizer_enable_hashjoin = off;
+explain (costs off)
+select count(*) from phj_large l join phj_small s on l.c = s.a;
+                             QUERY PLAN                              
+---------------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 6:1  (slice1; segments: 6)
+         ->  Partial Aggregate
+               ->  Nested Loop
+                     Join Filter: (l.c = s.a)
+                     ->  Broadcast Motion 6:6  (slice2; segments: 6)
+                           ->  Parallel Seq Scan on phj_small s
+                     ->  Materialize
+                           ->  Parallel Seq Scan on phj_large l
+ Optimizer: GPORCA
+(10 rows)
+
+select count(*) from phj_large l join phj_small s on l.c = s.a;
+ count 
+-------
+  1000
+(1 row)
+
+explain (costs off)
+select count(*), count(s.b) from phj_large l left join phj_small s on l.c = s.a;
+                                QUERY PLAN                                 
+---------------------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 6:1  (slice1; segments: 6)
+         ->  Partial Aggregate
+               ->  Nested Loop Left Join
+                     Join Filter: (l.c = s.a)
+                     ->  Parallel Seq Scan on phj_large l
+                     ->  Materialize
+                           ->  Broadcast Motion 6:6  (slice2; segments: 6)
+                                 ->  Parallel Seq Scan on phj_small s
+ Optimizer: GPORCA
+(10 rows)
+
+select count(*), count(s.b) from phj_large l left join phj_small s on l.c = s.a;
+ count | count 
+-------+-------
+ 20000 |  1000
+(1 row)
+
+reset optimizer_enable_hashjoin;
+--
+-- like the serial hash join, a parallel hash join penalizes a redistribute
+-- child that is skewed on the join key, and is discarded with a redistribute
+-- child when optimizer_discard_redistribute_hashjoin is on; either way the
+-- inner side is broadcast instead
+--
+set optimizer_penalize_skew = off;
+explain (costs off)
+select count(*) from phj_skew_outer o join phj_skew_inner i on o.k = i.k;
+                                  QUERY PLAN                                  
+------------------------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 6:1  (slice1; segments: 6)
+         ->  Partial Aggregate
+               ->  Parallel Hash Join
+                     Hash Cond: (o.k = i.k)
+                     ->  Redistribute Motion 6:6  (slice2; segments: 6)
+                           Hash Key: o.k
+                           Hash Module: 3
+                           ->  Parallel Seq Scan on phj_skew_outer o
+                     ->  Parallel Hash
+                           ->  Redistribute Motion 6:6  (slice3; segments: 6)
+                                 Hash Key: i.k
+                                 Hash Module: 3
+                                 ->  Parallel Seq Scan on phj_skew_inner i
+ Optimizer: GPORCA
+(15 rows)
+
+set optimizer_penalize_skew = on;
+explain (costs off)
+select count(*) from phj_skew_outer o join phj_skew_inner i on o.k = i.k;
+                                    QUERY PLAN                                     
+-----------------------------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 6:1  (slice1; segments: 6)
+         ->  Partial Aggregate
+               ->  Parallel Hash Join
+                     Hash Cond: (o.k = i.k)
+                     ->  Parallel Seq Scan on phj_skew_outer o
+                     ->  Parallel Hash
+                           ->  Broadcast Workers Motion 6:6  (slice2; segments: 6)
+                                 ->  Parallel Seq Scan on phj_skew_inner i
+ Optimizer: GPORCA
+(10 rows)
+
+select count(*) from phj_skew_outer o join phj_skew_inner i on o.k = i.k;
+  count   
+----------
+ 10000000
+(1 row)
+
+set optimizer_penalize_skew = off;
+set optimizer_discard_redistribute_hashjoin = on;
+explain (costs off)
+select count(*) from phj_skew_outer o join phj_skew_inner i on o.k = i.k;
+                                    QUERY PLAN                                     
+-----------------------------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 6:1  (slice1; segments: 6)
+         ->  Partial Aggregate
+               ->  Parallel Hash Join
+                     Hash Cond: (o.k = i.k)
+                     ->  Parallel Seq Scan on phj_skew_outer o
+                     ->  Parallel Hash
+                           ->  Broadcast Workers Motion 6:6  (slice2; segments: 6)
+                                 ->  Parallel Seq Scan on phj_skew_inner i
+ Optimizer: GPORCA
+(10 rows)
+
+select count(*) from phj_skew_outer o join phj_skew_inner i on o.k = i.k;
+  count   
+----------
+ 10000000
+(1 row)
+
+reset optimizer_discard_redistribute_hashjoin;
+reset optimizer_penalize_skew;
+--
+-- a parallel scan never uses more than max_parallel_workers_per_gather
+-- workers per segment, even if the table's parallel_workers asks for more
+--
+create table phj_w4 (a int, b int)
+with (parallel_workers = 4) distributed by (a);
+insert into phj_w4 select i, i from generate_series(1, 1000) i;
+analyze phj_w4;
+explain (costs off)
+select count(*) from phj_w4;
+                   QUERY PLAN                   
+------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 6:1  (slice1; segments: 6)
+         ->  Partial Aggregate
+               ->  Parallel Seq Scan on phj_w4
+ Optimizer: GPORCA
+(5 rows)
+
+select count(*) from phj_w4;
+ count 
+-------
+  1000
+(1 row)
+
+explain (costs off)
+select count(*) from phj_large l join phj_w4 w on l.c = w.a;
+                         QUERY PLAN                          
+-------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 6:1  (slice1; segments: 6)
+         ->  Partial Aggregate
+               ->  Parallel Hash Join
+                     Hash Cond: (l.c = w.a)
+                     ->  Parallel Seq Scan on phj_large l
+                     ->  Parallel Hash
+                           ->  Parallel Seq Scan on phj_w4 w
+ Optimizer: GPORCA
+(9 rows)
+
+select count(*) from phj_large l join phj_w4 w on l.c = w.a;
+ count 
+-------
+  1000
+(1 row)
+
+--
+-- a parallel hash join is costed with the workers of its own slice, not with
+-- the workers of the scan below a motion on the probe side: the hash table is
+-- built on phj_w4, which is distributed on the join key, and only phj_w2 is
+-- moved, although it is scanned by fewer workers
+--
+create table phj_w2 (c int, d int)
+with (parallel_workers = 2) distributed by (d);
+insert into phj_w2 select i % 1000, i from generate_series(1, 10000) i;
+analyze phj_w2;
+set max_parallel_workers_per_gather = 4;
+explain (costs off)
+select count(*) from phj_w4 join phj_w2 on phj_w4.a = phj_w2.c;
+                               QUERY PLAN                                
+-------------------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 12:1  (slice1; segments: 12)
+         ->  Partial Aggregate
+               ->  Parallel Hash Join
+                     Hash Cond: (phj_w2.c = phj_w4.a)
+                     ->  Redistribute Motion 6:12  (slice2; segments: 6)
+                           Hash Key: phj_w2.c
+                           Hash Module: 3
+                           ->  Parallel Seq Scan on phj_w2
+                     ->  Parallel Hash
+                           ->  Parallel Seq Scan on phj_w4
+ Optimizer: GPORCA
+(12 rows)
+
+select count(*) from phj_w4 join phj_w2 on phj_w4.a = phj_w2.c;
+ count 
+-------
+  9990
+(1 row)
+
+set max_parallel_workers_per_gather = 2;
+--
+-- optimizer_enable_motion_redistribute = off also disables the random motion
+-- that matches a probe side scanned by 4 workers to a join of 2 workers
+--
+create table phj_w4d (c int, d int)
+with (parallel_workers = 4) distributed by (d);
+insert into phj_w4d select i, i + 1 from generate_series(1, 100000) i;
+analyze phj_w4d;
+set max_parallel_workers_per_gather = 4;
+set optimizer_enable_nljoin = off;
+set optimizer_enable_motion_hash_distribute_workers = off;
+explain (costs off)
+select count(*) from phj_w4d w join phj_small s on w.c = s.a;
+                                    QUERY PLAN                                     
+-----------------------------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 6:1  (slice1; segments: 6)
+         ->  Partial Aggregate
+               ->  Parallel Hash Join
+                     Hash Cond: (w.c = s.a)
+                     ->  Redistribute Motion 12:6  (slice2; segments: 12)
+                           Hash Module: 3
+                           ->  Parallel Seq Scan on phj_w4d w
+                     ->  Parallel Hash
+                           ->  Broadcast Workers Motion 6:6  (slice3; segments: 6)
+                                 ->  Parallel Seq Scan on phj_small s
+ Optimizer: GPORCA
+(12 rows)
+
+set optimizer_enable_motion_redistribute = off;
+explain (costs off)
+select count(*) from phj_w4d w join phj_small s on w.c = s.a;
+                         QUERY PLAN                         
+------------------------------------------------------------
+ Aggregate
+   ->  Hash Join
+         Hash Cond: (w.c = s.a)
+         ->  Gather Motion 12:1  (slice1; segments: 12)
+               ->  Parallel Seq Scan on phj_w4d w
+         ->  Hash
+               ->  Gather Motion 6:1  (slice2; segments: 6)
+                     ->  Parallel Seq Scan on phj_small s
+ Optimizer: GPORCA
+(9 rows)
+
+select count(*) from phj_w4d w join phj_small s on w.c = s.a;
+ count 
+-------
+  1000
+(1 row)
+
+reset optimizer_enable_motion_redistribute;
+reset optimizer_enable_motion_hash_distribute_workers;
+reset optimizer_enable_nljoin;
+set max_parallel_workers_per_gather = 2;
+--
+-- the shared hash table is sized from the estimated rows of all workers: a
+-- build side that does not fit in memory starts with more than one batch
+--
+create function phj_original_batches(query text) returns int
+language plpgsql as
+$$
+declare
+  ln text;
+begin
+  for ln in execute 'explain (analyze, costs off, timing off, summary off) ' || query
+  loop
+    if ln ~ 'Batches: ' then
+      return coalesce(substring(ln from 'Batches: \d+ \(originally (\d+)\)'),
+                      substring(ln from 'Batches: (\d+)'))::int;
+    end if;
+  end loop;
+  return null;
+end;
+$$;
+create table phj_build (a int, b int)
+with (parallel_workers = 2) distributed by (a);
+insert into phj_build select i, i from generate_series(1, 200000) i;
+analyze phj_build;
+create table phj_probe (c int, d int)
+with (parallel_workers = 2) distributed by (c);
+insert into phj_probe select i, i from generate_series(1, 400000) i;
+analyze phj_probe;
+set statement_mem = '1MB';
+explain (costs off)
+select count(*) from phj_probe p join phj_build b on p.c = b.a;
+                           QUERY PLAN                           
+----------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 6:1  (slice1; segments: 6)
+         ->  Partial Aggregate
+               ->  Parallel Hash Join
+                     Hash Cond: (p.c = b.a)
+                     ->  Parallel Seq Scan on phj_probe p
+                     ->  Parallel Hash
+                           ->  Parallel Seq Scan on phj_build b
+ Optimizer: GPORCA
+(9 rows)
+
+-- the function call itself is not supported by ORCA, the query inside it is
+set optimizer_trace_fallback = off;
+select phj_original_batches(
+  'select count(*) from phj_probe p join phj_build b on p.c = b.a') > 1
+  as starts_multibatch;
+ starts_multibatch 
+-------------------
+ t
+(1 row)
+
+set optimizer_trace_fallback = on;
+select count(*) from phj_probe p join phj_build b on p.c = b.a;
+ count  
+--------
+ 200000
+(1 row)
+
+reset statement_mem;
+--
+-- optimizer_enable_parallel_hashjoin = off leaves the serial hash joins
+--
+set optimizer_enable_parallel_hashjoin = off;
+explain (costs off)
+select count(*) from phj_large l join phj_small s on l.c = s.a;
+                                  QUERY PLAN                                  
+------------------------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Partial Aggregate
+               ->  Hash Join
+                     Hash Cond: (l.c = s.a)
+                     ->  Redistribute Motion 6:3  (slice2; segments: 6)
+                           Hash Key: l.c
+                           ->  Parallel Seq Scan on phj_large l
+                     ->  Hash
+                           ->  Redistribute Motion 6:3  (slice3; segments: 6)
+                                 Hash Key: s.a
+                                 ->  Parallel Seq Scan on phj_small s
+ Optimizer: GPORCA
+(13 rows)
+
+select count(*) from phj_large l join phj_small s on l.c = s.a;
+ count 
+-------
+  1000
+(1 row)
+
+explain (costs off)
+select count(*), count(s.b) from phj_large l left join phj_small s on l.c = s.a;
+                                  QUERY PLAN                                  
+------------------------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Partial Aggregate
+               ->  Hash Left Join
+                     Hash Cond: (l.c = s.a)
+                     ->  Redistribute Motion 6:3  (slice2; segments: 6)
+                           Hash Key: l.c
+                           ->  Parallel Seq Scan on phj_large l
+                     ->  Hash
+                           ->  Redistribute Motion 6:3  (slice3; segments: 6)
+                                 Hash Key: s.a
+                                 ->  Parallel Seq Scan on phj_small s
+ Optimizer: GPORCA
+(13 rows)
+
+select count(*), count(s.b) from phj_large l left join phj_small s on l.c = s.a;
+ count | count 
+-------+-------
+ 20000 |  1000
+(1 row)
+
+reset optimizer_enable_parallel_hashjoin;
+reset min_parallel_index_scan_size;
+reset min_parallel_table_scan_size;
+reset parallel_setup_cost;
+reset max_parallel_workers_per_gather;
+reset enable_parallel;
+reset optimizer_trace_fallback;
+reset optimizer;
+-- start_ignore
+drop schema orca_parallel_hashjoin cascade;
+NOTICE:  drop cascades to 4 other objects
+DETAIL:  drop cascades to table phj_small
+drop cascades to table phj_large
+drop cascades to table phj_skew_outer
+drop cascades to table phj_skew_inner
+-- end_ignore

@@ -57,6 +57,7 @@
 #include "gpopt/optimizer/COptimizerConfig.h"
 #include "gpopt/search/CGroupExpression.h"
 #include "gpopt/search/CGroupProxy.h"
+#include "gpopt/search/CMemo.h"
 #include "gpopt/xforms/CDecorrelator.h"
 #include "gpopt/xforms/CSubqueryHandler.h"
 #include "gpopt/xforms/CXformExploration.h"
@@ -69,6 +70,8 @@
 #include "naucrates/md/IMDTypeInt8.h"
 #include "naucrates/md/IMDTypeOid.h"
 #include "naucrates/statistics/CFilterStatsProcessor.h"
+
+extern int max_parallel_workers_per_gather;
 
 using namespace gpopt;
 
@@ -97,6 +100,131 @@ CXformUtils::ExfpLogicalJoin2PhysicalJoin(CExpressionHandle &exprhdl)
 	}
 
 	return CXform::ExfpHigh;
+}
+
+//---------------------------------------------------------------------------
+//	@function:
+//		CXformUtils::UlParallelScanWorkers
+//
+//	@doc:
+//		Number of workers per segment for a parallel scan of the given
+//		relation: its parallel_workers reloption if set, otherwise
+//		max_parallel_workers_per_gather, and never more than
+//		max_parallel_workers_per_gather, as the Postgres planner does in
+//		compute_parallel_worker().
+//
+//---------------------------------------------------------------------------
+ULONG
+CXformUtils::UlParallelScanWorkers(const IMDRelation *pmdrel)
+{
+	GPOS_ASSERT(nullptr != pmdrel);
+
+	ULONG ulParallelWorkers = 2;
+	INT table_parallel_workers = pmdrel->ParallelWorkers();
+	if (table_parallel_workers > 0)
+	{
+		ulParallelWorkers = (ULONG) table_parallel_workers;
+	}
+	else if (max_parallel_workers_per_gather > 0)
+	{
+		ulParallelWorkers = (ULONG) max_parallel_workers_per_gather;
+	}
+
+	if (max_parallel_workers_per_gather > 0 &&
+		ulParallelWorkers > (ULONG) max_parallel_workers_per_gather)
+	{
+		ulParallelWorkers = (ULONG) max_parallel_workers_per_gather;
+	}
+
+	return ulParallelWorkers;
+}
+
+//---------------------------------------------------------------------------
+//	@function:
+//		CXformUtils::FHasParallelIncompatibleOps
+//
+//	@doc:
+//		Check if memo contains operations incompatible with parallel execution
+//
+//---------------------------------------------------------------------------
+BOOL
+CXformUtils::FHasParallelIncompatibleOps(CMemo *pmemo)
+{
+	if (nullptr == pmemo)
+	{
+		return false;
+	}
+
+	// Iterate through all groups in memo to check for parallel-incompatible operations
+	const ULONG_PTR ulGroups = pmemo->UlpGroups();
+	for (ULONG_PTR ul = 0; ul < ulGroups; ul++)
+	{
+		CGroup *pgroupCurrent = pmemo->Pgroup(ul);
+		if (nullptr == pgroupCurrent)
+		{
+			continue;
+		}
+
+		// Check all group expressions in this group using CGroupProxy
+		CGroupProxy gp(pgroupCurrent);
+		CGroupExpression *pgexpr = gp.PgexprFirst();
+		while (nullptr != pgexpr)
+		{
+			COperator::EOperatorId eopid = pgexpr->Pop()->Eopid();
+
+			// Check for CTE-related operators (incompatible with parallel execution)
+			if (COperator::EopLogicalCTEProducer == eopid ||
+				COperator::EopLogicalCTEConsumer == eopid ||
+				COperator::EopLogicalSequence == eopid ||
+				COperator::EopLogicalSequenceProject == eopid)
+			{
+				return true;
+			}
+
+			if (COperator::EopLogicalUnion == eopid ||
+				COperator::EopLogicalUnionAll == eopid ||
+				COperator::EopLogicalIntersect == eopid ||
+				COperator::EopLogicalIntersectAll == eopid ||
+				COperator::EopLogicalDifference == eopid ||
+				COperator::EopLogicalDifferenceAll == eopid)
+			{
+				// Set operations are not supported in parallel plans
+				return true;
+			}
+
+			pgexpr = gp.PgexprNext(pgexpr);
+		}
+	}
+
+	return false;
+}
+
+//---------------------------------------------------------------------------
+//	@function:
+//		CXformUtils::FHasParallelIncompatibleOps
+//
+//	@doc:
+//		Check if memo (extracted from expression handle) contains
+//		operations incompatible with parallel execution
+//
+//---------------------------------------------------------------------------
+BOOL
+CXformUtils::FHasParallelIncompatibleOps(CExpressionHandle &exprhdl)
+{
+	CGroupExpression *pgexprHandle = exprhdl.Pgexpr();
+	if (nullptr == pgexprHandle)
+	{
+		return false;
+	}
+
+	CGroup *pgroup = pgexprHandle->Pgroup();
+	if (nullptr == pgroup)
+	{
+		return false;
+	}
+
+	CMemo *pmemo = pgroup->Pmemo();
+	return FHasParallelIncompatibleOps(pmemo);
 }
 
 

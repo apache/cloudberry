@@ -23,6 +23,8 @@
 #include "gpopt/base/CColRefTable.h"
 #include "gpopt/base/CConstraintInterval.h"
 #include "gpopt/base/CDistributionSpecRandom.h"
+#include "gpopt/base/CDistributionSpecReplicatedWorkers.h"
+#include "gpopt/base/CDistributionSpecWorkerRandom.h"
 #include "gpopt/base/CKeyCollection.h"
 #include "gpopt/base/COptCtxt.h"
 #include "gpopt/exception.h"
@@ -48,6 +50,9 @@
 #include "gpopt/operators/CPhysicalCTEProducer.h"
 #include "gpopt/operators/CPhysicalMotionRandom.h"
 #include "gpopt/operators/CPhysicalNLJoin.h"
+#include "gpopt/operators/CPhysicalParallelAppendTableScan.h"
+#include "gpopt/operators/CPhysicalParallelHashJoin.h"
+#include "gpopt/operators/CPhysicalParallelTableScan.h"
 #include "gpopt/operators/CPredicateUtils.h"
 #include "gpopt/operators/CScalarArray.h"
 #include "gpopt/operators/CScalarArrayCoerceExpr.h"
@@ -63,6 +68,7 @@
 #include "gpopt/operators/CScalarProjectList.h"
 #include "gpopt/operators/CScalarValuesList.h"
 #include "gpopt/optimizer/COptimizerConfig.h"
+#include "gpopt/search/CGroupProxy.h"
 #include "gpopt/search/CMemo.h"
 #include "gpopt/translate/CTranslatorExprToDXLUtils.h"
 #include "naucrates/base/IDatumBool.h"
@@ -1248,6 +1254,31 @@ CUtils::FHashJoin(COperator *pop)
 	return (nullptr != popHJN);
 }
 
+// check if a given operator is a parallel hash join
+BOOL
+CUtils::FParallelHashJoin(COperator *pop)
+{
+	GPOS_ASSERT(nullptr != pop);
+
+	CPhysicalParallelHashJoin *popPHJN = nullptr;
+	if (pop->FPhysical())
+	{
+		popPHJN = dynamic_cast<CPhysicalParallelHashJoin *>(pop);
+	}
+
+	return (nullptr != popPHJN);
+}
+
+// check if a given operator is a parallel left outer hash join
+BOOL
+CUtils::FParallelLeftOuterHashJoin(COperator *pop)
+{
+	GPOS_ASSERT(nullptr != pop);
+
+	return (nullptr != pop &&
+			COperator::EopPhysicalParallelLeftOuterHashJoin == pop->Eopid());
+}
+
 // check if a given operator is a correlated nested loops join
 BOOL
 CUtils::FCorrelatedNLJoin(COperator *pop)
@@ -1287,7 +1318,7 @@ CUtils::FPhysicalJoin(COperator *pop)
 	return FHashJoin(pop) || FNLJoin(pop);
 }
 
-// check if a given operator is a physical agg
+// check if a given operator is a physical scan
 BOOL
 CUtils::FPhysicalScan(COperator *pop)
 {
@@ -1302,6 +1333,15 @@ CUtils::FPhysicalScan(COperator *pop)
 	}
 
 	return (nullptr != popScan);
+}
+
+// check if a given operator is a physical parallel scan
+BOOL
+CUtils::FPhysicalParallelScan(COperator *pop)
+{
+	GPOS_ASSERT(nullptr != pop);
+
+	return (COperator::EopPhysicalParallelTableScan == pop->Eopid());
 }
 
 // check if a given operator is a physical agg
@@ -1336,6 +1376,131 @@ CUtils::FPhysicalMotion(COperator *pop)
 	}
 
 	return (nullptr != popMotion);
+}
+
+//---------------------------------------------------------------------------
+//	@function:
+//		CUtils::UlWorkersOfDistribution
+//
+//	@doc:
+//		Number of workers per segment that the rows of the given
+//		distribution are delivered to, or 0 if it is not a worker-level
+//		distribution.
+//
+//		A new worker-level distribution must be added here: a missing one
+//		returns 0 without an error, and a parallel hash join above it is
+//		then costed like a serial hash join.
+//
+//---------------------------------------------------------------------------
+ULONG
+CUtils::UlWorkersOfDistribution(CDistributionSpec *pds)
+{
+	switch (pds->Edt())
+	{
+		case CDistributionSpec::EdtWorkerRandom:
+			return CDistributionSpecWorkerRandom::PdsConvert(pds)->UlWorkers();
+		case CDistributionSpec::EdtReplicatedWorkers:
+			return CDistributionSpecReplicatedWorkers::PdsConvert(pds)
+				->UlWorkers();
+		default:
+			return 0;
+	}
+}
+
+//---------------------------------------------------------------------------
+//	@function:
+//		CUtils::UlExtractWorkersFromGroupInternal
+//
+//	@doc:
+//		Internal recursive function to extract worker count from a child group
+//		Uses visited set to avoid infinite loops from circular references
+//		If fStopAtMotion is true, stop searching when a Motion node is found
+//
+//---------------------------------------------------------------------------
+ULONG
+CUtils::UlExtractWorkersFromGroupInternal(
+	CGroup *pgroup, CBitSet *visited_groups, BOOL fStopAtMotion)
+{
+	if (nullptr == pgroup || visited_groups->Get(pgroup->Id()))
+	{
+		return 0;  // Already visited or null - avoid infinite recursion
+	}
+
+	// Mark this group as visited
+	visited_groups->ExchangeSet(pgroup->Id());
+
+	// Scan through all physical expressions in the child group
+	CGroupProxy gpChild(pgroup);
+	CGroupExpression *pgexprChild = gpChild.PgexprFirst();
+
+	while (nullptr != pgexprChild)
+	{
+		COperator *popChild = pgexprChild->Pop();
+
+		// Check for parallel table scan - this is the source of worker count
+		if (COperator::EopPhysicalParallelTableScan == popChild->Eopid())
+		{
+			CPhysicalParallelTableScan *popScan =
+				CPhysicalParallelTableScan::PopConvert(popChild);
+			return popScan->UlParallelWorkers();
+		}
+
+		if (COperator::EopPhysicalParallelAppendTableScan == popChild->Eopid())
+		{
+			CPhysicalParallelAppendTableScan *popScan =
+				CPhysicalParallelAppendTableScan::PopConvert(popChild);
+			return popScan->UlParallelWorkers();
+		}
+
+		// If requested, stop at Motion nodes (don't propagate workers across Motion)
+		if (fStopAtMotion && FPhysicalMotion(popChild))
+		{
+			return 0;
+		}
+
+		// Recursively check all children (Motion nodes, joins, etc.)
+		for (ULONG ul = 0; ul < pgexprChild->Arity(); ul++)
+		{
+			ULONG ulChildWorkers = UlExtractWorkersFromGroupInternal(
+				(*pgexprChild)[ul], visited_groups, fStopAtMotion);
+			if (ulChildWorkers > 0)
+			{
+				return ulChildWorkers;
+			}
+		}
+
+		pgexprChild = gpChild.PgexprNext(pgexprChild);
+	}
+
+	return 0;  // No parallel operators found
+}
+
+//---------------------------------------------------------------------------
+//	@function:
+//		CUtils::UlExtractWorkersFromGroup
+//
+//	@doc:
+//		Extract worker count from a child group by scanning for parallel operators
+//		This handles cases where Motion nodes hide parallel scans
+//		If fStopAtMotion is true, stop searching when a Motion node is found
+//
+//---------------------------------------------------------------------------
+ULONG
+CUtils::UlExtractWorkersFromGroup(CGroup *pgroup, BOOL fStopAtMotion)
+{
+	if (nullptr == pgroup)
+	{
+		return 0;
+	}
+
+	// Create visited set to track groups and avoid infinite recursion
+	CMemoryPool *mp = COptCtxt::PoctxtFromTLS()->Pmp();
+	CBitSet *visited = GPOS_NEW(mp) CBitSet(mp);
+	ULONG ulWorkers =
+		UlExtractWorkersFromGroupInternal(pgroup, visited, fStopAtMotion);
+	visited->Release();
+
+	return ulWorkers;
 }
 
 // check if a given operator is an FEnforcer
@@ -4262,7 +4427,8 @@ CUtils::FDuplicateHazardDistributionSpec(CDistributionSpec *pds)
 	CDistributionSpec::EDistributionType edt = pds->Edt();
 
 	return CDistributionSpec::EdtStrictReplicated == edt ||
-		   CDistributionSpec::EdtUniversal == edt;
+		   CDistributionSpec::EdtUniversal == edt ||
+		   CDistributionSpec::EdtReplicatedWorkers == edt;
 }
 
 // Check if duplicate values can be generated when executing the given Motion expression,

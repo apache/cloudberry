@@ -305,6 +305,9 @@ test: uao_dml/ao_parallel_scan_row uao_dml/ao_parallel_scan_column
 # ORCA parallel append over partitioned tables
 test: orca_parallel_append
 
+# ORCA parallel hash join
+test: orca_parallel_hashjoin
+
 # window function parallel test
 test: window_parallel
 

@@ -37,6 +37,9 @@ private:
 	// the hash join operator
 	CDXLPhysicalHashJoin *m_dxl_op;
 
+	// element being parsed: HashJoin or ParallelHashJoin
+	Edxltoken m_dxl_token;
+
 	// process the start of an element
 	void StartElement(
 		const XMLCh *const element_uri,			// URI of element's namespace
