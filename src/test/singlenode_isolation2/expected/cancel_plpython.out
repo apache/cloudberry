@@ -5,7 +5,10 @@ CREATE
 CREATE OR REPLACE FUNCTION pybusyloop() RETURNS double precision AS $$ import math while True: a = 1 return 1 $$ LANGUAGE plpython3u;
 CREATE
 
-CREATE OR REPLACE FUNCTION pysleep() RETURNS double precision AS $$ import time time.sleep(100) return 1 $$ LANGUAGE plpython3u;
+-- Cloudberry: a cancel cannot interrupt time.sleep(), it takes effect when the
+-- call returns.  So this only needs to sleep long enough for the cancel below
+-- to arrive in the meantime, which the check for active queries makes sure of.
+CREATE OR REPLACE FUNCTION pysleep() RETURNS double precision AS $$ import time time.sleep(10) return 1 $$ LANGUAGE plpython3u;
 CREATE
 
 CREATE OR REPLACE FUNCTION pyspisleep() RETURNS double precision AS $$ # container: plc_python_shared rv = plpy.execute("select pg_sleep(100)") return 1 $$ LANGUAGE plpython3u;
@@ -38,7 +41,7 @@ SELECT pg_cancel_backend(pid, 'test pg_cancel_backend') FROM pg_stat_activity WH
  t                 
  t                 
 (2 rows)
-SELECT pg_cancel_backend(pid, 'test pg_cancel_backend') FROM pg_stat_activity WHERE query LIKE 'select pysleep()%' ORDER BY pid LIMIT 2;
+SELECT pg_cancel_backend(pid, 'test pg_cancel_backend') FROM pg_stat_activity WHERE query LIKE 'select pysleep()%' AND state = 'active' ORDER BY pid LIMIT 2;
  pg_cancel_backend 
 -------------------
  t                 
@@ -54,7 +57,7 @@ SELECT pg_cancel_backend(pid, 'test pg_cancel_backend') FROM pg_stat_activity WH
 -------------------
  t                 
 (1 row)
-SELECT pg_cancel_backend(pid, 'test pg_cancel_backend') FROM pg_stat_activity WHERE query LIKE 'select pynestsleep2()%' ORDER BY pid LIMIT 1;
+SELECT pg_cancel_backend(pid, 'test pg_cancel_backend') FROM pg_stat_activity WHERE query LIKE 'select pynestsleep2()%' AND state = 'active' ORDER BY pid LIMIT 1;
  pg_cancel_backend 
 -------------------
  t                 

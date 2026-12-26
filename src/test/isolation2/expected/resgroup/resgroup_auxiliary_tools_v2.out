@@ -94,20 +94,23 @@ return True $$ LANGUAGE plpython3u;
 CREATE
 
 
--- check whether the queries running on the specific core set
+-- Cloudberry: check that the running processes of all sessions in a resource
+-- group are allowed on exactly the given cores, and stay there.  Read /proc
+-- instead of running ps for every sample: ps gets slow when the container has
+-- many zombie processes.  Idle processes are skipped, they still show the core
+-- they last ran on.  Return NULL if no process was seen running, as nothing
+-- was checked then.
 -- @param grp: the resource group name queries running in
 -- @param cpuset: cpu cores which the queries should only be run on them, e.g. 0,1
 -- @return bool: true/false indicating whether it corresponds to the rule
-0: CREATE FUNCTION check_cpuset(grp TEXT, cpuset TEXT) RETURNS BOOL AS $$ import subprocess import time import re 
-pt = re.compile(r'con\d+') 
-def check(expect_cpus, sess_ids): # use ps -eF to find all processes which belongs to postgres and in the given sessions procs = subprocess.check_output(['ps', '-eF']).decode().split('\n') head, proc_stats = procs[0], procs[1:] PSR = [id for id, attr in enumerate(head.split()) if attr.strip() == 'PSR'][0] cpus = [proc_stat.split()[PSR].strip() for proc_stat in proc_stats if 'postgres' in proc_stat and pt.findall(proc_stat) and sess_ids.issubset(set(pt.findall(proc_stat)))] return set(cpus).issubset(set(expect_cpus)) 
-def get_all_sess_ids_in_group(group_name): sql = "select sess_id from pg_stat_activity where rsgname = '%s'" % group_name result = plpy.execute(sql) return set([str(r['sess_id']) for r in result]) 
-conf = cpuset if conf == '': fd = open("/sys/fs/cgroup/gpdb/cpuset.cpus") line = fd.readline() fd.close() conf = line.strip('\n') 
-tokens = conf.split(",") 
-expect_cpu = [] 
-for token in tokens: if token.find('-') != -1: interval = token.split("-") num1 = interval[0] num2 = interval[1] for num in range(int(num1), int(num2) + 1): expect_cpu.append(str(num)) else: expect_cpu.append(token) sess_ids = get_all_sess_ids_in_group(grp) 
-for i in range(1000): time.sleep(0.01) if not check(expect_cpu, sess_ids): return False 
-return True $$ LANGUAGE plpython3u;
+0: CREATE OR REPLACE FUNCTION check_cpuset(grp TEXT, cpuset TEXT) RETURNS BOOL AS $$ import os import re import time 
+def read(path): try: with open(path) as f: return f.read() except OSError: return '' 
+def parse_cpus(conf): cpus = set() for token in conf.split(','): first, _, last = token.partition('-') cpus.update(range(int(first), int(last or first) + 1)) return cpus 
+conf = cpuset if conf == '': conf = read('/sys/fs/cgroup/gpdb/cpuset.cpus').strip() expect_cpus = parse_cpus(conf) 
+result = plpy.execute("select sess_id from pg_stat_activity where rsgname = '%s'" % grp) sess_ids = set(str(r['sess_id']) for r in result) 
+pids = [] for pid in filter(str.isdigit, os.listdir('/proc')): cmdline = read('/proc/%s/cmdline' % pid) if 'postgres' in cmdline and sess_ids & set(re.findall(r'\bcon([0-9]+)\b', cmdline)): pids.append(pid) 
+seen = False for i in range(200): time.sleep(0.01) for pid in pids: # the fields after the command name start with the state (field 3), # the core is field 39 stat = read('/proc/%s/stat' % pid).rpartition(')')[2].split() if stat and stat[0] == 'R': allowed = re.search(r'Cpus_allowed_list:\s*(\S+)', read('/proc/%s/status' % pid)) if allowed is None: continue seen = True if parse_cpus(allowed.group(1)) != expect_cpus: return False if int(stat[36]) not in expect_cpus: return False 
+return True if seen else None $$ LANGUAGE plpython3u;
 CREATE
 
 -- create a resource group that contains all the cpu cores

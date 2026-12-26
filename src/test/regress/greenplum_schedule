@@ -267,6 +267,8 @@ test: ao_unique_index_partition
 
 # disable autovacuum for the test
 test: disable_autovacuum
+# The tests below also need a restart, see restart_cluster.sql.
+test: restart_cluster
 # These cases need to run without autovacuum, as it acquiring ShareUpdateExclusiveLock
 # on table which does matter concurrent VACUUM stats on reltuples calculation.
 # TODO find why these tests fail in parallel, for now keeping them sequential
@@ -285,7 +287,7 @@ test: uaocs_compaction/drop_column
 # the end of VACUUM FULL.
 
 # uao_catalog_tables/uaocs_catalog_tables/uao_compaction/threshold/uaocs_compaction/threshold
-# should always be below disable_autovacuum, don't change the order.
+# should always be below restart_cluster, don't change the order.
 test: uao_catalog_tables
 test: uaocs_catalog_tables
 test: uao_compaction/threshold

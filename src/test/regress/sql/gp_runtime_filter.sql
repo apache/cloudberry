@@ -81,6 +81,8 @@ SELECT COUNT(*) FROM dim_rf
 
 -- Test bloom filter pushdown
 SET enable_parallel TO off;
+-- Cloudberry: analyze only the tables of each case below.  A bare ANALYZE does
+-- the whole regression database, which takes most of this test's time.
 
 -- case 1: join on distribution table and replicated table.
 DROP TABLE IF EXISTS t1;
@@ -103,7 +105,7 @@ INSERT INTO t2 select * FROM t2;
 INSERT INTO t2 select * FROM t2;
 INSERT INTO t2 select * FROM t2;
 
-ANALYZE;
+ANALYZE t1, t2;
 
 EXPLAIN (ANALYZE, COSTS OFF, SUMMARY OFF, TIMING OFF)
 SELECT t1.c3 FROM t1, t2 WHERE t1.c2 = t2.c2;
@@ -127,7 +129,7 @@ INSERT INTO t1 SELECT * FROM t1;
 INSERT INTO t1 SELECT * FROM t1;
 INSERT INTO t2 SELECT generate_series(1, 5), generate_series(1, 5);
 INSERT INTO t2 SELECT generate_series(51, 51), generate_series(51, 51);
-ANALYZE;
+ANALYZE t1, t2;
 
 EXPLAIN (ANALYZE, COSTS OFF, SUMMARY OFF, TIMING OFF)
 SELECT * FROM t1, t2 WHERE t1.c2 = t2.c2;
@@ -181,7 +183,7 @@ INSERT INTO t1 SELECT * FROM t1;
 INSERT INTO t1 SELECT * FROM t1;
 INSERT INTO t1 SELECT * FROM t1;
 INSERT INTO t2 select * FROM t2;
-ANALYZE;
+ANALYZE t1, t2;
 
 SET optimizer TO on;
 SET gp_enable_runtime_filter_pushdown TO off;
@@ -212,7 +214,7 @@ INSERT INTO t1 SELECT * FROM t1;
 INSERT INTO t2 select * FROM t2;
 INSERT INTO t2 select * FROM t2;
 INSERT INTO t3 select * FROM t3;
-ANALYZE;
+ANALYZE t1, t2, t3;
 
 SET optimizer TO off;
 SET gp_enable_runtime_filter_pushdown TO off;
@@ -237,7 +239,7 @@ INSERT INTO t1 SELECT * FROM t1;
 INSERT INTO t1 SELECT * FROM t1;
 INSERT INTO t2 SELECT generate_series(1, 5), generate_series(1, 5);
 INSERT INTO t2 SELECT generate_series(51, 51), generate_series(51, 51);
-ANALYZE;
+ANALYZE t1, t2;
 
 SET optimizer TO on;
 
