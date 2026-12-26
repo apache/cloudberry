@@ -134,6 +134,7 @@ worker_spi_main(Datum main_arg)
 {
 	int			index = DatumGetInt32(main_arg);
 	worktable  *table;
+	StringInfoData delete_buf;
 	StringInfoData buf;
 	char		name[20];
 
@@ -166,21 +167,17 @@ worker_spi_main(Datum main_arg)
 	table->schema = quote_identifier(table->schema);
 	table->name = quote_identifier(table->name);
 
+	/*
+	 * Cloudberry: PostgreSQL does this in one statement, but Cloudberry has
+	 * no writable CTEs in a query that itself writes.  Delete the deltas
+	 * first, and then add their sum to the total in the same transaction.
+	 */
+	initStringInfo(&delete_buf);
+	appendStringInfo(&delete_buf,
+					 "DELETE FROM %s.%s "
+					 "WHERE type = 'delta' RETURNING value",
+					 table->schema, table->name);
 	initStringInfo(&buf);
-	appendStringInfo(&buf,
-					 "WITH deleted AS (DELETE "
-					 "FROM %s.%s "
-					 "WHERE type = 'delta' RETURNING value), "
-					 "total AS (SELECT coalesce(sum(value), 0) as sum "
-					 "FROM deleted) "
-					 "UPDATE %s.%s "
-					 "SET value = %s.value + total.sum "
-					 "FROM total WHERE type = 'total' "
-					 "RETURNING %s.value",
-					 table->schema, table->name,
-					 table->schema, table->name,
-					 table->name,
-					 table->name);
 
 	/*
 	 * Main loop: do this until SIGTERM is received and processed by
@@ -189,6 +186,7 @@ worker_spi_main(Datum main_arg)
 	for (;;)
 	{
 		int			ret;
+		int64		delta = 0;
 
 		/*
 		 * Background workers mustn't call usleep() or any direct equivalent:
@@ -233,10 +231,38 @@ worker_spi_main(Datum main_arg)
 		StartTransactionCommand();
 		SPI_connect();
 		PushActiveSnapshot(GetTransactionSnapshot());
+		debug_query_string = delete_buf.data;
+		pgstat_report_activity(STATE_RUNNING, delete_buf.data);
+
+		/* We can now execute queries via SPI */
+		ret = SPI_execute(delete_buf.data, false, 0);
+
+		if (ret != SPI_OK_DELETE_RETURNING)
+			elog(FATAL, "cannot delete from table %s.%s: error code %d",
+				 table->schema, table->name, ret);
+
+		for (uint64 i = 0; i < SPI_processed; i++)
+		{
+			bool		isnull;
+			int32		val;
+
+			val = DatumGetInt32(SPI_getbinval(SPI_tuptable->vals[i],
+											  SPI_tuptable->tupdesc,
+											  1, &isnull));
+			if (!isnull)
+				delta += val;
+		}
+
+		resetStringInfo(&buf);
+		appendStringInfo(&buf,
+						 "UPDATE %s.%s "
+						 "SET value = value + (" INT64_FORMAT ") "
+						 "WHERE type = 'total' "
+						 "RETURNING value",
+						 table->schema, table->name, delta);
 		debug_query_string = buf.data;
 		pgstat_report_activity(STATE_RUNNING, buf.data);
 
-		/* We can now execute queries via SPI */
 		ret = SPI_execute(buf.data, false, 0);
 
 		if (ret != SPI_OK_UPDATE_RETURNING)
