@@ -154,6 +154,35 @@ extern void MemoryContextError(int errorcode, MemoryContext context,
 extern void HandleLogMemoryContextInterrupt(void);
 extern void ProcessLogMemoryContextInterrupt(void);
 
+static inline void
+IncMemAllocForTracker(MemoryContext cxt, Size mem_diff)
+{
+	MemCxtSubtreeAllocTracker *t;
+
+	t = cxt->memTracker;
+	while (t)
+	{
+		t->currentUsage += mem_diff;
+		t->peakUsage = Max(t->peakUsage, t->currentUsage);
+		t = t->parent;
+	}
+}
+
+static inline void
+DecMemAllocForTracker(MemoryContext cxt, Size mem_diff)
+{
+	MemCxtSubtreeAllocTracker *t;
+
+	t = cxt->memTracker;
+	while (t)
+	{
+		Assert(t->currentUsage >= mem_diff);
+
+		t->currentUsage -= mem_diff;
+		t = t->parent;
+	}
+}
+
 /*
  * Memory-context-type-specific functions
  */
