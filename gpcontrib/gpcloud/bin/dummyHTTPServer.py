@@ -18,6 +18,7 @@ import getopt
 import sys
 import os
 import ssl
+import time
 
 help_msg = '''./dummyHTTPServer.py 
 [-h] | [-p (--port=) <port>][-f (--filename=) <filename>][-s][-t(--type=)<S|PARAM_S>]
@@ -89,7 +90,11 @@ class PARAM_S(BaseHTTPRequestHandler):
             if self.headers['S3_Param_Req']:
                 content = self._getcontent()
                 self._set_headers(len(content))
-                self.wfile.write(content)
+                # Cloudberry: in two pieces, as a network may deliver it
+                self.wfile.write(content[:len(content) // 2])
+                self.wfile.flush()
+                time.sleep(0.2)
+                self.wfile.write(content[len(content) // 2:])
             else:
                 self._set_headers(0)
         except KeyError:
