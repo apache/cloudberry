@@ -70,7 +70,7 @@ typedef struct
  */
 static bool allow_append_initplan_for_function_scan = true;
 
-static bool try_redistribute(PlannerInfo *root, CdbpathMfjRel *g,
+static bool try_redistribute(PlannerInfo *root, JoinType jointype, CdbpathMfjRel *g,
 							 CdbpathMfjRel *o, List *redistribution_clauses, bool parallel_aware);
 
 static SplitUpdatePath *make_splitupdate_path(PlannerInfo *root, Path *subpath, Index rti);
@@ -634,7 +634,8 @@ cdbpath_create_motion_path(PlannerInfo *root,
 									CdbPathLocus_IsEntry(locus) ||
 									CdbPathLocus_IsReplicatedWorkers(locus) ||
 									CdbPathLocus_IsReplicated(locus) || /* CTAS replicated table */
-									CdbPathLocus_IsHashed(locus));
+									CdbPathLocus_IsHashed(locus) ||
+									CdbPathLocus_IsHashedOJ(locus));
 	if (!subpath->parallel_safe)
 		pathnode->path.parallel_safe = false;
 	pathnode->path.parallel_workers = locus.parallel_workers;
@@ -817,6 +818,7 @@ typedef struct
     CdbPathLocus otherlocus;
 	CdbPathLocus *colocus;
 	bool		colocus_eq_locus;
+	bool		has_const_key;
 } CdbpathMatchPredsContext;
 
 
@@ -908,6 +910,7 @@ cdbpath_match_preds_to_distkey_tail(CdbpathMatchPredsContext *ctx,
 			cdbpath_eclass_constant_is_hashable(ec, distkey->dk_opfamily))
 		{
 			codistkey = distkey;
+			ctx->has_const_key = true;
 			break;
 		}
 	}
@@ -999,6 +1002,7 @@ cdbpath_match_preds_to_distkey_tail(CdbpathMatchPredsContext *ctx,
  */
 static bool
 cdbpath_match_preds_to_distkey(PlannerInfo *root,
+							   JoinType jointype,
 							   List *mergeclause_list,
 							   Path *path,
 							   CdbPathLocus locus,
@@ -1032,8 +1036,21 @@ cdbpath_match_preds_to_distkey(PlannerInfo *root,
 	ctx.otherlocus = otherlocus;
 	ctx.colocus = colocus;
 	ctx.colocus_eq_locus = true;
+	ctx.has_const_key = false;
 
-	return cdbpath_match_preds_to_distkey_tail(&ctx, locus.distkey, list_head(locus.distkey), parallel_aware);
+	if (!cdbpath_match_preds_to_distkey_tail(&ctx, locus.distkey, list_head(locus.distkey), parallel_aware))
+		return false;
+
+	/*
+	 * For a key that is equal to a constant, the co-locus uses the columns of
+	 * 'locus'. If an outer join sets them to NULL, here or below, then the row
+	 * stays on the segment for the constant, so the co-locus is only HashedOJ.
+	 */
+	if (colocus && ctx.has_const_key && CdbPathLocus_IsHashed(*colocus) &&
+		(IS_OUTER_JOIN(jointype) || CdbPathLocus_IsHashedOJ(locus)))
+		colocus->locustype = CdbLocusType_HashedOJ;
+
+	return true;
 }
 
 
@@ -1777,7 +1794,7 @@ cdbpath_motion_for_join(PlannerInfo *root,
 		 * add redistribute motion, if fails, we gather other
 		 * to singleQE.
 		 */
-		else if (!try_redistribute(root, general, other, redistribution_clauses, false))
+		else if (!try_redistribute(root, jointype, general, other, redistribution_clauses, false))
 		{
 			/*
 			 * FIXME: do we need test other's movable?
@@ -1964,7 +1981,7 @@ cdbpath_motion_for_join(PlannerInfo *root,
 
 				if (!segGeneral->ok_to_replicate)
 				{
-					if (!try_redistribute(root, segGeneral,
+					if (!try_redistribute(root, jointype, segGeneral,
 										  other, redistribution_clauses, false))
 					{
 						/*
@@ -1992,7 +2009,7 @@ cdbpath_motion_for_join(PlannerInfo *root,
 						return other->locus;
 					else
 					{
-						if (!try_redistribute(root, segGeneral,
+						if (!try_redistribute(root, jointype, segGeneral,
 											  other, redistribution_clauses, false))
 						{
 							numsegments = CdbPathLocus_CommonSegments(segGeneral->locus,
@@ -2070,6 +2087,7 @@ cdbpath_motion_for_join(PlannerInfo *root,
 
 		/* Redistribute single rel if joining on other rel's partitioning key */
 		else if (cdbpath_match_preds_to_distkey(root,
+												jointype,
 												redistribution_clauses,
 												other->path,
 												other->locus,
@@ -2149,6 +2167,7 @@ cdbpath_motion_for_join(PlannerInfo *root,
 		/* If joining on larger rel's partitioning key, redistribute smaller. */
 		if (!small_rel->require_existing_order &&
 			cdbpath_match_preds_to_distkey(root,
+										   jointype,
 										   redistribution_clauses,
 										   large_rel->path,
 										   large_rel->locus,
@@ -2185,6 +2204,7 @@ cdbpath_motion_for_join(PlannerInfo *root,
 		/* If joining on smaller rel's partitioning key, redistribute larger. */
 		else if (!large_rel->require_existing_order &&
 				 cdbpath_match_preds_to_distkey(root,
+												jointype,
 												redistribution_clauses,
 												small_rel->path,
 												small_rel->locus,
@@ -2374,7 +2394,7 @@ has_redistributable_clause(RestrictInfo *restrictinfo)
  *       continue to find other solutions.
  */
 static bool
-try_redistribute(PlannerInfo *root, CdbpathMfjRel *g, CdbpathMfjRel *o,
+try_redistribute(PlannerInfo *root, JoinType jointype, CdbpathMfjRel *g, CdbpathMfjRel *o,
 				 List *redistribution_clauses, bool parallel_aware)
 {
 	bool g_immovable;
@@ -2416,6 +2436,7 @@ try_redistribute(PlannerInfo *root, CdbpathMfjRel *g, CdbpathMfjRel *o,
 		 * if fails then try to redistribute both g and o
 		 */
 		if (cdbpath_match_preds_to_distkey(root,
+										   jointype,
 										   redistribution_clauses,
 										   o->path,
 										   o->locus,
@@ -3459,7 +3480,7 @@ cdbpath_motion_for_parallel_join(PlannerInfo *root,
 
 			if (!segGeneral->ok_to_replicate)
 			{
-				if (!try_redistribute(root, segGeneral,
+				if (!try_redistribute(root, jointype, segGeneral,
 									  other, redistribution_clauses, parallel_aware))
 				{
 					if (parallel_aware)
@@ -3564,6 +3585,7 @@ cdbpath_motion_for_parallel_join(PlannerInfo *root,
 			}
 			/* Redistribute single rel if joining on other rel's partitioning key */
 			else if (cdbpath_match_preds_to_distkey(root,
+													jointype,
 													redistribution_clauses,
 													other->path,
 													other->locus,
@@ -3633,7 +3655,7 @@ cdbpath_motion_for_parallel_join(PlannerInfo *root,
 			Assert(outerParallel > 1);
 			if (!inner.ok_to_replicate)
 			{
-				if (!try_redistribute(root, &inner,
+				if (!try_redistribute(root, jointype, &inner,
 									  &outer, redistribution_clauses, parallel_aware))
 				{
 					/*
@@ -3668,7 +3690,7 @@ cdbpath_motion_for_parallel_join(PlannerInfo *root,
 
 			if (!inner.ok_to_replicate)
 			{
-				if (!try_redistribute(root, &inner,
+				if (!try_redistribute(root, jointype, &inner,
 									  &outer, redistribution_clauses, parallel_aware))
 				{
 					/*
@@ -3729,6 +3751,7 @@ cdbpath_motion_for_parallel_join(PlannerInfo *root,
 			}
 			/* Redistribute single rel if joining on other rel's partitioning key */
 			else if (cdbpath_match_preds_to_distkey(root,
+													jointype,
 													redistribution_clauses,
 													other->path,
 													other->locus,
@@ -3831,6 +3854,7 @@ cdbpath_motion_for_parallel_join(PlannerInfo *root,
 		/* If joining on larger rel's partitioning key, redistribute smaller. */
 		if (!small_rel->require_existing_order &&
 			cdbpath_match_preds_to_distkey(root,
+										   jointype,
 										   redistribution_clauses,
 										   large_rel->path,
 										   large_rel->locus,
@@ -3884,6 +3908,7 @@ cdbpath_motion_for_parallel_join(PlannerInfo *root,
 		else if (!large_rel->require_existing_order &&
 				(!(large_rel->path->parallel_workers > 0) || parallel_aware) &&
 				 cdbpath_match_preds_to_distkey(root,
+												jointype,
 												redistribution_clauses,
 												small_rel->path,
 												small_rel->locus,
