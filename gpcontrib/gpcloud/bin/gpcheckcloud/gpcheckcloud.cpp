@@ -213,7 +213,7 @@ static bool downloadS3(const char *urlWithOptions) {
         data_len = BUF_SIZE;
 
         if (!reader_transfer_data(reader, data_buf, data_len)) {
-            fprintf(stderr, "Failed to read data from Amazon S3\n");
+            fprintf(stderr, "Failed to read data from S3\n");
             ret = false;
             break;
         }
@@ -258,7 +258,7 @@ static bool uploadS3(const char *urlWithOptions, const char *fileToUpload) {
             }
 
             if (!writer_transfer_data(writer, data_buf, (int)read_len)) {
-                fprintf(stderr, "Failed to write data to Amazon S3\n");
+                fprintf(stderr, "Failed to write data to S3\n");
                 ret = false;
                 break;
             }
@@ -271,7 +271,10 @@ static bool uploadS3(const char *urlWithOptions, const char *fileToUpload) {
         fclose(fd);
     }
 
-    writer_cleanup(&writer);
+    if (!writer_cleanup(&writer)) {
+        fprintf(stderr, "Failed to finish writing data to S3\n");
+        ret = false;
+    }
 
     thread_cleanup();
 

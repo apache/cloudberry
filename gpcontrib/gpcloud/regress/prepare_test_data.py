@@ -230,6 +230,10 @@ def main():
     # refuses objects without server side encryption
     create_bucket("-encrypted", "s3:CreateMultipartUpload",
                   {"StringNotEquals": {"s3:x-amz-server-side-encryption": "AES256"}})
+    # for errors in the middle and at the end of an upload.  Not every service
+    # knows these actions, on AWS they are all s3:PutObject.
+    create_bucket("-deny-part", "s3:UploadPart")
+    create_bucket("-deny-complete", "s3:CompleteMultipartUpload")
 
     objects = test_objects()
     uploads = [("/%s/regress/%s" % (BUCKET, key), data) for key, data in objects.items()]

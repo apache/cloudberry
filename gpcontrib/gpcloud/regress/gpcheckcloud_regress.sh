@@ -78,6 +78,8 @@ FAILED_CASES=(
 "-d $S3_URL/small17/ wrong_secret"
 "-d $HTTPS_URL/small17/ https_verify"
 "-u $S3_URL/s3write/$RANDOM_PREFIX/refused/ wrong_secret"
+"-u s3://$GPCLOUD_TEST_ENDPOINT/$GPCLOUD_TEST_BUCKET-deny-part/"
+"-u s3://$GPCLOUD_TEST_ENDPOINT/$GPCLOUD_TEST_BUCKET-deny-complete/"
 )
 
 startTimer

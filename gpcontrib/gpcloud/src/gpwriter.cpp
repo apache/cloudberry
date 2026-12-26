@@ -150,5 +150,9 @@ bool writer_cleanup(GPWriter** writer) {
         result = false;
     }
 
+    // still there if close() has failed
+    delete *writer;
+    *writer = NULL;
+
     return result;
 }

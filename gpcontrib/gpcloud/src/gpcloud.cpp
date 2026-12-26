@@ -348,9 +348,22 @@ Datum s3_export(PG_FUNCTION_ARGS) {
 
     /* last call. destroy writer */
     if (EXTPROTOCOL_IS_LAST_CALL(fcinfo)) {
+        /*
+         * Cloudberry: closing the writer uploads the rows that are still
+         * buffered and creates the object, so the rows are lost if it fails.
+         * The WARNING of destroyGpcloudResHandle() is not enough here.
+         */
+        bool failed = resHandle != NULL && resHandle->gpwriter != NULL &&
+                      !writer_cleanup(&resHandle->gpwriter);
+
         destroyGpcloudResHandle(resHandle);
 
         EXTPROTOCOL_SET_USER_CTX(fcinfo, NULL);
+
+        if (failed) {
+            ereport(ERROR, errmsg("s3_export: could not finish writing data: %s",
+                                  s3extErrorMessage.c_str()));
+        }
 
         PG_RETURN_INT32(0);
     }
