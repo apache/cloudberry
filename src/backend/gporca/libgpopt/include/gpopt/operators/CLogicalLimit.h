@@ -139,10 +139,12 @@ public:
 
 	// derive partition consumer info
 	CPartInfo *
-	DerivePartitionInfo(CMemoryPool *,	// mp
+	DerivePartitionInfo(CMemoryPool *mp,
 						CExpressionHandle &exprhdl) const override
 	{
-		return PpartinfoPassThruOuter(exprhdl);
+		CPartInfo *part_info = PpartinfoDeriveCombine(mp, exprhdl);
+		part_info->SetMayBlockDPE();
+		return part_info;
 	}
 
 	// derive constraint property

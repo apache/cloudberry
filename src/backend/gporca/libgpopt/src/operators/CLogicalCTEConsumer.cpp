@@ -223,14 +223,20 @@ CLogicalCTEConsumer::DeriveKeyCollection(CMemoryPool *,		  //mp,
 //
 //---------------------------------------------------------------------------
 CPartInfo *
-CLogicalCTEConsumer::DerivePartitionInfo(CMemoryPool *,		  //mp,
+CLogicalCTEConsumer::DerivePartitionInfo(CMemoryPool *mp,
 										 CExpressionHandle &  //exprhdl
 ) const
 {
-	CPartInfo *ppartInfo = m_pexprInlined->DerivePartitionInfo();
-	ppartInfo->AddRef();
+	// DPE can't prune the partitioned tables of a CTE that isn't inlined. We don't
+	// know this yet, because the number of consumers can still change. Set the flag
+	// in a copy, because the original belongs to the inlined expression.
+	CPartInfo *empty = GPOS_NEW(mp) CPartInfo(mp);
+	CPartInfo *result = CPartInfo::PpartinfoCombine(
+		mp, m_pexprInlined->DerivePartitionInfo(), empty);
+	empty->Release();
+	result->SetMayBlockDPE();
 
-	return ppartInfo;
+	return result;
 }
 
 //---------------------------------------------------------------------------

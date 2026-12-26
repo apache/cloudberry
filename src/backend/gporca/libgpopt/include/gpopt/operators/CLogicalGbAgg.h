@@ -222,6 +222,16 @@ public:
 	CMaxCard DeriveMaxCard(CMemoryPool *mp,
 						   CExpressionHandle &exprhdl) const override;
 
+	// derive partition consumer info
+	CPartInfo *
+	DerivePartitionInfo(CMemoryPool *mp,
+						CExpressionHandle &exprhdl) const override
+	{
+		CPartInfo *part_info = PpartinfoDeriveCombine(mp, exprhdl);
+		part_info->SetMayBlockDPE();
+		return part_info;
+	}
+
 	// derive constraint property
 	CPropConstraint *DerivePropertyConstraint(
 		CMemoryPool *mp, CExpressionHandle &exprhdl) const override;
