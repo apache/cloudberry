@@ -291,6 +291,61 @@ select count(*) from phj_w4 join phj_w2 on phj_w4.a = phj_w2.c;
 
 set max_parallel_workers_per_gather = 2;
 --
+-- optimizer_enable_motion_redistribute = off also disables the random motion
+-- that matches a probe side scanned by 4 workers to a join of 2 workers
+--
+create table phj_w4d (c int, d int)
+with (parallel_workers = 4) distributed by (d);
+insert into phj_w4d select i, i + 1 from generate_series(1, 100000) i;
+analyze phj_w4d;
+set max_parallel_workers_per_gather = 4;
+set optimizer_enable_nljoin = off;
+set optimizer_enable_motion_hash_distribute_workers = off;
+explain (costs off)
+select count(*) from phj_w4d w join phj_small s on w.c = s.a;
+                                    QUERY PLAN                                     
+-----------------------------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 6:1  (slice1; segments: 6)
+         ->  Partial Aggregate
+               ->  Parallel Hash Join
+                     Hash Cond: (w.c = s.a)
+                     ->  Redistribute Motion 12:6  (slice2; segments: 12)
+                           Hash Module: 3
+                           ->  Parallel Seq Scan on phj_w4d w
+                     ->  Parallel Hash
+                           ->  Broadcast Workers Motion 6:6  (slice3; segments: 6)
+                                 ->  Parallel Seq Scan on phj_small s
+ Optimizer: GPORCA
+(12 rows)
+
+set optimizer_enable_motion_redistribute = off;
+explain (costs off)
+select count(*) from phj_w4d w join phj_small s on w.c = s.a;
+                         QUERY PLAN                         
+------------------------------------------------------------
+ Aggregate
+   ->  Hash Join
+         Hash Cond: (w.c = s.a)
+         ->  Gather Motion 12:1  (slice1; segments: 12)
+               ->  Parallel Seq Scan on phj_w4d w
+         ->  Hash
+               ->  Gather Motion 6:1  (slice2; segments: 6)
+                     ->  Parallel Seq Scan on phj_small s
+ Optimizer: GPORCA
+(9 rows)
+
+select count(*) from phj_w4d w join phj_small s on w.c = s.a;
+ count 
+-------
+  1000
+(1 row)
+
+reset optimizer_enable_motion_redistribute;
+reset optimizer_enable_motion_hash_distribute_workers;
+reset optimizer_enable_nljoin;
+set max_parallel_workers_per_gather = 2;
+--
 -- the shared hash table is sized from the estimated rows of all workers: a
 -- build side that does not fit in memory starts with more than one batch
 --
