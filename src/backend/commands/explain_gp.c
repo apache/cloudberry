@@ -824,7 +824,6 @@ cdbexplain_collectStatsFromNode(PlanState *planstate, CdbExplain_SendStatCtx *ct
 	si->workmemused = instr->workmemused;
 	si->workmemwanted = instr->workmemwanted;
 	si->workfileCreated = instr->workfileCreated;
-	si->firststart = instr->firststart;
 	si->numPartScanned = instr->numPartScanned;
         memcpy(&si->walusage, &instr->walusage, sizeof(WalUsage));
 
@@ -884,10 +883,6 @@ typedef struct CdbExplain_DepStatAcc
 	CdbExplain_StatInst *rsimax;
 	/* max's inst in NodeSummary */
 	CdbExplain_StatInst *nsimax;
-	/* max run-time of all the segments */
-	double		max_total;
-	/* start time of the first iteration for node with maximum runtime */
-	instr_time	firststart_of_max_total;
 } CdbExplain_DepStatAcc;
 
 static void
@@ -897,8 +892,6 @@ cdbexplain_depStatAcc_init0(CdbExplain_DepStatAcc *acc)
 	acc->rshmax = NULL;
 	acc->rsimax = NULL;
 	acc->nsimax = NULL;
-	acc->max_total = 0;
-	INSTR_TIME_SET_ZERO(acc->firststart_of_max_total);
 }								/* cdbexplain_depStatAcc_init0 */
 
 static inline void
@@ -913,11 +906,6 @@ cdbexplain_depStatAcc_upd(CdbExplain_DepStatAcc *acc,
 		acc->rshmax = rsh;
 		acc->rsimax = rsi;
 		acc->nsimax = nsi;
-	}
-	if (acc->max_total < nsi->total)
-	{
-		acc->max_total = nsi->total;
-		INSTR_TIME_ASSIGN(acc->firststart_of_max_total, nsi->firststart);
 	}
 }								/* cdbexplain_depStatAcc_upd */
 
@@ -1103,9 +1091,6 @@ cdbexplain_depositStatsToNode(PlanState *planstate, CdbExplain_RecvStatCtx *ctx)
 	ctx->workmemused_max = Max(ctx->workmemused_max, workmemused.agg.vmax);
 	ctx->workmemwanted_max = Max(ctx->workmemwanted_max, workmemwanted.agg.vmax);
 
-	instr->total = ntuples.max_total;
-	INSTR_TIME_ASSIGN(instr->firststart, ntuples.firststart_of_max_total);
-
 	/*
 	 * Put winner's stats into qDisp PlanState's Instrument node.
 	 */
@@ -1132,7 +1117,6 @@ cdbexplain_depositStatsToNode(PlanState *planstate, CdbExplain_RecvStatCtx *ctx)
 		instr->workmemused = nodeAcc->rsimax->workmemused;
 		instr->workmemwanted = nodeAcc->rsimax->workmemwanted;
 		instr->workfileCreated = nodeAcc->rsimax->workfileCreated;
-		instr->firststart = nodeAcc->rsimax->firststart;
 	 }
 
 	/* Buffer usage is summed across all workers, not taken from the winner. */
@@ -1498,7 +1482,6 @@ cdbexplain_showExecStats(struct PlanState *planstate, ExplainState *es)
 	struct CdbExplain_ShowStatCtx *ctx = es->showstatctx;
 	Instrumentation *instr = planstate->instrument;
 	CdbExplain_NodeSummary *ns = instr->cdbNodeSummary;
-	instr_time	timediff;
 	int			i;
 
 	char		totalbuf[50];
@@ -1760,19 +1743,15 @@ cdbexplain_showExecStats(struct PlanState *planstate, ExplainState *es)
 		{
 			CdbExplain_StatInst *nsi = &ns->insts[i];
 
-			if (INSTR_TIME_IS_ZERO(nsi->firststart))
+			if (nsi->nloops == 0)
 				continue;
-
-			/* Time from start of query on qDisp to worker's first result row */
-			INSTR_TIME_SET_ZERO(timediff);
-			INSTR_TIME_ACCUM_DIFF(timediff, nsi->firststart, ctx->querystarttime);
 
 			if (es->format == EXPLAIN_FORMAT_TEXT)
 			{
 				cdbexplain_formatSeconds(startbuf, sizeof(startbuf),
-										 INSTR_TIME_GET_DOUBLE(timediff), true);
+										 nsi->startup / nsi->nloops, true);
 				cdbexplain_formatSeconds(totalbuf, sizeof(totalbuf),
-										 nsi->total, true);
+										 nsi->total / nsi->nloops, true);
 				appendStringInfo(es->str,
 								 "/seg%d_%s_%s_%.0f",
 								 ns->segindex0 + i,
@@ -1783,9 +1762,9 @@ cdbexplain_showExecStats(struct PlanState *planstate, ExplainState *es)
 			else
 			{
 				cdbexplain_formatSeconds(startbuf, sizeof(startbuf),
-										 INSTR_TIME_GET_DOUBLE(timediff), false);
+										 nsi->startup / nsi->nloops, false);
 				cdbexplain_formatSeconds(totalbuf, sizeof(totalbuf),
-										 nsi->total, false);
+										 nsi->total / nsi->nloops, false);
 
 				ExplainOpenGroup("Segment", NULL, false, es);
 				ExplainPropertyInteger("Segment index", NULL, ns->segindex0 + i, es);
