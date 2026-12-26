@@ -23,6 +23,9 @@ import com.google.inject.Scopes;
 import org.apache.cloudberry.dlagent.config.AgentConfig;
 import org.apache.cloudberry.dlagent.grpc.service.CatalogManagementGrpcService;
 import org.apache.cloudberry.dlagent.grpc.service.IcebergCatalogGrpcService;
+import org.apache.cloudberry.dlagent.iceberg.FileIOCache;
+import org.apache.cloudberry.dlagent.iceberg.IcebergTables;
+import org.apache.cloudberry.dlagent.iceberg.OperationClaims;
 import org.apache.cloudberry.dlagent.mapper.RequestOptionMapper;
 
 /**
@@ -43,6 +46,9 @@ public final class AgentModule extends AbstractModule {
         bind(AgentConfig.class).toInstance(config);
         bind(VersionInfo.class).toInstance(versionInfo);
         bind(RequestOptionMapper.class).in(Scopes.SINGLETON);
+        bind(FileIOCache.class).toInstance(new FileIOCache());
+        bind(OperationClaims.class).toInstance(new OperationClaims());
+        bind(IcebergTables.class).in(Scopes.SINGLETON);
         bind(IcebergCatalogGrpcService.class).in(Scopes.SINGLETON);
         bind(CatalogManagementGrpcService.class).in(Scopes.SINGLETON);
     }
