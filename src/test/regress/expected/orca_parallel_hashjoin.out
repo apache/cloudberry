@@ -291,6 +291,68 @@ select count(*) from phj_w4 join phj_w2 on phj_w4.a = phj_w2.c;
 
 set max_parallel_workers_per_gather = 2;
 --
+-- the shared hash table is sized from the estimated rows of all workers: a
+-- build side that does not fit in memory starts with more than one batch
+--
+create function phj_original_batches(query text) returns int
+language plpgsql as
+$$
+declare
+  ln text;
+begin
+  for ln in execute 'explain (analyze, costs off, timing off, summary off) ' || query
+  loop
+    if ln ~ 'Batches: ' then
+      return coalesce(substring(ln from 'Batches: \d+ \(originally (\d+)\)'),
+                      substring(ln from 'Batches: (\d+)'))::int;
+    end if;
+  end loop;
+  return null;
+end;
+$$;
+create table phj_build (a int, b int)
+with (parallel_workers = 2) distributed by (a);
+insert into phj_build select i, i from generate_series(1, 200000) i;
+analyze phj_build;
+create table phj_probe (c int, d int)
+with (parallel_workers = 2) distributed by (c);
+insert into phj_probe select i, i from generate_series(1, 400000) i;
+analyze phj_probe;
+set statement_mem = '1MB';
+explain (costs off)
+select count(*) from phj_probe p join phj_build b on p.c = b.a;
+                           QUERY PLAN                           
+----------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 6:1  (slice1; segments: 6)
+         ->  Partial Aggregate
+               ->  Parallel Hash Join
+                     Hash Cond: (p.c = b.a)
+                     ->  Parallel Seq Scan on phj_probe p
+                     ->  Parallel Hash
+                           ->  Parallel Seq Scan on phj_build b
+ Optimizer: GPORCA
+(9 rows)
+
+-- the function call itself is not supported by ORCA, the query inside it is
+set optimizer_trace_fallback = off;
+select phj_original_batches(
+  'select count(*) from phj_probe p join phj_build b on p.c = b.a') > 1
+  as starts_multibatch;
+ starts_multibatch 
+-------------------
+ t
+(1 row)
+
+set optimizer_trace_fallback = on;
+select count(*) from phj_probe p join phj_build b on p.c = b.a;
+ count  
+--------
+ 200000
+(1 row)
+
+reset statement_mem;
+--
 -- optimizer_enable_parallel_hashjoin = off leaves the serial hash joins
 --
 set optimizer_enable_parallel_hashjoin = off;
