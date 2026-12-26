@@ -66,7 +66,9 @@ ERROR:  parameter "ssl_renegotiation_limit" cannot be changed
 CREATE ROLE regress_host_resource_admin NOSUPERUSER;
 -- Revoke privileges not yet granted
 REVOKE SET, ALTER SYSTEM ON PARAMETER work_mem FROM regress_host_resource_admin;
+NOTICE:  no privileges could be revoked
 REVOKE SET, ALTER SYSTEM ON PARAMETER zero_damaged_pages FROM regress_host_resource_admin;
+NOTICE:  no privileges could be revoked
 -- Check the new role does not yet have privileges on parameters
 SELECT has_parameter_privilege('regress_host_resource_admin', 'work_mem', 'SET, ALTER SYSTEM');
  has_parameter_privilege 
@@ -107,6 +109,7 @@ SELECT has_parameter_privilege('regress_host_resource_admin', 'zero_damaged_page
 (1 row)
 
 REVOKE SET ON PARAMETER zero_damaged_pages FROM regress_host_resource_admin;
+NOTICE:  no privileges could be revoked
 SELECT has_parameter_privilege('regress_host_resource_admin', 'zero_damaged_pages', 'SET');
  has_parameter_privilege 
 -------------------------
@@ -159,6 +162,7 @@ SELECT has_parameter_privilege('regress_host_resource_admin', 'work_mem', 'ALTER
 (1 row)
 
 REVOKE SET ON PARAMETER work_mem FROM regress_host_resource_admin;
+NOTICE:  no privileges could be revoked
 SELECT has_parameter_privilege('regress_host_resource_admin', 'work_mem', 'SET');
  has_parameter_privilege 
 -------------------------
@@ -200,6 +204,7 @@ SELECT has_parameter_privilege('regress_host_resource_admin', 'work_mem', 'ALTER
 -- Revoke privileges from a non-existent custom GUC.  This should not create
 -- entries in the catalog.
 REVOKE ALL ON PARAMETER "none.such" FROM regress_host_resource_admin;
+NOTICE:  no privileges could be revoked
 SELECT 1 FROM pg_parameter_acl WHERE parname = 'none.such';
  ?column? 
 ----------
@@ -453,7 +458,7 @@ ERROR:  permission denied to set parameter "lc_messages"
 SELECT set_config ('temp_buffers', '8192', false); -- ok
  set_config 
 ------------
- 64MB
+ 256MB
 (1 row)
 
 ALTER SYSTEM RESET autovacuum_work_mem;  -- ok, privileges have been granted
