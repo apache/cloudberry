@@ -2543,7 +2543,43 @@ select count(*) from cte_auto where a in (select b from c);
      9
 (2 rows)
 
--- each reference filters differently: inlined, with the quals pushed down
+-- each reference filters differently: shared, with the filters combined with OR
+-- pushed down, and each reference still checking its own
+explain (costs off)
+with c as (select b, count(*) n from cte_auto group by b)
+select c1.n, c2.n from c c1, c c2 where c1.b = 1 and c2.b = 2;
+                                        QUERY PLAN                                        
+------------------------------------------------------------------------------------------
+ Gather Motion 3:1  (slice1; segments: 3)
+   ->  Nested Loop
+         ->  Subquery Scan on c1
+               Filter: (c1.b = 1)
+               ->  Shared Scan (share slice:id 1:0)
+         ->  Materialize
+               ->  Broadcast Motion 3:3  (slice2; segments: 3)
+                     ->  Subquery Scan on c2
+                           Filter: (c2.b = 2)
+                           ->  Shared Scan (share slice:id 2:0)
+                                 ->  Finalize HashAggregate
+                                       Group Key: cte_auto.b
+                                       ->  Redistribute Motion 3:3  (slice3; segments: 3)
+                                             Hash Key: cte_auto.b
+                                             ->  Streaming Partial HashAggregate
+                                                   Group Key: cte_auto.b
+                                                   ->  Seq Scan on cte_auto
+                                                         Filter: ((b = 1) OR (b = 2))
+ Optimizer: Postgres query optimizer
+(19 rows)
+
+with c as (select b, count(*) n from cte_auto group by b)
+select c1.n, c2.n from c c1, c c2 where c1.b = 1 and c2.b = 2;
+  n  |  n  
+-----+-----
+ 100 | 100
+(1 row)
+
+-- with gp_cte_sharing_combine_quals off: inlined, with the quals pushed down
+set gp_cte_sharing_combine_quals = off;
 explain (costs off)
 with c as (select b, count(*) n from cte_auto group by b)
 select c1.n, c2.n from c c1, c c2 where c1.b = 1 and c2.b = 2;
@@ -2569,6 +2605,210 @@ select c1.n, c2.n from c c1, c c2 where c1.b = 1 and c2.b = 2;
   n  |  n  
 -----+-----
  100 | 100
+(1 row)
+
+reset gp_cte_sharing_combine_quals;
+-- the combined quals can only be checked after the grouping, if one is on an
+-- aggregate, but those on the column that both filter on are before it too
+explain (costs off)
+with c as (select a, b, count(*) n from cte_auto group by a, b)
+select count(*), sum(c1.n + c2.n) from c c1 join c c2 on c1.a + 1 = c2.a
+where c1.b = 1 and c1.n > 0 and c2.b = 2 and c2.n < 99;
+                                                                                QUERY PLAN                                                                                 
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Hash Join
+               Hash Cond: ((c1.a + 1) = c2.a)
+               ->  Redistribute Motion 3:3  (slice2; segments: 3)
+                     Hash Key: (c1.a + 1)
+                     ->  Subquery Scan on c1
+                           Filter: ((c1.n > 0) AND (c1.b = 1))
+                           ->  Shared Scan (share slice:id 2:0)
+               ->  Hash
+                     ->  Subquery Scan on c2
+                           Filter: ((c2.n < 99) AND (c2.b = 2))
+                           ->  Shared Scan (share slice:id 1:0)
+                                 ->  HashAggregate
+                                       Group Key: cte_auto.a, cte_auto.b
+                                       Filter: (((count(*) > 0) OR (count(*) < 99)) AND (((count(*) > 0) AND (cte_auto.b = 1)) OR ((count(*) < 99) AND (cte_auto.b = 2))))
+                                       ->  Seq Scan on cte_auto
+                                             Filter: ((b = 1) OR (b = 2))
+ Optimizer: Postgres query optimizer
+(19 rows)
+
+with c as (select a, b, count(*) n from cte_auto group by a, b)
+select count(*), sum(c1.n + c2.n) from c c1 join c c2 on c1.a + 1 = c2.a
+where c1.b = 1 and c1.n > 0 and c2.b = 2 and c2.n < 99;
+ count | sum 
+-------+-----
+   100 | 200
+(1 row)
+
+-- a qual with the result of a subquery isn't known when the shared CTE is
+-- computed, and is left out
+explain (costs off)
+with c as (select a, b, count(*) n from cte_auto group by a, b)
+select count(*), sum(c1.n + c2.n) from c c1 join c c2 on c1.a + 1 = c2.a
+where c1.b = 1 and c1.n >= (select min(b) from cte_auto) and c2.b = 2;
+                                QUERY PLAN                                
+--------------------------------------------------------------------------
+ Aggregate
+   InitPlan 1 (returns $0)  (slice3)
+     ->  Finalize Aggregate
+           ->  Gather Motion 3:1  (slice4; segments: 3)
+                 ->  Partial Aggregate
+                       ->  Seq Scan on cte_auto cte_auto_1
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Hash Join
+               Hash Cond: ((c1.a + 1) = c2.a)
+               ->  Redistribute Motion 3:3  (slice2; segments: 3)
+                     Hash Key: (c1.a + 1)
+                     ->  Subquery Scan on c1
+                           Filter: ((c1.n >= $0) AND (c1.b = 1))
+                           ->  Shared Scan (share slice:id 2:0)
+               ->  Hash
+                     ->  Subquery Scan on c2
+                           Filter: (c2.b = 2)
+                           ->  Shared Scan (share slice:id 1:0)
+                                 ->  HashAggregate
+                                       Group Key: cte_auto.a, cte_auto.b
+                                       ->  Seq Scan on cte_auto
+                                             Filter: ((b = 1) OR (b = 2))
+ Optimizer: Postgres query optimizer
+(23 rows)
+
+with c as (select a, b, count(*) n from cte_auto group by a, b)
+select count(*), sum(c1.n + c2.n) from c c1 join c c2 on c1.a + 1 = c2.a
+where c1.b = 1 and c1.n >= (select min(b) from cte_auto) and c2.b = 2;
+ count | sum 
+-------+-----
+   100 | 200
+(1 row)
+
+-- a reference that has only such a qual may need all the rows: inlined
+explain (costs off)
+with c as (select a, b, count(*) n from cte_auto group by a, b)
+select count(*), sum(c1.n + c2.n) from c c1 join c c2 on c1.a + 1 = c2.a
+where c1.b = (select min(b) from cte_auto) and c2.b = 2;
+                                QUERY PLAN                                 
+---------------------------------------------------------------------------
+ Finalize Aggregate
+   InitPlan 1 (returns $0)  (slice3)
+     ->  Finalize Aggregate
+           ->  Gather Motion 3:1  (slice4; segments: 3)
+                 ->  Partial Aggregate
+                       ->  Seq Scan on cte_auto cte_auto_2
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Partial Aggregate
+               ->  Hash Join
+                     Hash Cond: ((c1.a + 1) = c2.a)
+                     ->  Redistribute Motion 3:3  (slice2; segments: 3)
+                           Hash Key: (c1.a + 1)
+                           ->  Subquery Scan on c1
+                                 ->  HashAggregate
+                                       Group Key: cte_auto.a
+                                       ->  Seq Scan on cte_auto
+                                             Filter: (b = $0)
+                     ->  Hash
+                           ->  Subquery Scan on c2
+                                 ->  HashAggregate
+                                       Group Key: cte_auto_1.a
+                                       ->  Seq Scan on cte_auto cte_auto_1
+                                             Filter: (b = 2)
+ Optimizer: Postgres query optimizer
+(24 rows)
+
+-- the references select different branches of a UNION: inlined, to not compute
+-- the other branch
+explain (costs off)
+with c as (select a, count(*) n, 's' t from cte_auto group by a
+           union all
+           select b, count(*) n, 'w' t from cte_auto group by b)
+select count(*), sum(c1.n + c2.n) from c c1 join c c2 on c1.a = c2.a
+where c1.t = 's' and c2.t = 'w';
+                                              QUERY PLAN                                              
+------------------------------------------------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Partial Aggregate
+               ->  Hash Join
+                     Hash Cond: (cte_auto.a = c2.a)
+                     ->  Append
+                           ->  HashAggregate
+                                 Group Key: cte_auto.a
+                                 ->  Seq Scan on cte_auto
+                           ->  Result
+                                 One-Time Filter: (gp_execution_segment() = 2)
+                                 ->  HashAggregate
+                                       Group Key: b
+                                       ->  Result
+                                             One-Time Filter: false
+                     ->  Hash
+                           ->  Broadcast Motion 3:3  (slice2; segments: 3)
+                                 ->  Subquery Scan on c2
+                                       ->  Append
+                                             ->  Result
+                                                   One-Time Filter: (gp_execution_segment() = 2)
+                                                   ->  HashAggregate
+                                                         Group Key: a
+                                                         ->  Result
+                                                               One-Time Filter: false
+                                             ->  Finalize HashAggregate
+                                                   Group Key: cte_auto_1.b
+                                                   ->  Redistribute Motion 3:3  (slice3; segments: 3)
+                                                         Hash Key: cte_auto_1.b
+                                                         ->  Streaming Partial HashAggregate
+                                                               Group Key: cte_auto_1.b
+                                                               ->  Seq Scan on cte_auto cte_auto_1
+ Optimizer: Postgres query optimizer
+(33 rows)
+
+with c as (select a, count(*) n, 's' t from cte_auto group by a
+           union all
+           select b, count(*) n, 'w' t from cte_auto group by b)
+select count(*), sum(c1.n + c2.n) from c c1 join c c2 on c1.a = c2.a
+where c1.t = 's' and c2.t = 'w';
+ count | sum 
+-------+-----
+     9 | 909
+(1 row)
+
+-- the filters are in different query levels, and are not all known when the
+-- first reference is planned: inlined
+explain (costs off)
+with c as (select a, b from cte_auto)
+select count(*) from c c1 join (select b, count(*) n from c where b > 5 group by b) s on c1.b = s.b
+where c1.a < 50;
+                                  QUERY PLAN                                  
+------------------------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Partial Aggregate
+               ->  Hash Join
+                     Hash Cond: (c.b = c1.b)
+                     ->  HashAggregate
+                           Group Key: c.b
+                           ->  Redistribute Motion 3:3  (slice2; segments: 3)
+                                 Hash Key: c.b
+                                 ->  Subquery Scan on c
+                                       ->  Seq Scan on cte_auto
+                                             Filter: (b > 5)
+                     ->  Hash
+                           ->  Redistribute Motion 3:3  (slice3; segments: 3)
+                                 Hash Key: c1.b
+                                 ->  Subquery Scan on c1
+                                       ->  Seq Scan on cte_auto cte_auto_1
+                                             Filter: (a < 50)
+ Optimizer: Postgres query optimizer
+(19 rows)
+
+with c as (select a, b from cte_auto)
+select count(*) from c c1 join (select b, count(*) n from c where b > 5 group by b) s on c1.b = s.b
+where c1.a < 50;
+ count 
+-------
+    20
 (1 row)
 
 -- one reference filters, the other doesn't: the first is inlined, and so is

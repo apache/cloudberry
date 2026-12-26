@@ -175,6 +175,7 @@
 		"gp_create_table_random_default_distribution",
 		"gp_cte_sharing",
 		"gp_cte_sharing_auto",
+		"gp_cte_sharing_combine_quals",
 		"gp_dbid",
 		"gp_debug_pgproc",
 		"gp_debug_resqueue_priority",

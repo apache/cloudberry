@@ -287,6 +287,7 @@ bool		gp_dynamic_partition_pruning = true;
 bool		gp_log_dynamic_partition_pruning = false;
 bool		gp_cte_sharing = false;
 bool		gp_cte_sharing_auto = true;
+bool		gp_cte_sharing_combine_quals = true;
 bool		gp_enable_relsize_collection = false;
 bool		gp_recursive_cte = true;
 bool		gp_eager_two_phase_agg = false;
@@ -1826,6 +1827,16 @@ struct config_bool ConfigureNamesBool_gp[] =
 						 "A shared CTE is materialized, which uses workfiles.")
 		},
 		&gp_cte_sharing_auto,
+		true,
+		NULL, NULL, NULL
+	},
+
+	{
+		{"gp_cte_sharing_combine_quals", PGC_USERSET, QUERY_TUNING_METHOD,
+			gettext_noop("With gp_cte_sharing_auto, also share a CTE whose references all have quals to push down into it."),
+			gettext_noop("The quals of the references are combined with OR and pushed down into the shared CTE.")
+		},
+		&gp_cte_sharing_combine_quals,
 		true,
 		NULL, NULL, NULL
 	},

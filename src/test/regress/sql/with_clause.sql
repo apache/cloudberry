@@ -546,12 +546,66 @@ with c as (select b, count(*) n from cte_auto group by b)
 select count(*) from cte_auto where b in (select b from c)
 union all
 select count(*) from cte_auto where a in (select b from c);
--- each reference filters differently: inlined, with the quals pushed down
+-- each reference filters differently: shared, with the filters combined with OR
+-- pushed down, and each reference still checking its own
 explain (costs off)
 with c as (select b, count(*) n from cte_auto group by b)
 select c1.n, c2.n from c c1, c c2 where c1.b = 1 and c2.b = 2;
 with c as (select b, count(*) n from cte_auto group by b)
 select c1.n, c2.n from c c1, c c2 where c1.b = 1 and c2.b = 2;
+-- with gp_cte_sharing_combine_quals off: inlined, with the quals pushed down
+set gp_cte_sharing_combine_quals = off;
+explain (costs off)
+with c as (select b, count(*) n from cte_auto group by b)
+select c1.n, c2.n from c c1, c c2 where c1.b = 1 and c2.b = 2;
+with c as (select b, count(*) n from cte_auto group by b)
+select c1.n, c2.n from c c1, c c2 where c1.b = 1 and c2.b = 2;
+reset gp_cte_sharing_combine_quals;
+-- the combined quals can only be checked after the grouping, if one is on an
+-- aggregate, but those on the column that both filter on are before it too
+explain (costs off)
+with c as (select a, b, count(*) n from cte_auto group by a, b)
+select count(*), sum(c1.n + c2.n) from c c1 join c c2 on c1.a + 1 = c2.a
+where c1.b = 1 and c1.n > 0 and c2.b = 2 and c2.n < 99;
+with c as (select a, b, count(*) n from cte_auto group by a, b)
+select count(*), sum(c1.n + c2.n) from c c1 join c c2 on c1.a + 1 = c2.a
+where c1.b = 1 and c1.n > 0 and c2.b = 2 and c2.n < 99;
+-- a qual with the result of a subquery isn't known when the shared CTE is
+-- computed, and is left out
+explain (costs off)
+with c as (select a, b, count(*) n from cte_auto group by a, b)
+select count(*), sum(c1.n + c2.n) from c c1 join c c2 on c1.a + 1 = c2.a
+where c1.b = 1 and c1.n >= (select min(b) from cte_auto) and c2.b = 2;
+with c as (select a, b, count(*) n from cte_auto group by a, b)
+select count(*), sum(c1.n + c2.n) from c c1 join c c2 on c1.a + 1 = c2.a
+where c1.b = 1 and c1.n >= (select min(b) from cte_auto) and c2.b = 2;
+-- a reference that has only such a qual may need all the rows: inlined
+explain (costs off)
+with c as (select a, b, count(*) n from cte_auto group by a, b)
+select count(*), sum(c1.n + c2.n) from c c1 join c c2 on c1.a + 1 = c2.a
+where c1.b = (select min(b) from cte_auto) and c2.b = 2;
+-- the references select different branches of a UNION: inlined, to not compute
+-- the other branch
+explain (costs off)
+with c as (select a, count(*) n, 's' t from cte_auto group by a
+           union all
+           select b, count(*) n, 'w' t from cte_auto group by b)
+select count(*), sum(c1.n + c2.n) from c c1 join c c2 on c1.a = c2.a
+where c1.t = 's' and c2.t = 'w';
+with c as (select a, count(*) n, 's' t from cte_auto group by a
+           union all
+           select b, count(*) n, 'w' t from cte_auto group by b)
+select count(*), sum(c1.n + c2.n) from c c1 join c c2 on c1.a = c2.a
+where c1.t = 's' and c2.t = 'w';
+-- the filters are in different query levels, and are not all known when the
+-- first reference is planned: inlined
+explain (costs off)
+with c as (select a, b from cte_auto)
+select count(*) from c c1 join (select b, count(*) n from c where b > 5 group by b) s on c1.b = s.b
+where c1.a < 50;
+with c as (select a, b from cte_auto)
+select count(*) from c c1 join (select b, count(*) n from c where b > 5 group by b) s on c1.b = s.b
+where c1.a < 50;
 -- one reference filters, the other doesn't: the first is inlined, and so is
 -- the second, as no other reference would share it
 explain (costs off)

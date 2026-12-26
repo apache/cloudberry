@@ -3745,6 +3745,180 @@ count_cte_refs_to_share(PlannerInfo *root, PlannerInfo *cteroot,
 	}
 }
 
+/* Does the expression contain a Param that is set during execution? */
+static bool
+contain_exec_param_walker(Node *node, void *context)
+{
+	if (node == NULL)
+		return false;
+	if (IsA(node, Param))
+		return ((Param *) node)->paramkind != PARAM_EXTERN;
+	return expression_tree_walker(node, contain_exec_param_walker, context);
+}
+
+/*
+ * Is output column 'attno' a constant in all the component queries of a set
+ * operation?
+ */
+static bool
+setop_column_is_const(Query *query, Node *setOp, AttrNumber attno)
+{
+	if (IsA(setOp, RangeTblRef))
+	{
+		Query	   *component = rt_fetch(((RangeTblRef *) setOp)->rtindex,
+										 query->rtable)->subquery;
+		TargetEntry *tle;
+
+		if (component->setOperations)
+			return setop_column_is_const(component, component->setOperations, attno);
+		tle = get_tle_by_resno(component->targetList, attno);
+		return tle != NULL &&
+			IsA(strip_implicit_coercions((Node *) tle->expr), Const);
+	}
+	return setop_column_is_const(query, ((SetOperationStmt *) setOp)->larg, attno) &&
+		setop_column_is_const(query, ((SetOperationStmt *) setOp)->rarg, attno);
+}
+
+/*
+ * Combine the quals of all references to CTE 'cte' that could be pushed down
+ * into it: a row of the CTE is needed if it passes those of any reference, so
+ * that's (quals of reference 1) OR (quals of reference 2) OR ... With that
+ * pushed down, the CTE can be shared without computing rows that no reference
+ * needs, e.g. those of other years. Each reference still has to check its own
+ * quals.
+ *
+ * That OR can only be checked where all its columns are known, e.g. after the
+ * grouping if one is an aggregate, and then the rows aren't filtered before
+ * it. So for each column that all references have quals on, e.g. the year, add
+ * the OR of only those, which follows from the whole one.
+ *
+ * Also returns NIL if a reference has a qual on a column that is a constant in
+ * every branch of a UNION, e.g. sale_type = 'web', to select some of the
+ * branches. If inlined, it doesn't compute the others at all, and the
+ * references run in parallel. As they mostly select different branches, there
+ * is little work to share, but a shared CTE computes the branches one after
+ * another.
+ *
+ * Returns NIL if some reference may need all the rows, or if we don't know
+ * the quals of all of them, because one is in another query level, or was
+ * inlined already. The Vars of the result are numbered 'rti'.
+ *
+ * A Shared Scan can't use Params set during execution, so quals with them are
+ * left out. Leaving out some of the ANDed quals of a reference is always
+ * safe: that only keeps more rows.
+ */
+static List *
+combine_cte_ref_quals(PlannerInfo *root, PlannerInfo *cteroot,
+					  CommonTableExpr *cte, Query *subquery, Index rti)
+{
+	List	   *orargs = NIL;
+	List	   *result;
+	int			ncols = list_length(subquery->targetList);
+	List	  **col_orargs = palloc0((ncols + 1) * sizeof(List *));
+	int		   *col_nrefs = palloc0((ncols + 1) * sizeof(int));
+	int			col;
+	int			nrefs = 0;
+	int			i;
+
+	for (i = 1; i < root->simple_rel_array_size; i++)
+	{
+		RelOptInfo *rel = root->simple_rel_array[i];
+		RangeTblEntry *rte = root->simple_rte_array[i];
+		PlannerInfo *refroot = root;
+		pushdown_safety_info safetyInfo;
+		List	   *andargs = NIL;
+		List	  **col_andargs;
+		Index		levelsup;
+		ListCell   *l;
+
+		if (rte == NULL || rte->rtekind != RTE_CTE || rte->self_reference ||
+			strcmp(rte->ctename, cte->ctename) != 0)
+			continue;
+		for (levelsup = rte->ctelevelsup; levelsup > 0 && refroot; levelsup--)
+			refroot = refroot->parent_root;
+		if (refroot != cteroot)
+			continue;
+
+		/* The quals of an appendrel member may not be known yet */
+		if (rel == NULL || rel->reloptkind != RELOPT_BASEREL)
+			return NIL;
+		nrefs++;
+		col_andargs = palloc0((ncols + 1) * sizeof(List *));
+
+		memset(&safetyInfo, 0, sizeof(safetyInfo));
+		safetyInfo.unsafeFlags = (unsigned char *)
+			palloc0((list_length(subquery->targetList) + 1) * sizeof(unsigned char));
+		safetyInfo.unsafeLeaky = rte->security_barrier;
+
+		if (!subquery_is_pushdown_safe(subquery, subquery, &safetyInfo))
+			return NIL;
+		foreach(l, rel->baserestrictinfo)
+		{
+			RestrictInfo *rinfo = (RestrictInfo *) lfirst(l);
+
+			if (!rinfo->pseudoconstant &&
+				!contain_exec_param_walker((Node *) rinfo->clause, NULL) &&
+				qual_is_pushdown_safe(subquery, i, rinfo, &safetyInfo) == PUSHDOWN_SAFE)
+			{
+				Node	   *qual = (Node *) copyObject(rinfo->clause);
+				ListCell   *l2;
+
+				if (i != rti)
+					ChangeVarNodes(qual, i, rti, 0);
+				andargs = lappend(andargs, qual);
+
+				/* Is it on a single column? */
+				col = 0;
+				foreach(l2, pull_var_clause(qual, PVC_RECURSE_PLACEHOLDERS))
+				{
+					AttrNumber	attno = ((Var *) lfirst(l2))->varattno;
+
+					if (attno <= 0 || attno > ncols || (col > 0 && col != attno))
+					{
+						col = -1;
+						break;
+					}
+					col = attno;
+				}
+				if (col > 0 && subquery->setOperations &&
+					setop_column_is_const(subquery, subquery->setOperations, col))
+					return NIL;
+				if (col > 0)
+					col_andargs[col] = lappend(col_andargs[col],
+											   copyObject(qual));
+			}
+		}
+		pfree(safetyInfo.unsafeFlags);
+
+		if (andargs == NIL)
+			return NIL;
+		orargs = list_append_unique(orargs, make_ands_explicit(andargs));
+		for (col = 1; col <= ncols; col++)
+		{
+			if (col_andargs[col] == NIL)
+				continue;
+			col_orargs[col] = list_append_unique(col_orargs[col],
+												 make_ands_explicit(col_andargs[col]));
+			col_nrefs[col]++;
+		}
+	}
+
+	if (nrefs < 2 || nrefs != cte->cterefcount)
+		return NIL;
+
+	result = list_make1(list_length(orargs) == 1 ?
+						linitial(orargs) : (void *) make_orclause(orargs));
+	for (col = 1; col <= ncols; col++)
+	{
+		if (col_nrefs[col] == nrefs && !equal(orargs, col_orargs[col]))
+			result = lappend(result, list_length(col_orargs[col]) == 1 ?
+							 linitial(col_orargs[col]) :
+							 (void *) make_orclause(col_orargs[col]));
+	}
+
+	return result;
+}
+
 /*
  * Plan CTE 'cte' for sharing among its references, if that hasn't been done
  * yet, and return its PlannerInfo. 'subquery' is a copy of the CTE query, which
@@ -3823,6 +3997,7 @@ set_cte_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
 	Relids		required_outer;
 	bool		is_shared;
 	bool		shared_by_auto = false;
+	List	   *combined_quals = NIL;
 	Query           *subquery = NULL;
 	bool            contain_volatile_function = false;
 
@@ -3949,12 +4124,33 @@ set_cte_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
 			 * no other one is shared in the end,
 			 * unshare_single_auto_shared_scans() doesn't share this one after
 			 * all.
+			 *
+			 * If all the references have quals to push down, and are in this
+			 * query level, share the CTE with those combined.
 			 */
 			if (!is_shared && root->config->cte_sharing_auto &&
 				query_can_stop_early(root) != QUERY_CAN_STOP &&
 				cte->cterefcount > 1 && !contain_volatile_function &&
 				!cte->cterecursive && subquery->commandType == CMD_SELECT &&
-				!cte_ref_has_pushable_quals(rel, rte, subquery) &&
+				cte_ref_has_pushable_quals(rel, rte, subquery))
+			{
+				if (gp_cte_sharing_combine_quals &&
+					(cteplaninfo->subroot == NULL ||
+					 cteplaninfo->combined_quals_root == root) &&
+					!cte_has_outer_refs(cteroot, planinfo_id))
+					combined_quals = combine_cte_ref_quals(root, cteroot, cte,
+														   subquery, rel->relid);
+				if (combined_quals != NIL)
+				{
+					is_shared = true;
+					shared_by_auto = true;
+				}
+			}
+			else if (!is_shared && root->config->cte_sharing_auto &&
+				query_can_stop_early(root) != QUERY_CAN_STOP &&
+				cte->cterefcount > 1 && !contain_volatile_function &&
+				!cte->cterecursive && subquery->commandType == CMD_SELECT &&
+				cteplaninfo->combined_quals_root == NULL &&
 				!cte_has_outer_refs(cteroot, planinfo_id))
 			{
 				int			nrefs;
@@ -3993,10 +4189,16 @@ set_cte_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
 	{
 		PlannerInfo *shared_root;
 		Path	   *shared_path;
+		Query	   *shared_query = (Query *) copyObject(cte->ctequery);
 
+		if (combined_quals != NIL && cteplaninfo->subroot == NULL)
+		{
+			foreach(lc, combined_quals)
+				subquery_push_qual(shared_query, rte, rel->relid, lfirst(lc));
+			cteplaninfo->combined_quals_root = root;
+		}
 		shared_root = plan_shared_cte(root, cteroot, cteplaninfo, cte,
-									  (Query *) copyObject(cte->ctequery),
-									  tuple_fraction);
+									  shared_query, tuple_fraction);
 		shared_path = fetch_upper_rel(shared_root, UPPERREL_FINAL, NULL)->cheapest_total_path;
 		if (!CdbPathLocus_IsPartitioned(shared_path->locus))
 			is_shared = false;
