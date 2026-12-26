@@ -297,6 +297,7 @@ jobs:
                                "contrib/vacuumlo:installcheck",
                                "contrib/basic_archive:check",
                                "contrib/pg_freespacemap:check",
+                               "contrib/pg_walinspect:check",
                                "contrib/tcn:installcheck"]
               },
               {"test":"ic-datalake-fdw",
@@ -384,6 +385,9 @@ jobs:
                                "src/test/modules/test_ginpostinglist:install installcheck",
                                "src/test/modules/test_integerset:install installcheck",
                                "src/test/modules/test_slru:install check",
+                               "src/test/modules/test_oat_hooks:install check",
+                               "src/test/modules/unsafe_tests:check",
+                               "src/test/modules/worker_spi:install check",
                                "src/test/modules/commit_ts:check TAP_TESTS=",
                                "src/test/modules/test_lfind:install installcheck",
                                "src/test/modules/test_parser:install installcheck",
