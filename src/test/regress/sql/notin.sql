@@ -500,5 +500,28 @@ select c1 from t1_lasj where c1 not in (select c1n from t2_lasj_has_null where c
 select c1 from t1_lasj where c1 not in (select c1n from t2_lasj_has_null where 2 > 1 or c1n is null or c1n is null or true) and c1 is not null;
 abort;
 
+-- A hash anti join that is rescanned: its hash table isn't complete if it found a
+-- NULL, and a NULL that it found in an earlier scan doesn't count. All rows of
+-- rescan_x are on one segment, so that the same join runs for all of them.
+create table rescan_x(k int, d int) distributed by (d);
+create table rescan_o(k int, b int) distributed by (k);
+create table rescan_i(k int, b int) distributed by (k);
+insert into rescan_x select g, 1 from generate_series(0, 2) g;
+insert into rescan_o select g % 3, g from generate_series(1, 30) g;
+insert into rescan_i values (0, 1), (0, null), (1, 2), (2, 3);
+analyze rescan_x;
+analyze rescan_o;
+analyze rescan_i;
+set enable_nestloop = off;
+select k, (select count(*) from rescan_o o where o.k = x.k and o.b not in (select b from rescan_i)) n
+from rescan_x x order by k;
+explain (costs off)
+select k, (select count(*) from rescan_o o where o.b not in (select b from rescan_i i where i.k = x.k)) n
+from rescan_x x order by k;
+select k, (select count(*) from rescan_o o where o.b not in (select b from rescan_i i where i.k = x.k)) n
+from rescan_x x order by k;
+reset enable_nestloop;
+drop table rescan_x, rescan_o, rescan_i;
+
 reset search_path;
 drop schema notin cascade;
