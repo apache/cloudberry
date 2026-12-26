@@ -163,6 +163,21 @@ INSERT INTO fdw_appname_lt SELECT app FROM fdw_appname_ft;
 SELECT app, count(*) FROM fdw_appname_lt GROUP BY app;
 RESET postgres_fdw.application_name;
 
+-- TRUNCATE of a foreign table is sent to the remote server once, by the
+-- coordinator. The segments used to send it as well, and waited forever for
+-- the lock held by the coordinator's remote transaction.
+CREATE TABLE fdw_trunc_rt (id int) DISTRIBUTED BY (id);
+CREATE FOREIGN TABLE fdw_trunc_ft (id int)
+    SERVER fdw_appname_loopback
+    OPTIONS (schema_name 'public', table_name 'fdw_trunc_rt');
+INSERT INTO fdw_trunc_rt SELECT generate_series(1, 10);
+SET statement_timeout = '60s';
+TRUNCATE fdw_trunc_ft;
+RESET statement_timeout;
+SELECT count(*) FROM fdw_trunc_rt;
+DROP FOREIGN TABLE fdw_trunc_ft;
+DROP TABLE fdw_trunc_rt;
+
 DROP TABLE fdw_appname_lt;
 DROP FOREIGN TABLE fdw_appname_ft;
 DROP USER MAPPING FOR CURRENT_USER SERVER fdw_appname_loopback;
