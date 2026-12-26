@@ -11,6 +11,7 @@ DATA = xml2--1.1.sql xml2--1.0--1.1.sql
 PGFILEDESC = "xml2 - XPath querying and XSLT"
 
 REGRESS = xml2
+REGRESS_OPTS += --init-file=$(top_srcdir)/src/test/regress/init_file
 
 SHLIB_LINK += $(filter -lxslt, $(LIBS)) -lxml2
 
