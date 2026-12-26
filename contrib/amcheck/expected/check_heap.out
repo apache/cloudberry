@@ -7,105 +7,63 @@ NOTICE:  no privileges could be revoked
 SELECT * FROM verify_heapam(relation := 'heaptest', skip := 'rope');
 ERROR:  invalid skip option  (seg0 slice1 127.0.1.1:7002 pid=2559521)
 HINT:  Valid skip options are "all-visible", "all-frozen", and "none".
-CONTEXT:  SQL statement "SELECT t.blkno, t.offnum, t.attnum, t.msg
-	FROM verify_heapam_internal(relation,
-							 on_error_stop,
-							 check_toast,
-							 skip,
-							 startblock,
-							 endblock
-							 )t"
-PL/pgSQL function verify_heapam(regclass,boolean,boolean,text,bigint,bigint) line 3 at RETURN QUERY
 -- Check specifying invalid block ranges when verifying an empty table
 SELECT * FROM verify_heapam(relation := 'heaptest', startblock := 0, endblock := 0);
  blkno | offnum | attnum | msg 
 -------+--------+--------+-----
-       |        |        | 
-       |        |        | 
-       |        |        | 
-(3 rows)
+(0 rows)
 
 SELECT * FROM verify_heapam(relation := 'heaptest', startblock := 5, endblock := 8);
  blkno | offnum | attnum | msg 
 -------+--------+--------+-----
-       |        |        | 
-       |        |        | 
-       |        |        | 
-(3 rows)
+(0 rows)
 
 -- Check that valid options are not rejected nor corruption reported
 -- for an empty table, and that skip enum-like parameter is case-insensitive
 SELECT * FROM verify_heapam(relation := 'heaptest', skip := 'none');
  blkno | offnum | attnum | msg 
 -------+--------+--------+-----
-       |        |        | 
-       |        |        | 
-       |        |        | 
-(3 rows)
+(0 rows)
 
 SELECT * FROM verify_heapam(relation := 'heaptest', skip := 'all-frozen');
  blkno | offnum | attnum | msg 
 -------+--------+--------+-----
-       |        |        | 
-       |        |        | 
-       |        |        | 
-(3 rows)
+(0 rows)
 
 SELECT * FROM verify_heapam(relation := 'heaptest', skip := 'all-visible');
  blkno | offnum | attnum | msg 
 -------+--------+--------+-----
-       |        |        | 
-       |        |        | 
-       |        |        | 
-(3 rows)
+(0 rows)
 
 SELECT * FROM verify_heapam(relation := 'heaptest', skip := 'None');
  blkno | offnum | attnum | msg 
 -------+--------+--------+-----
-       |        |        | 
-       |        |        | 
-       |        |        | 
-(3 rows)
+(0 rows)
 
 SELECT * FROM verify_heapam(relation := 'heaptest', skip := 'All-Frozen');
  blkno | offnum | attnum | msg 
 -------+--------+--------+-----
-       |        |        | 
-       |        |        | 
-       |        |        | 
-(3 rows)
+(0 rows)
 
 SELECT * FROM verify_heapam(relation := 'heaptest', skip := 'All-Visible');
  blkno | offnum | attnum | msg 
 -------+--------+--------+-----
-       |        |        | 
-       |        |        | 
-       |        |        | 
-(3 rows)
+(0 rows)
 
 SELECT * FROM verify_heapam(relation := 'heaptest', skip := 'NONE');
  blkno | offnum | attnum | msg 
 -------+--------+--------+-----
-       |        |        | 
-       |        |        | 
-       |        |        | 
-(3 rows)
+(0 rows)
 
 SELECT * FROM verify_heapam(relation := 'heaptest', skip := 'ALL-FROZEN');
  blkno | offnum | attnum | msg 
 -------+--------+--------+-----
-       |        |        | 
-       |        |        | 
-       |        |        | 
-(3 rows)
+(0 rows)
 
 SELECT * FROM verify_heapam(relation := 'heaptest', skip := 'ALL-VISIBLE');
  blkno | offnum | attnum | msg 
 -------+--------+--------+-----
-       |        |        | 
-       |        |        | 
-       |        |        | 
-(3 rows)
+(0 rows)
 
 -- Add some data so subsequent tests are not entirely trivial
 INSERT INTO heaptest (a, b)
@@ -136,34 +94,22 @@ ALTER TABLE heaptest SET TABLESPACE regress_test_stats_tblspc;
 SELECT * FROM verify_heapam(relation := 'heaptest', skip := 'none');
  blkno | offnum | attnum | msg 
 -------+--------+--------+-----
-       |        |        | 
-       |        |        | 
-       |        |        | 
-(3 rows)
+(0 rows)
 
 SELECT * FROM verify_heapam(relation := 'heaptest', skip := 'all-frozen');
  blkno | offnum | attnum | msg 
 -------+--------+--------+-----
-       |        |        | 
-       |        |        | 
-       |        |        | 
-(3 rows)
+(0 rows)
 
 SELECT * FROM verify_heapam(relation := 'heaptest', skip := 'all-visible');
  blkno | offnum | attnum | msg 
 -------+--------+--------+-----
-       |        |        | 
-       |        |        | 
-       |        |        | 
-(3 rows)
+(0 rows)
 
 SELECT * FROM verify_heapam(relation := 'heaptest', startblock := 0, endblock := 0);
  blkno | offnum | attnum | msg 
 -------+--------+--------+-----
-       |        |        | 
-       |        |        | 
-       |        |        | 
-(3 rows)
+(0 rows)
 
 COMMIT;
 -- verify_heapam should have read in the page written out by
@@ -193,6 +139,8 @@ NOTICE:  resource queue required -- using default resource queue "pg_default"
 SET ROLE regress_heaptest_role;
 SELECT * FROM verify_heapam(relation := 'heaptest');
 ERROR:  permission denied for function verify_heapam
+SELECT * FROM verify_heapam_internal(relation := 'heaptest');
+ERROR:  permission denied for function verify_heapam_internal
 RESET ROLE;
 GRANT EXECUTE ON FUNCTION verify_heapam(regclass, boolean, boolean, text, bigint, bigint) TO regress_heaptest_role;
 -- verify permissions are now sufficient
@@ -200,35 +148,14 @@ SET ROLE regress_heaptest_role;
 SELECT * FROM verify_heapam(relation := 'heaptest');
  blkno | offnum | attnum | msg 
 -------+--------+--------+-----
-       |        |        | 
-       |        |        | 
-       |        |        | 
-(3 rows)
+(0 rows)
 
 RESET ROLE;
 -- Check specifying invalid block ranges when verifying a non-empty table.
 SELECT * FROM verify_heapam(relation := 'heaptest', startblock := 0, endblock := 10000);
 ERROR:  ending block number must be between 0 and 0  (seg0 slice1 127.0.1.1:7002 pid=2559521)
-CONTEXT:  SQL statement "SELECT t.blkno, t.offnum, t.attnum, t.msg
-	FROM verify_heapam_internal(relation,
-							 on_error_stop,
-							 check_toast,
-							 skip,
-							 startblock,
-							 endblock
-							 )t"
-PL/pgSQL function verify_heapam(regclass,boolean,boolean,text,bigint,bigint) line 3 at RETURN QUERY
 SELECT * FROM verify_heapam(relation := 'heaptest', startblock := 10000, endblock := 11000);
 ERROR:  starting block number must be between 0 and 0  (seg0 slice1 127.0.1.1:7002 pid=2559521)
-CONTEXT:  SQL statement "SELECT t.blkno, t.offnum, t.attnum, t.msg
-	FROM verify_heapam_internal(relation,
-							 on_error_stop,
-							 check_toast,
-							 skip,
-							 startblock,
-							 endblock
-							 )t"
-PL/pgSQL function verify_heapam(regclass,boolean,boolean,text,bigint,bigint) line 3 at RETURN QUERY
 -- Vacuum freeze to change the xids encountered in subsequent tests
 VACUUM (FREEZE, DISABLE_PAGE_SKIPPING) heaptest;
 -- Check that valid options are not rejected nor corruption reported
@@ -236,34 +163,22 @@ VACUUM (FREEZE, DISABLE_PAGE_SKIPPING) heaptest;
 SELECT * FROM verify_heapam(relation := 'heaptest', skip := 'none');
  blkno | offnum | attnum | msg 
 -------+--------+--------+-----
-       |        |        | 
-       |        |        | 
-       |        |        | 
-(3 rows)
+(0 rows)
 
 SELECT * FROM verify_heapam(relation := 'heaptest', skip := 'all-frozen');
  blkno | offnum | attnum | msg 
 -------+--------+--------+-----
-       |        |        | 
-       |        |        | 
-       |        |        | 
-(3 rows)
+(0 rows)
 
 SELECT * FROM verify_heapam(relation := 'heaptest', skip := 'all-visible');
  blkno | offnum | attnum | msg 
 -------+--------+--------+-----
-       |        |        | 
-       |        |        | 
-       |        |        | 
-(3 rows)
+(0 rows)
 
 SELECT * FROM verify_heapam(relation := 'heaptest', startblock := 0, endblock := 0);
  blkno | offnum | attnum | msg 
 -------+--------+--------+-----
-       |        |        | 
-       |        |        | 
-       |        |        | 
-(3 rows)
+(0 rows)
 
 -- Check that partitioned tables (the parent ones) which don't have visibility
 -- maps are rejected
@@ -276,15 +191,6 @@ SELECT * FROM verify_heapam('test_partitioned',
 							endblock := NULL);
 ERROR:  cannot check relation "test_partitioned"  (seg0 slice1 127.0.1.1:7002 pid=2559521)
 DETAIL:  This operation is not supported for partitioned tables.
-CONTEXT:  SQL statement "SELECT t.blkno, t.offnum, t.attnum, t.msg
-	FROM verify_heapam_internal(relation,
-							 on_error_stop,
-							 check_toast,
-							 skip,
-							 startblock,
-							 endblock
-							 )t"
-PL/pgSQL function verify_heapam(regclass,boolean,boolean,text,bigint,bigint) line 3 at RETURN QUERY
 -- Check that valid options are not rejected nor corruption reported
 -- for an empty partition table (the child one)
 CREATE TABLE test_partition partition OF test_partitioned FOR VALUES IN (1);
@@ -294,10 +200,7 @@ SELECT * FROM verify_heapam('test_partition',
 							endblock := NULL);
  blkno | offnum | attnum | msg 
 -------+--------+--------+-----
-       |        |        | 
-       |        |        | 
-       |        |        | 
-(3 rows)
+(0 rows)
 
 -- Check that valid options are not rejected nor corruption reported
 -- for a non-empty partition table (the child one)
@@ -307,10 +210,7 @@ SELECT * FROM verify_heapam('test_partition',
 							endblock := NULL);
  blkno | offnum | attnum | msg 
 -------+--------+--------+-----
-       |        |        | 
-       |        |        | 
-       |        |        | 
-(3 rows)
+(0 rows)
 
 -- Check that indexes are rejected
 CREATE INDEX test_index ON test_partition (a);
@@ -319,15 +219,6 @@ SELECT * FROM verify_heapam('test_index',
 							endblock := NULL);
 ERROR:  cannot check relation "test_index"  (seg1 slice1 127.0.1.1:7003 pid=2559522)
 DETAIL:  This operation is not supported for indexes.
-CONTEXT:  SQL statement "SELECT t.blkno, t.offnum, t.attnum, t.msg
-	FROM verify_heapam_internal(relation,
-							 on_error_stop,
-							 check_toast,
-							 skip,
-							 startblock,
-							 endblock
-							 )t"
-PL/pgSQL function verify_heapam(regclass,boolean,boolean,text,bigint,bigint) line 3 at RETURN QUERY
 -- Check that views are rejected
 CREATE VIEW test_view AS SELECT 1;
 SELECT * FROM verify_heapam('test_view',
@@ -335,15 +226,6 @@ SELECT * FROM verify_heapam('test_view',
 							endblock := NULL);
 ERROR:  cannot check relation "test_view"  (seg0 slice1 127.0.1.1:7002 pid=2559521)
 DETAIL:  This operation is not supported for views.
-CONTEXT:  SQL statement "SELECT t.blkno, t.offnum, t.attnum, t.msg
-	FROM verify_heapam_internal(relation,
-							 on_error_stop,
-							 check_toast,
-							 skip,
-							 startblock,
-							 endblock
-							 )t"
-PL/pgSQL function verify_heapam(regclass,boolean,boolean,text,bigint,bigint) line 3 at RETURN QUERY
 -- Check that sequences are rejected
 CREATE SEQUENCE test_sequence;
 SELECT * FROM verify_heapam('test_sequence',
@@ -351,10 +233,7 @@ SELECT * FROM verify_heapam('test_sequence',
 							endblock := NULL);
  blkno | offnum | attnum | msg 
 -------+--------+--------+-----
-       |        |        | 
-       |        |        | 
-       |        |        | 
-(3 rows)
+(0 rows)
 
 -- Check that foreign tables are rejected
 CREATE FOREIGN DATA WRAPPER dummy;
@@ -365,15 +244,6 @@ SELECT * FROM verify_heapam('test_foreign_table',
 							endblock := NULL);
 ERROR:  cannot check relation "test_foreign_table"  (seg0 slice1 127.0.1.1:7002 pid=2559521)
 DETAIL:  This operation is not supported for foreign tables.
-CONTEXT:  SQL statement "SELECT t.blkno, t.offnum, t.attnum, t.msg
-	FROM verify_heapam_internal(relation,
-							 on_error_stop,
-							 check_toast,
-							 skip,
-							 startblock,
-							 endblock
-							 )t"
-PL/pgSQL function verify_heapam(regclass,boolean,boolean,text,bigint,bigint) line 3 at RETURN QUERY
 -- cleanup
 DROP TABLE heaptest;
 DROP TABLESPACE regress_test_stats_tblspc;
