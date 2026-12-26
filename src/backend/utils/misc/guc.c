@@ -3696,6 +3696,18 @@ set_config_option_ext(const char *name, const char *value,
 				AclResult	aclresult;
 
 				aclresult = pg_parameter_aclcheck(name, srole, ACL_SET);
+
+				/*
+				 * Cloudberry: members of mdb_admin, if that role exists, may
+				 * also set the parameters marked mdb_admin_allowed.
+				 */
+				if (aclresult != ACLCHECK_OK && record->mdb_admin_allowed)
+				{
+					role = get_role_oid("mdb_admin", true);
+					if (is_member_of_role(GetUserId(), role))
+						aclresult = ACLCHECK_OK;
+				}
+
 				if (aclresult != ACLCHECK_OK)
 				{
 					/* No granted privilege */
@@ -3705,15 +3717,6 @@ set_config_option_ext(const char *name, const char *value,
 									name)));
 					return 0;
 				}
-
-				role = get_role_oid("mdb_admin", true /*if nodoby created mdb_admin role in this database*/);
- 				if (!(record->mdb_admin_allowed && is_member_of_role(GetUserId(), role))) {
-					ereport(elevel,
-							(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
-							errmsg("permission denied to set parameter \"%s\"",
-									name)));
-				}
-				return 0;
 			}
 			break;
 		case PGC_USERSET:
