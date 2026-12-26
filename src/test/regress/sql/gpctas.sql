@@ -3,6 +3,9 @@ set optimizer_trace_fallback = on;
 drop table if exists ctas_src;
 drop table if exists ctas_dst;
 
+-- Reject excess CTAS names before DISTRIBUTED BY maps them to query columns.
+CREATE TABLE ctas_bad_distkey (a, b) AS SELECT 1 DISTRIBUTED BY (b);
+
 create table ctas_src (domain integer, class integer, attr text, value integer) distributed by (domain);
 insert into ctas_src values(1, 1, 'A', 1);
 insert into ctas_src values(2, 1, 'A', 0);
