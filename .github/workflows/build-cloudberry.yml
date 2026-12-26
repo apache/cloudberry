@@ -275,6 +275,7 @@ jobs:
                                "contrib/intarray:installcheck",
                                "contrib/interconnect:installcheck",
                                "contrib/isn:installcheck",
+                               "contrib/ltree:installcheck",
                                "contrib/pg_trgm:installcheck",
                                "contrib/indexscan:installcheck",
                                "contrib/pgcrypto:installcheck",
