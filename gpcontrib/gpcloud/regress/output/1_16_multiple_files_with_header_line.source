@@ -43,6 +43,31 @@ SELECT count(*) FROM s3regress_multiple_files_with_header_line_crlf whcrlf, s3re
   1000
 (1 row)
 
+--- test set 3: the options of the tables that were read before don't matter ---
+SELECT count(*) FROM s3regress_multiple_files_without_header_line_lf;
+ count 
+-------
+  1000
+(1 row)
+
+SELECT count(*) FROM s3regress_multiple_files_with_header_line_crlf;
+ count 
+-------
+  1000
+(1 row)
+
+SELECT count(*) FROM s3regress_multiple_files_with_header_line_lf;
+ count 
+-------
+  1000
+(1 row)
+
+SELECT count(*) FROM s3regress_multiple_files_without_header_line_lf;
+ count 
+-------
+  1000
+(1 row)
+
 DROP EXTERNAL TABLE s3regress_multiple_files_with_header_line_lf;
 DROP EXTERNAL TABLE s3regress_multiple_files_without_header_line_lf;
 DROP EXTERNAL TABLE s3regress_multiple_files_with_header_line_crlf;

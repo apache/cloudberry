@@ -28,6 +28,12 @@ SELECT count(*) FROM s3regress_multiple_files_with_header_line_lf wh, s3regress_
 -- join query between a table without header + LF and the other table with header + CRLF.
 SELECT count(*) FROM s3regress_multiple_files_with_header_line_crlf whcrlf, s3regress_multiple_files_without_header_line_lf nhlf where whcrlf.volume = nhlf.volume;
 
+--- test set 3: the options of the tables that were read before don't matter ---
+SELECT count(*) FROM s3regress_multiple_files_without_header_line_lf;
+SELECT count(*) FROM s3regress_multiple_files_with_header_line_crlf;
+SELECT count(*) FROM s3regress_multiple_files_with_header_line_lf;
+SELECT count(*) FROM s3regress_multiple_files_without_header_line_lf;
+
 DROP EXTERNAL TABLE s3regress_multiple_files_with_header_line_lf;
 DROP EXTERNAL TABLE s3regress_multiple_files_without_header_line_lf;
 DROP EXTERNAL TABLE s3regress_multiple_files_with_header_line_crlf;
