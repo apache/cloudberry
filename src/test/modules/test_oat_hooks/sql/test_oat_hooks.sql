@@ -1,3 +1,9 @@
+-- Cloudberry: messages with ERRCODE_INTERNAL_ERROR, which this module uses for
+-- its NOTICEs, end with the source location.  Ignore it.
+-- start_matchsubs
+-- m/ \(test_oat_hooks\.c:\d+\)/
+-- s/ \(test_oat_hooks\.c:\d+\)//
+-- end_matchsubs
 -- This test script fails if debug_discard_caches is enabled, because cache
 -- flushes cause extra calls of the OAT hook in recomputeNamespacePath,
 -- resulting in more NOTICE messages than are in the expected output.
