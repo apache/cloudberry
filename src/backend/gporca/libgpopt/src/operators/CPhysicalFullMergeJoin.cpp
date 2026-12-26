@@ -16,6 +16,7 @@
 #include "gpopt/base/CCastUtils.h"
 #include "gpopt/base/CDistributionSpecHashed.h"
 #include "gpopt/base/CDistributionSpecNonSingleton.h"
+#include "gpopt/base/CDistributionSpecRandom.h"
 #include "gpopt/base/CUtils.h"
 #include "gpopt/operators/CExpressionHandle.h"
 #include "gpopt/operators/CPredicateUtils.h"
@@ -253,27 +254,38 @@ CPhysicalFullMergeJoin::PdsDerive(CMemoryPool *mp,
 		CDistributionSpecHashed *pdshashedInner =
 			CDistributionSpecHashed::PdsConvert(pdsInner);
 
-		// Create a hash spec similar to the outer spec, but with fNullsColocated = false because
-		// nulls appear as the results get computed, so we cannot verify that they will be colocated.
+		// Both sides are nullable, see CPhysicalFullHashJoin::PdsDerive()
 		CDistributionSpecHashed *pdsDeriveOuter =
-			pdshashedOuter->Copy(mp, false /* fNullsCollocated*/);
+			pdshashedOuter->PdshashedNullExtended(mp);
+		CDistributionSpecHashed *pdsDeriveInner =
+			pdshashedInner->PdshashedNullExtended(mp);
+
+		if (nullptr == pdsDeriveOuter && nullptr == pdsDeriveInner)
+		{
+			return GPOS_NEW(mp) CDistributionSpecRandom();
+		}
+		if (nullptr == pdsDeriveOuter)
+		{
+			return pdsDeriveInner;
+		}
+		if (nullptr == pdsDeriveInner)
+		{
+			return pdsDeriveOuter;
+		}
 
 		// NB: Logic is similar to CPhysicalInnerHashJoin::PdsDeriveFromHashedChildren()
 		if (pdshashedOuter->IsCoveredBy(m_outer_merge_clauses) &&
 			pdshashedInner->IsCoveredBy(m_inner_merge_clauses))
 		{
-			CDistributionSpecHashed *pdsDeriveInner =
-				pdshashedInner->Copy(mp, false /* fNullsCollocated*/);
 			CDistributionSpecHashed *pdsCombined =
 				pdsDeriveOuter->Combine(mp, pdsDeriveInner);
 			pdsDeriveOuter->Release();
 			pdsDeriveInner->Release();
 			return pdsCombined;
 		}
-		else
-		{
-			return pdsDeriveOuter;
-		}
+
+		pdsDeriveInner->Release();
+		return pdsDeriveOuter;
 	}
 
 	if (CDistributionSpec::EdtUniversal == pdsOuter->Edt())

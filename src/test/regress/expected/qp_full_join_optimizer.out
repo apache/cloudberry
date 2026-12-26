@@ -533,8 +533,8 @@ select count(*) from vw_dist full join rand on vw_dist.c12 is not distinct from 
 --
 -- random ⟕  (distributed ⟗  distributed)
 explain (costs off, timing off, summary off) select * from rand left join vw_dist on rand.c1 = vw_dist.c11;
-                            QUERY PLAN                            
-------------------------------------------------------------------
+                         QUERY PLAN                         
+------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
    ->  Hash Left Join
          Hash Cond: (rand.c1 = dist.c1)
@@ -542,19 +542,17 @@ explain (costs off, timing off, summary off) select * from rand left join vw_dis
                Hash Key: rand.c1
                ->  Seq Scan on rand
          ->  Hash
-               ->  Redistribute Motion 3:3  (slice3; segments: 3)
-                     Hash Key: dist.c1
-                     ->  Hash Full Join
-                           Hash Cond: (dist.c1 = dist2.c1)
-                           ->  Seq Scan on dist
-                           ->  Hash
-                                 ->  Seq Scan on dist2
+               ->  Hash Full Join
+                     Hash Cond: (dist.c1 = dist2.c1)
+                     ->  Seq Scan on dist
+                     ->  Hash
+                           ->  Seq Scan on dist2
  Optimizer: GPORCA
-(15 rows)
+(13 rows)
 
 explain (costs off, timing off, summary off) select * from rand left join vw_dist on rand.c1 = vw_dist.c12;
-                            QUERY PLAN                            
-------------------------------------------------------------------
+                         QUERY PLAN                         
+------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
    ->  Hash Left Join
          Hash Cond: (rand.c1 = dist2.c1)
@@ -562,15 +560,13 @@ explain (costs off, timing off, summary off) select * from rand left join vw_dis
                Hash Key: rand.c1
                ->  Seq Scan on rand
          ->  Hash
-               ->  Redistribute Motion 3:3  (slice3; segments: 3)
-                     Hash Key: dist2.c1
-                     ->  Hash Full Join
-                           Hash Cond: (dist.c1 = dist2.c1)
-                           ->  Seq Scan on dist
-                           ->  Hash
-                                 ->  Seq Scan on dist2
+               ->  Hash Full Join
+                     Hash Cond: (dist.c1 = dist2.c1)
+                     ->  Seq Scan on dist
+                     ->  Hash
+                           ->  Seq Scan on dist2
  Optimizer: GPORCA
-(15 rows)
+(13 rows)
 
 select count(*) from rand left join vw_dist on rand.c1 = vw_dist.c11;
  count 
@@ -586,8 +582,8 @@ select count(*) from rand left join vw_dist on rand.c1 = vw_dist.c12;
 
 -- random ⟗  (distributed ⟗  distributed)
 explain (costs off, timing off, summary off) select * from rand full join vw_dist on rand.c1 = vw_dist.c11;
-                            QUERY PLAN                            
-------------------------------------------------------------------
+                         QUERY PLAN                         
+------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
    ->  Hash Full Join
          Hash Cond: (rand.c1 = dist.c1)
@@ -595,19 +591,17 @@ explain (costs off, timing off, summary off) select * from rand full join vw_dis
                Hash Key: rand.c1
                ->  Seq Scan on rand
          ->  Hash
-               ->  Redistribute Motion 3:3  (slice3; segments: 3)
-                     Hash Key: dist.c1
-                     ->  Hash Full Join
-                           Hash Cond: (dist.c1 = dist2.c1)
-                           ->  Seq Scan on dist
-                           ->  Hash
-                                 ->  Seq Scan on dist2
+               ->  Hash Full Join
+                     Hash Cond: (dist.c1 = dist2.c1)
+                     ->  Seq Scan on dist
+                     ->  Hash
+                           ->  Seq Scan on dist2
  Optimizer: GPORCA
-(15 rows)
+(13 rows)
 
 explain (costs off, timing off, summary off) select * from rand full join vw_dist on rand.c1 = vw_dist.c12;
-                            QUERY PLAN                            
-------------------------------------------------------------------
+                         QUERY PLAN                         
+------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
    ->  Hash Full Join
          Hash Cond: (rand.c1 = dist2.c1)
@@ -615,15 +609,13 @@ explain (costs off, timing off, summary off) select * from rand full join vw_dis
                Hash Key: rand.c1
                ->  Seq Scan on rand
          ->  Hash
-               ->  Redistribute Motion 3:3  (slice3; segments: 3)
-                     Hash Key: dist2.c1
-                     ->  Hash Full Join
-                           Hash Cond: (dist.c1 = dist2.c1)
-                           ->  Seq Scan on dist
-                           ->  Hash
-                                 ->  Seq Scan on dist2
+               ->  Hash Full Join
+                     Hash Cond: (dist.c1 = dist2.c1)
+                     ->  Seq Scan on dist
+                     ->  Hash
+                           ->  Seq Scan on dist2
  Optimizer: GPORCA
-(15 rows)
+(13 rows)
 
 select count(*) from rand full join vw_dist on rand.c1 = vw_dist.c11;
  count 
@@ -908,21 +900,21 @@ select count(*) from rand join vw_rep2 on rand.c1 = vw_rep2.c12;
 --------------------------------------------
 -- Self join: test derived distribution spec
 --------------------------------------------
--- Spec derivation of self full join generally follows that of 2-table
--- full join. One exception is when a distributed table full joins
--- itself on the same column. This guarantees match in each non-null tuple, 
--- ensuring nulls stay colocated.
+-- Spec derivation of self full join follows that of 2-table full join. Nulls
+-- aren't colocated, also not if a distributed table joins itself on the same
+-- column: with another join condition or a filter, a non-null tuple can be
+-- without a match.
 create view vw_self_same_col as (select o1.c1 as c11, o2.c1 as c12 from dist2 o1 full join (select distinct c1 from dist2) o2 on o1.c1 = o2.c1);
 create view vw_self_diff_col as (select o1.c1 as c11, o1.c2 as c12, o2.c1 as c21, o2.c2 as c22 from dist2 o1 full join dist2 o2 on o1.c1 = o2.c2);
 create view vw_self_expr_col as (select o1.c1 as c11, o2.c1 as c12 from dist2 o1 full join (select distinct c1 from dist2) o2 on o1.c1 = o2.c1+1);
 -- (distributed ⟗  itself on the same column) ⋈ distributed
 -- Self full hash join of a distributed relation on the same column delivers 
--- the combined hash properties from its two children, with null tuples 
--- colocated. Therefore, its output doesn't need to be redistributed, even 
--- when the join condition is null aware. 
+-- the combined hash properties from its two children, but not that null tuples
+-- are colocated. Therefore, a motion is necessary if the join condition is null
+-- aware.
 explain (costs off, timing off, summary off) select * from vw_self_same_col join dist on vw_self_same_col.c11 is not distinct from dist.c1;
-                        QUERY PLAN                         
------------------------------------------------------------
+                          QUERY PLAN                           
+---------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
    ->  Hash Join
          Hash Cond: (NOT (o1.c1 IS DISTINCT FROM dist.c1))
@@ -934,9 +926,10 @@ explain (costs off, timing off, summary off) select * from vw_self_same_col join
                            Group Key: dist2.c1
                            ->  Seq Scan on dist2
          ->  Hash
-               ->  Seq Scan on dist
+               ->  Broadcast Motion 3:3  (slice2; segments: 3)
+                     ->  Seq Scan on dist
  Optimizer: GPORCA
-(13 rows)
+(14 rows)
 
 select count(*) from vw_self_same_col join dist on vw_self_same_col.c11 is not distinct from dist.c1;
  count 
@@ -945,8 +938,8 @@ select count(*) from vw_self_same_col join dist on vw_self_same_col.c11 is not d
 (1 row)
 
 -- (distributed ⟗  itself on different columns) ⋈ distributed
--- Self full hash join of a distributed relation on different columns, on the,
--- other hand, doesn't ensure null colocation. Its output does require 
+-- Self full hash join of a distributed relation on different columns also
+-- doesn't ensure null colocation. Its output does require
 -- redistribution to colocate null tuples if the join condition is null aware. 
 explain (costs off, timing off, summary off) select * from vw_self_diff_col join dist on vw_self_diff_col.c11 is not distinct from dist.c1;
                                QUERY PLAN                               

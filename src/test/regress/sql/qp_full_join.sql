@@ -267,10 +267,10 @@ select count(*) from rand join vw_rep2 on rand.c1 = vw_rep2.c12;
 -- Self join: test derived distribution spec
 --------------------------------------------
 
--- Spec derivation of self full join generally follows that of 2-table
--- full join. One exception is when a distributed table full joins
--- itself on the same column. This guarantees match in each non-null tuple, 
--- ensuring nulls stay colocated.
+-- Spec derivation of self full join follows that of 2-table full join. Nulls
+-- aren't colocated, also not if a distributed table joins itself on the same
+-- column: with another join condition or a filter, a non-null tuple can be
+-- without a match.
 
 create view vw_self_same_col as (select o1.c1 as c11, o2.c1 as c12 from dist2 o1 full join (select distinct c1 from dist2) o2 on o1.c1 = o2.c1);
 create view vw_self_diff_col as (select o1.c1 as c11, o1.c2 as c12, o2.c1 as c21, o2.c2 as c22 from dist2 o1 full join dist2 o2 on o1.c1 = o2.c2);
@@ -278,15 +278,15 @@ create view vw_self_expr_col as (select o1.c1 as c11, o2.c1 as c12 from dist2 o1
 
 -- (distributed ⟗  itself on the same column) ⋈ distributed
 -- Self full hash join of a distributed relation on the same column delivers 
--- the combined hash properties from its two children, with null tuples 
--- colocated. Therefore, its output doesn't need to be redistributed, even 
--- when the join condition is null aware. 
+-- the combined hash properties from its two children, but not that null tuples
+-- are colocated. Therefore, a motion is necessary if the join condition is null
+-- aware.
 explain (costs off, timing off, summary off) select * from vw_self_same_col join dist on vw_self_same_col.c11 is not distinct from dist.c1;
 select count(*) from vw_self_same_col join dist on vw_self_same_col.c11 is not distinct from dist.c1;
 
 -- (distributed ⟗  itself on different columns) ⋈ distributed
--- Self full hash join of a distributed relation on different columns, on the,
--- other hand, doesn't ensure null colocation. Its output does require 
+-- Self full hash join of a distributed relation on different columns also
+-- doesn't ensure null colocation. Its output does require
 -- redistribution to colocate null tuples if the join condition is null aware. 
 explain (costs off, timing off, summary off) select * from vw_self_diff_col join dist on vw_self_diff_col.c11 is not distinct from dist.c1;
 select count(*) from vw_self_diff_col join dist on vw_self_diff_col.c11 is not distinct from dist.c1;
