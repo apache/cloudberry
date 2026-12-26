@@ -260,6 +260,7 @@ jobs:
               {"test":"ic-contrib",
                "make_configs":["contrib/auto_explain:installcheck",
                                "contrib/amcheck:installcheck",
+                               "contrib/bloom:installcheck",
                                "contrib/citext:installcheck",
                                "contrib/btree_gin:installcheck",
                                "contrib/btree_gist:installcheck",
@@ -292,6 +293,7 @@ jobs:
                                "contrib/jsonb_plpython:installcheck",
                                "contrib/ltree_plpython:installcheck",
                                "contrib/uuid-ossp:installcheck",
+                               "contrib/xml2:installcheck",
                                "contrib/oid2name:installcheck",
                                "contrib/pg_prewarm:installcheck",
                                "contrib/vacuumlo:installcheck"]
@@ -392,6 +394,7 @@ jobs:
                                "src/test/modules/dummy_index_am:install installcheck",
                                "src/test/modules/dummy_seclabel:install installcheck",
                                "src/test/modules/parallel_customscan:install installcheck",
+                               "src/test/modules/plsample:install installcheck",
                                "src/test/modules/test_bloomfilter:install installcheck",
                                "src/test/modules/test_copy_callbacks:install installcheck",
                                "src/test/modules/test_ddl_deparse:install installcheck",
@@ -401,6 +404,7 @@ jobs:
                                "src/test/modules/test_parser:install installcheck",
                                "src/test/modules/test_pg_dump:install installcheck",
                                "src/test/modules/test_planner:install installcheck",
+                               "src/test/modules/test_predtest:install installcheck",
                                "src/test/modules/test_rbtree:install installcheck",
                                "src/test/modules/test_regex:install installcheck",
                                "src/test/modules/test_shm_mq:install installcheck"]
