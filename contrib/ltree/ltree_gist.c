@@ -44,7 +44,22 @@ ltree_gist_alloc(bool isalltrue, BITVECP sign, int siglen,
 {
 	int32		size = LTG_HDRSIZE + (isalltrue ? 0 : siglen) +
 		(left ? VARSIZE(left) + (right ? VARSIZE(right) : 0) : 0);
-	ltree_gist *result = palloc(size);
+	ltree_gist *result;
+
+	/*
+	 * Cloudberry: with 32 kB pages, siglen can be so large that the signature
+	 * and the bounds together exceed the maximum size of an index tuple.  In
+	 * that case leave out the signature, by making the key an "all true" one.
+	 * That is always correct, only less selective.
+	 */
+	if (siglen && !isalltrue &&
+		MAXALIGN(sizeof(IndexTupleData)) + MAXALIGN(size) > INDEX_SIZE_MASK)
+	{
+		isalltrue = true;
+		size -= siglen;
+	}
+
+	result = palloc(size);
 
 	SET_VARSIZE(result, size);
 

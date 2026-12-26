@@ -351,6 +351,19 @@ SELECT count(*) FROM ltreetest WHERE t ~ '23.*.1';
 SELECT count(*) FROM ltreetest WHERE t ~ '23.*.2';
 SELECT count(*) FROM ltreetest WHERE t ? '{23.*.1,23.*.2}';
 
+-- Cloudberry: put all rows on one segment, so that the index is sure to have
+-- internal tuples.  Such a signature and the ltree bounds don't fit in one.
+create table ltreetest_split as select 1 as d, t from ltreetest distributed by (d);
+create index on ltreetest_split using gist (t gist_ltree_ops(siglen=8168));
+SELECT count(*) FROM ltreetest_split WHERE t <  '12.3';
+SELECT count(*) FROM ltreetest_split WHERE t @> '1.1.1';
+SELECT count(*) FROM ltreetest_split WHERE t <@ '1.1.1';
+SELECT count(*) FROM ltreetest_split WHERE t @ '23 & 1';
+SELECT count(*) FROM ltreetest_split WHERE t ~ '1.1.1.*';
+SELECT count(*) FROM ltreetest_split WHERE t ~ '23.*.1';
+SELECT count(*) FROM ltreetest_split WHERE t ? '{23.*.1,23.*.2}';
+drop table ltreetest_split;
+
 create table _ltreetest (t ltree[]);
 \copy _ltreetest FROM 'data/_ltree.data'
 
