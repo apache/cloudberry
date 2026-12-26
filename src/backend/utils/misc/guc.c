@@ -3681,7 +3681,7 @@ set_config_option_ext(const char *name, const char *value,
 			{
 				ereport(elevel,
 						(errcode(ERRCODE_CANT_CHANGE_RUNTIME_PARAM),
-						 errmsg("parameter \"%s\" cannot be set after connection starts",
+						 errmsg("parameter \"%s\" cannot be set after connection start",
 								name)));
 				return 0;
 			}
