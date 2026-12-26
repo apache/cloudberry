@@ -83,9 +83,9 @@ explain analyze select count(*) from (select i, t, d, count(*) from bigt group b
          ->  Partial Aggregate  (cost=6683.12..6683.13 rows=1 width=8) (actual time=140.007..140.007 rows=1 loops=1)
                ->  HashAggregate  (cost=5918.33..6258.24 rows=33991 width=26) (actual time=56.003..140.007 rows=44538 loops=1)
                      Group Key: bigt.i, bigt.t, bigt.d
-                     Extra Text: (seg0)   hash table(s): 1; 44473 groups total in 5 batches, 547904 spill partitions; disk usage: 6688KB; chain length 2.2 avg, 6 max; using 44473 of 327680 buckets; total 1 expansions.
+                     Extra Text: (seg0)   hash table(s): 1; 44473 groups total in 5 batches, 4 spill partitions; disk usage: 6688KB; chain length 2.2 avg, 6 max; using 44473 of 327680 buckets; total 1 expansions.
  
-                     Extra Text: (seg1)   hash table(s): 1; 44538 groups total in 5 batches, 548844 spill partitions; disk usage: 6720KB; chain length 2.2 avg, 7 max; using 44538 of 327680 buckets; total 1 expansions.
+                     Extra Text: (seg1)   hash table(s): 1; 44538 groups total in 5 batches, 4 spill partitions; disk usage: 6720KB; chain length 2.2 avg, 7 max; using 44538 of 327680 buckets; total 1 expansions.
  
                      ->  Seq Scan on bigt  (cost=0.00..3418.33 rows=333333 width=18) (actual time=0.000..44.002 rows=334620 loops=1)
  Planning Time: 0.089 ms
