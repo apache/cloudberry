@@ -30,46 +30,42 @@ Options:
     '''
 filename = "data/s3httptest.conf"
 class S(BaseHTTPRequestHandler):
+    # Cloudberry: the unit tests used to ask www.bing.com for these answers.
 
-    def _set_headers(self,length = 0):
-        self.send_response(200)
+    def _reply(self, content=b'', status=200):
+        # like most servers, refuse a Host header that is not a host name
+        if '/' in self.headers.get('Host', ''):
+            status, content = 400, b''
+        elif self.path.startswith('/missing'):
+            status, content = 404, b''
+        self.send_response(status)
         self.send_header('Content-type', 'text/plain')
-        self.send_header('Content-Length', length)
+        self.send_header('Content-Length', len(content))
         self.end_headers()
+        if self.command != 'HEAD':
+            self.wfile.write(content)
+
+    def _read_body(self):
+        return self.rfile.read(int(self.headers.get('Content-Length', 0)))
 
     def do_GET(self):
-        self._set_headers(11)
-        self.wfile.write('Pong to GET')
+        self._reply(b'Pong to GET\n' * 1000)
 
     def do_HEAD(self):
-        self._set_headers()
+        self._reply()
 
     def do_PUT(self):
         # Just bounce the request back
-        print("----- SOMETHING WAS PUT ------")
-        print(self.headers)
-        length = int(self.headers['Content-Length'])
-        content = self.rfile.read(length)
-        self._set_headers(length)
-        self.wfile.write(content)
+        self._reply(self._read_body())
 
     def do_POST(self):
-        # Just bounce the request back
-        print("----- SOMETHING WAS POST ------")
-        print(self.headers)
-        length = int(self.headers['Content-Length'])
-        content = self.rfile.read(length)
-        self._set_headers(length)
-        self.wfile.write(content)
+        # Just bounce the request back, or the query if there is no body
+        content = self._read_body()
+        self._reply(content or self.path.partition('?')[2].encode('utf8'))
 
     def do_DELETE(self):
-        # Just bounce the request back
-        print("----- SOMETHING WAS DELETED ------")
-        print(self.headers)
-        length = int(self.headers['Content-Length'])
-        # content = self.rfile.read(length)
-        self._set_headers(length)
-        self.wfile.write("")
+        self._read_body()
+        self._reply()
 
 class PARAM_S(BaseHTTPRequestHandler):
     def _set_headers(self,length = 0):
@@ -101,22 +97,15 @@ class PARAM_S(BaseHTTPRequestHandler):
             self._set_headers(0)
 
 def run(server_class=HTTPServer, handler_class=S, port=8553, https=False):
-    server_address = ('', port)
+    server_address = ('127.0.0.1', port)
     handler_class.protocol_version = 'HTTP/1.1'
     httpd = server_class(server_address, handler_class)
     if https:
-        datadir = os.getcwd()
-        curdir = "./"
-        while(curdir != "gpdb_src" and curdir != "gpdb"):
-            datadir, curdir = os.path.split(datadir)
-        datadir = os.path.join(datadir, curdir)
-        datadir = os.path.join(datadir, "gpAux/gpdemo/datadirs/qddir/demoDataDir-1/")
-        datadir += "/gpfdists/"
-        keyfile = datadir + "server.key"
-        certfile = datadir + "server.crt"
-        httpd.socket = ssl.wrap_socket (httpd.socket,
-            keyfile=keyfile,
-            certfile=certfile, server_side=True)
+        # Cloudberry: the server runs in a data directory of the demo cluster,
+        # which has the certificates of gpfdists
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain("gpfdists/server.crt", "gpfdists/server.key")
+        httpd.socket = context.wrap_socket(httpd.socket, server_side=True)
     print('Starting http server...')
     httpd.serve_forever()
 

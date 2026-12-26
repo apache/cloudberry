@@ -58,6 +58,7 @@ sql
 expected
 results
 source_replaced
+dummy_server.log
 
 *.out
 *.diffs

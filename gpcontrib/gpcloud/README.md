@@ -10,6 +10,9 @@
 
 `make test`
 
+They need `python3` and the port 8553, but no S3 service.  `make -C test test`
+does the same without `clang-format`.
+
 ### Test Code Coverage
 
 `make coverage`
