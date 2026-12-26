@@ -15,6 +15,7 @@ DATA = bloom--1.0.sql
 PGFILEDESC = "bloom access method - signature file based index"
 
 REGRESS = bloom
+REGRESS_OPTS += --init-file=$(top_srcdir)/src/test/regress/init_file
 
 TAP_TESTS = 1
 
