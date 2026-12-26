@@ -2384,9 +2384,11 @@ register_mdcache_invalidation_callbacks(void)
 
 		/*
 		 * pg_foreign_table is updated when a new external table is dropped/created,
-		 * which will trigger a relcache invalidation event.
+		 * and pg_foreign_table_seg is updated by ADD FOREIGN SEGMENT; both
+		 * trigger a relcache invalidation event.
 		 */
 		/* pg_foreign_table */
+		/* pg_foreign_table_seg */
 
 		/*
 		 * XXX: no syscache on pg_inherits. Is that OK? For any partitioning
@@ -2605,6 +2607,21 @@ gpdb::GetForeignServerId(Oid reloid)
 	}
 	GP_WRAP_END;
 	return 0;
+}
+
+bool
+gpdb::HasForeignServerSegs(Oid reloid)
+{
+	GP_WRAP_START;
+	{
+		/* catalog tables: pg_foreign_table_seg */
+		List *segs = GetForeignServerSegsByRelId(reloid);
+		bool has_segs = (segs != NIL);
+		list_free(segs);
+		return has_segs;
+	}
+	GP_WRAP_END;
+	return false;
 }
 
 int16
