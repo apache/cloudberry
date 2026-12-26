@@ -58,6 +58,7 @@ sql
 expected
 results
 source_replaced
+md5sums
 dummy_server.log
 
 *.out

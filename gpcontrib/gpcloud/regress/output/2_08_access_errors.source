@@ -1,0 +1,28 @@
+-- Cloudberry: the errors of the service reach the user
+CREATE READABLE EXTERNAL TABLE s3regress_wrong_secret (date text, time text, open float, high float,
+        low float, volume int) LOCATION('s3://@endpoint@/@bucket@/regress/small17/ config=@config_file@ section=wrong_secret') FORMAT 'csv';
+SELECT s3regress_error('SELECT count(*) FROM s3regress_wrong_secret');
+                                                                       s3regress_error                                                                       
+-------------------------------------------------------------------------------------------------------------------------------------------------------------
+ AWS returns error SignatureDoesNotMatch : The request signature we calculated does not match the signature you provided. Check your key and signing method.
+(1 row)
+
+DROP EXTERNAL TABLE s3regress_wrong_secret;
+CREATE READABLE EXTERNAL TABLE s3regress_no_bucket (date text, time text, open float, high float,
+        low float, volume int) LOCATION('s3://@endpoint@/@bucket@-nonexistent/regress/ config=@config_file@') FORMAT 'csv';
+SELECT s3regress_error('SELECT count(*) FROM s3regress_no_bucket');
+                           s3regress_error                            
+----------------------------------------------------------------------
+ AWS returns error NoSuchBucket : The specified bucket does not exist
+(1 row)
+
+DROP EXTERNAL TABLE s3regress_no_bucket;
+CREATE READABLE EXTERNAL TABLE s3regress_no_section (date text, time text, open float, high float,
+        low float, volume int) LOCATION('s3://@endpoint@/@bucket@/regress/small17/ config=@config_file@ section=nonexistent') FORMAT 'csv';
+SELECT s3regress_error('SELECT count(*) FROM s3regress_no_section');
+                                   s3regress_error                                   
+-------------------------------------------------------------------------------------
+ Selected section 'nonexistent' does not exist, please check your configuration file
+(1 row)
+
+DROP EXTERNAL TABLE s3regress_no_section;

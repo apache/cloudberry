@@ -1,5 +1,5 @@
 CREATE WRITABLE EXTERNAL TABLE s3write_bigrow_write (id serial, content text)
-        LOCATION('s3://s3-us-west-2.amazonaws.com/@write_prefix@/bigrow/ config=@config_file@') FORMAT 'csv';
+        LOCATION('s3://@endpoint@/@bucket@/@write_dir@/bigrow/ config=@config_file@') FORMAT 'csv';
 -- Pangram: 'Pack my box with five dozen liquor jugs.' 40 chars, 32 letters
 -- Total 40KB
 INSERT INTO s3write_bigrow_write VALUES (DEFAULT,
@@ -16,4 +16,17 @@ INSERT INTO s3write_bigrow_write VALUES (DEFAULT,
 -- Total 320MB, CRASH!! Report on https://github.com/greenplum-db/gpdb/issues/1090
 -- INSERT INTO s3write_bigrow_write VALUES (DEFAULT,
 --   repeat('Pack my box with five dozen liquor jugs.', 1024 * 1024 * 8));
+-- Cloudberry: read the rows back
+CREATE READABLE EXTERNAL TABLE s3write_bigrow_read (id int, content text)
+        LOCATION('s3://@endpoint@/@bucket@/@write_dir@/bigrow/ config=@config_file@') FORMAT 'csv';
+SELECT id, length(content), replace(content, 'Pack my box with five dozen liquor jugs.', '') = '' AS same
+        FROM s3write_bigrow_read ORDER BY id;
+ id |  length  | same 
+----+----------+------
+  1 |    40960 | t
+  2 | 41943040 | t
+  3 | 83886080 | t
+(3 rows)
+
+DROP EXTERNAL TABLE IF EXISTS s3write_bigrow_read;
 DROP EXTERNAL TABLE IF EXISTS s3write_bigrow_write;

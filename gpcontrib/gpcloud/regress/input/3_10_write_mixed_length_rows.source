@@ -1,6 +1,6 @@
 CREATE TEMP TABLE s3write_mixedlenrows_temp (id serial, content text);
 CREATE WRITABLE EXTERNAL TABLE s3write_mixedlenrows_write (id serial, content text)
-		LOCATION('s3://s3-us-west-2.amazonaws.com/@write_prefix@/mixedlenrows/ config=@config_file@ section=no_autocompress') FORMAT 'csv';
+		LOCATION('s3://@endpoint@/@bucket@/@write_dir@/mixedlenrows/ config=@config_file@ section=no_autocompress') FORMAT 'csv';
 
 -- PREPARE --
 -------------
@@ -44,9 +44,14 @@ INSERT INTO s3write_mixedlenrows_write
 ---------------
 
 CREATE READABLE EXTERNAL TABLE s3write_mixedlenrows_read (id serial, content text)
-		LOCATION('s3://s3-us-west-2.amazonaws.com/@write_prefix@/mixedlenrows/ config=@config_file@') FORMAT 'csv';
+		LOCATION('s3://@endpoint@/@bucket@/@write_dir@/mixedlenrows/ config=@config_file@') FORMAT 'csv';
 
 SELECT count(*) FROM s3write_mixedlenrows_read;
+
+-- Cloudberry: the contents are the same
+SELECT id, length(content) FROM s3write_mixedlenrows_read ORDER BY id;
+SELECT count(*) FROM s3write_mixedlenrows_read r JOIN s3write_mixedlenrows_temp t USING (id)
+        WHERE r.content = t.content;
 
 DROP EXTERNAL TABLE IF EXISTS s3write_mixedlenrows_write;
 DROP EXTERNAL TABLE IF EXISTS s3write_mixedlenrows_read;

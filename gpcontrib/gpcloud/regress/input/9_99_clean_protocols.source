@@ -1,3 +1,4 @@
 DROP PROTOCOL IF EXISTS s3;
 DROP FUNCTION IF EXISTS read_from_s3();
 DROP FUNCTION IF EXISTS write_to_s3();
+DROP FUNCTION s3regress_error(text);
