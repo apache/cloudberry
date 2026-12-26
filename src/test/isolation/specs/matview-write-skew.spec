@@ -6,6 +6,12 @@
 # parent relation.
 #
 # Any overlap between the transactions should cause a serialization failure.
+#
+# Cloudberry: SERIALIZABLE falls back to REPEATABLE READ, so the overlap itself
+# is not detected.  But a write to the parent relation waits for a REFRESH that
+# has not committed yet, to mark the materialized view as expired again.  A
+# session that waits cannot run its next step, so commit the REFRESH before
+# that step.
 
 setup
 {
@@ -47,5 +53,5 @@ permutation "s1_begin" "s2_begin" "s2_read" "s1_refresh" "s2_update" "s1_commit"
 permutation "s1_begin" "s2_begin" "s2_read" "s2_insert" "s1_refresh" "s1_commit" "s2_commit"
 permutation "s1_begin" "s2_begin" "s2_read" "s2_update" "s1_refresh" "s1_commit" "s2_commit"
 # refresh -> write -> read
-permutation "s1_begin" "s2_begin" "s1_refresh" "s2_insert" "s2_read" "s1_commit" "s2_commit"
-permutation "s1_begin" "s2_begin" "s1_refresh" "s2_update" "s2_read" "s1_commit" "s2_commit"
+permutation "s1_begin" "s2_begin" "s1_refresh" "s2_insert" "s1_commit" "s2_read" "s2_commit"
+permutation "s1_begin" "s2_begin" "s1_refresh" "s2_update" "s1_commit" "s2_read" "s2_commit"

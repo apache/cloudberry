@@ -144,10 +144,24 @@ SELECT pg_catalog.pg_get_dynamic_table_schedule('t2'::regclass::oid);
 SELECT * FROM pg_dynamic_tables;
 
 CREATE TABLE t3(a int);
+-- in one transaction, so that no refresh can run before the INSERT
+BEGIN;
 CREATE DYNAMIC TABLE dt_1_min SCHEDULE '* * * * *' AS SELECT * FROM t3 WITH NO DATA;
 INSERT INTO T3 VALUES(1);
--- wait for backgroud refresh
-SELECT pg_sleep(80);
+COMMIT;
+-- wait for backgroud refresh. Also wait until the scheduler has recorded the
+-- end of all runs, or else DROP SCHEMA can fail with "tuple concurrently
+-- updated".
+DO $$
+BEGIN
+  FOR i IN 1..3000 LOOP
+    EXIT WHEN (SELECT bool_or(command LIKE '%.dt_1_min' AND status = 'succeeded') AND
+                      bool_and(coalesce(end_time < clock_timestamp() - interval '1 second', false))
+               FROM pg_task_run_history WHERE command LIKE '%dynamic_table_schema.%');
+    PERFORM pg_sleep(0.1);
+  END LOOP;
+END
+$$;
 SELECT * FROM dt_1_min;
 
 RESET enable_answer_query_using_materialized_views;
@@ -155,3 +169,5 @@ RESET optimizer;
 --start_ignore
 DROP SCHEMA dynamic_table_schema cascade;
 --end_ignore
+-- the tasks must be gone too, or they would run during later tests
+SELECT count(*) FROM pg_task WHERE command LIKE '%dynamic_table_schema.%';

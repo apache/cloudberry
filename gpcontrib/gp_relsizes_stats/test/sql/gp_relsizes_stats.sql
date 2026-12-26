@@ -44,15 +44,19 @@ DROP TABLE employees;
 
 --
 -- relsizes_collect_stats_once should collect files sizes without pauses
--- The naptime value is 1ms, so the pauses take at least 10s to process 10k files.
+-- With a naptime of 100ms, the pauses take at least 30s per database, because
+-- the catalog alone has more than 300 files on each segment.
 -- Check that relsizes_collect_stats_once completes in significantly less time.
 
--- start_ignore
-DROP TABLE IF EXISTS t;
-CREATE TABLE t (i int)
-DISTRIBUTED RANDOMLY
-PARTITION BY RANGE (i) (PARTITION a START (0) END (10000) EVERY (1));
--- end_ignore
+ALTER SYSTEM SET gp_relsizes_stats.file_naptime = 100;
+SELECT pg_reload_conf() FROM gp_id UNION SELECT pg_reload_conf() FROM gp_dist_random('gp_id');
+SELECT pg_sleep(1);
+
+-- Check that the naptime works: collecting with pauses does not finish in 3s
+SET statement_timeout = '3s';
+SELECT count(*) FROM relsizes_stats_schema.get_stats_for_database(
+    (SELECT oid FROM pg_database WHERE datname = current_database()), false);
+RESET statement_timeout;
 
 SELECT EXTRACT(EPOCH FROM LOCALTIMESTAMP(0)) t1 \gset
 
@@ -61,7 +65,8 @@ SELECT relsizes_stats_schema.relsizes_collect_stats_once();
 SELECT (EXTRACT(EPOCH FROM LOCALTIMESTAMP(0)) - :t1) < 5;
 
 -- Cleanup
-DROP TABLE t;
+ALTER SYSTEM RESET gp_relsizes_stats.file_naptime;
+SELECT pg_reload_conf() FROM gp_id UNION SELECT pg_reload_conf() FROM gp_dist_random('gp_id');
 
 
 --
