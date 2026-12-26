@@ -237,7 +237,10 @@ Response S3RESTfulService::post(const string &url, HTTPHeaders &headers,
     UploadData uploadData(s3data);
     curl_easy_setopt(curl, CURLOPT_READDATA, (void *)&uploadData);
     curl_easy_setopt(curl, CURLOPT_READFUNCTION, RESTfulServiceReadFuncCallback);
-    curl_easy_setopt(curl, CURLOPT_INFILESIZE_LARGE, (curl_off_t)data.size());
+    // Cloudberry: CURLOPT_INFILESIZE_LARGE is for uploads.  curl 8.7 and later
+    // send a POST of unknown size with "Transfer-Encoding: chunked", in
+    // addition to our Content-Length, which HTTP doesn't allow.
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)data.size());
 
     this->performCurl(curl, response);
 
