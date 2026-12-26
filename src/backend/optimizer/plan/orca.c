@@ -53,7 +53,7 @@ extern PlannedStmt * GPOPTOptimizedPlan(Query *parse, bool *had_unexpected_failu
 
 static Plan *remove_redundant_results(PlannerInfo *root, Plan *plan);
 static Node *remove_redundant_results_mutator(Node *node, void *);
-static bool can_replace_tlist(Plan *plan);
+static bool can_replace_tlist(Plan *plan, void *ctx);
 static Node *push_down_expr_mutator(Node *node, List *child_tlist);
 static bool set_plan_param_bitmaps_walker(Node *node, void *context);
 
@@ -514,7 +514,7 @@ remove_redundant_results_mutator(Node *node, void *ctx)
 			result_plan->plan.initPlan == NIL &&
 			result_plan->plan.qual == NIL &&
 			!expression_returns_set((Node *) result_plan->plan.targetlist) &&
-			can_replace_tlist(child_plan))
+			can_replace_tlist(child_plan, ctx))
 		{
 			List	   *tlist = result_plan->plan.targetlist;
 			ListCell   *lc;
@@ -543,11 +543,38 @@ remove_redundant_results_mutator(Node *node, void *ctx)
 							 true);
 }
 
+static bool
+volatile_function_checker(Oid func_id, void *context)
+{
+	return func_volatile(func_id) == PROVOLATILE_VOLATILE;
+}
+
+/*
+ * Like contain_volatile_functions(), but also check the plans of SubPlans.
+ */
+static bool
+contain_volatile_plan_walker(Node *node, void *ctx)
+{
+	if (node == NULL)
+		return false;
+
+	if (check_functions_in_node(node, volatile_function_checker, NULL) ||
+		IsA(node, NextValueExpr))
+		return true;
+
+	/* plan_tree_walker() skips the top node of the test expression */
+	if (IsA(node, SubPlan) && contain_volatile_functions(node))
+		return true;
+
+	return plan_tree_walker(node, contain_volatile_plan_walker, ctx,
+							true /* recurse_into_subplans */ );
+}
+
 /*
  * Can the target list of a Plan node safely be replaced?
  */
 static bool
-can_replace_tlist(Plan *plan)
+can_replace_tlist(Plan *plan, void *ctx)
 {
 	if (!plan)
 		return false;
@@ -561,6 +588,14 @@ can_replace_tlist(Plan *plan)
 		return false;
 
 	if (!is_projection_capable_plan(plan))
+		return false;
+
+	/*
+	 * Volatile functions must be evaluated exactly once per row. Replacing the
+	 * target list would drop the ones that the Result doesn't reference, and
+	 * duplicate the ones that it references more than once.
+	 */
+	if (contain_volatile_plan_walker((Node *) plan->targetlist, ctx))
 		return false;
 
 	/*

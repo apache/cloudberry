@@ -133,6 +133,13 @@ CPhysicalFullHashJoin::PdsDerive(CMemoryPool *mp,
 	// into HASH or SINGLETON.
 	GPOS_ASSERT(CDistributionSpec::EdtTaintedReplicated != pdsRight->Edt());
 
+	CDistributionSpec *pdsVolatile =
+		PdsVolatileOnReplicated(mp, exprhdl, pdsRight, 2 /*child_index*/);
+	if (nullptr != pdsVolatile)
+	{
+		return pdsVolatile;
+	}
+
 	// If the left spec is replicated or universal, return the right spec.
 	// Otherwise, return the left spec.
 	//

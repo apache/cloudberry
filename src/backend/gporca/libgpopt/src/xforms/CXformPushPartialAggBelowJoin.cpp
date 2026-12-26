@@ -185,8 +185,11 @@ CXformPushPartialAggBelowJoin::FCanPushLocalGbAggBelowJoin(
 
 	BOOL fCanPush;
 
-	// current agg form DQA, can't be pushed, otherwise the result may be wrong
-	if (!pexprLocalPrjList->PdrgPexpr() ||
+	// current agg form DQA, can't be pushed, otherwise the result may be wrong;
+	// the join can remove or copy rows, so a volatile argument must stay above it
+	if (IMDFunction::EfsVolatile ==
+			pexprLocalPrjList->DeriveScalarFunctionProperties()->Efs() ||
+		!pexprLocalPrjList->PdrgPexpr() ||
 		pexprLocalPrjList->PdrgPexpr()->Size() == 0 ||
 		CLogicalGbAgg::PopConvert(pexprLocalGb->Pop())->PdrgpcrArgDQA() !=
 			nullptr)

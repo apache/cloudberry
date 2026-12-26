@@ -22,8 +22,10 @@
 #include "gpopt/base/CDistributionSpecRandom.h"
 #include "gpopt/base/CDistributionSpecReplicated.h"
 #include "gpopt/base/CDistributionSpecSingleton.h"
+#include "gpopt/base/CDistributionSpecStrictSingleton.h"
 #include "gpopt/base/CDistributionSpecUniversal.h"
 #include "gpopt/base/CDrvdPropPlan.h"
+#include "gpopt/base/COptCtxt.h"
 #include "gpopt/base/CReqdPropPlan.h"
 #include "gpopt/operators/CExpression.h"
 #include "gpopt/operators/CExpressionHandle.h"
@@ -524,6 +526,52 @@ CPhysical::PdsDerivePassThruOuter(CExpressionHandle &exprhdl)
 
 //---------------------------------------------------------------------------
 //	@function:
+//		CPhysical::PdsVolatileOnReplicated
+//
+//	@doc:
+//		If an operator with replicated or universal rows (pds) computes volatile
+//		functions of the given child, the segments have different results, so only
+//		the result of one segment (or the coordinator) can be used. The planner has
+//		the same rule in turn_volatile_seggen_to_singleqe(). With outer references,
+//		the function runs for each outer row, on the segment of that row. Return
+//		nullptr if the distribution does not change.
+//
+//---------------------------------------------------------------------------
+CDistributionSpec *
+CPhysical::PdsVolatileOnReplicated(CMemoryPool *mp, CExpressionHandle &exprhdl,
+								   const CDistributionSpec *pds,
+								   ULONG child_index)
+{
+	const BOOL fUniversal = CDistributionSpec::EdtUniversal == pds->Edt();
+
+	if ((CDistributionSpec::EdtStrictReplicated != pds->Edt() &&
+		 CDistributionSpec::EdtTaintedReplicated != pds->Edt() && !fUniversal) ||
+		IMDFunction::EfsVolatile != exprhdl.PfpChild(child_index)->Efs() ||
+		(fUniversal && exprhdl.HasOuterRefs()))
+	{
+		return nullptr;
+	}
+
+	if (fUniversal &&
+		!COptCtxt::PoctxtFromTLS()->OptimizeDMLQueryWithSingletonSegment())
+	{
+		return GPOS_NEW(mp) CDistributionSpecStrictSingleton(
+			CDistributionSpecSingleton::EstMaster);
+	}
+
+	if (exprhdl.HasOuterRefs())
+	{
+		return GPOS_NEW(mp) CDistributionSpecReplicated(
+			CDistributionSpec::EdtTaintedReplicated);
+	}
+
+	return GPOS_NEW(mp)
+		CDistributionSpecStrictSingleton(CDistributionSpecSingleton::EstSegment);
+}
+
+
+//---------------------------------------------------------------------------
+//	@function:
 //		CPhysical::PrsDerivePassThruOuter
 //
 //	@doc:
@@ -548,6 +596,35 @@ CPhysical::PrsDerivePassThruOuter(CMemoryPool *mp, CExpressionHandle &exprhdl)
 	}
 
 	return prs;
+}
+
+
+//---------------------------------------------------------------------------
+//	@function:
+//		CPhysical::PrsDeriveProjList
+//
+//	@doc:
+//		Helper for rewindability derivation of unary operators with a project
+//		list. They are not rewindable if it has non-scalar/volatile functions.
+//
+//---------------------------------------------------------------------------
+CRewindabilitySpec *
+CPhysical::PrsDeriveProjList(CMemoryPool *mp, CExpressionHandle &exprhdl)
+{
+	CRewindabilitySpec *prsChild = PrsDerivePassThruOuter(mp, exprhdl);
+
+	if (prsChild->IsRewindable() &&
+		(exprhdl.DeriveHasNonScalarFunction(1) ||
+		 IMDFunction::EfsVolatile ==
+			 exprhdl.DeriveScalarFunctionProperties(1)->Efs()))
+	{
+		CRewindabilitySpec *prs = GPOS_NEW(mp) CRewindabilitySpec(
+			CRewindabilitySpec::ErtRescannable, prsChild->Emht());
+		prsChild->Release();
+		return prs;
+	}
+
+	return prsChild;
 }
 
 

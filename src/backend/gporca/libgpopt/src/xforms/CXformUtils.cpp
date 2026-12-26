@@ -534,7 +534,10 @@ CXformUtils::PexprPushGbBelowJoin(CMemoryPool *mp, CExpression *pexpr)
 	}
 	pcrsGrpCols->Include(colref_array);
 
-	BOOL fCanPush = FCanPushGbAggBelowJoin(pcrsGrpCols, pcrsOuterOutput,
+	// the join can remove or copy rows, so a volatile argument must stay above it
+	BOOL fCanPush = IMDFunction::EfsVolatile !=
+						pexprPrjList->DeriveScalarFunctionProperties()->Efs() &&
+					FCanPushGbAggBelowJoin(pcrsGrpCols, pcrsOuterOutput,
 										   pcrsScalarFromOuter, pcrsAggOutput,
 										   pcrsUsed, pcrsFKey);
 

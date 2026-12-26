@@ -27,7 +27,8 @@ static void AssertValidChildDistributions(
 // helper to check if UnionAll children have valid distributions
 static void CheckChildDistributions(CMemoryPool *mp, CExpressionHandle &exprhdl,
 									BOOL fSingletonChild, BOOL fReplicatedChild,
-									BOOL fUniversalOuterChild);
+									BOOL fUniversalOuterChild,
+									CDistributionSpec *pds);
 
 #endif	// GPOS_DEBUG
 
@@ -706,22 +707,23 @@ CPhysicalUnionAll::PdsDeriveFromChildren(CMemoryPool *
 			CDistributionSpec::EdtStrictSingleton == edtChild)
 		{
 			fSingletonChild = true;
+			fReplicatedChild = false;
 			pds = pdsChild;
 			break;
 		}
 
-		if (CDistributionSpec::EdtStrictReplicated == edtChild ||
-			CDistributionSpec::EdtTaintedReplicated == edtChild)
+		if (!fReplicatedChild &&
+			(CDistributionSpec::EdtStrictReplicated == edtChild ||
+			 CDistributionSpec::EdtTaintedReplicated == edtChild))
 		{
 			fReplicatedChild = true;
 			pds = pdsChild;
-			break;
 		}
 	}
 
 #ifdef GPOS_DEBUG
 	CheckChildDistributions(mp, exprhdl, fSingletonChild, fReplicatedChild,
-							fUniversalOuterChild);
+							fUniversalOuterChild, pds);
 #endif	// GPOS_DEBUG
 
 	if (!(fSingletonChild || fReplicatedChild || fUniversalOuterChild))
@@ -859,7 +861,7 @@ AssertValidChildDistributions(
 void
 CheckChildDistributions(CMemoryPool *mp, CExpressionHandle &exprhdl,
 						BOOL fSingletonChild, BOOL fReplicatedChild,
-						BOOL fUniversalOuterChild)
+						BOOL fUniversalOuterChild, CDistributionSpec *pds)
 {
 	CDistributionSpec::EDistributionType rgedt[5];
 	rgedt[0] = CDistributionSpec::EdtSingleton;
@@ -878,9 +880,13 @@ CheckChildDistributions(CMemoryPool *mp, CExpressionHandle &exprhdl,
 	}
 	else if (fSingletonChild || fUniversalOuterChild)
 	{
-		// assert all children have distribution Singleton, StrictSingleton or Universal
+		// assert all children have distribution Singleton, StrictSingleton or Universal;
+		// Replicated also satisfies a singleton on a segment
+		const BOOL fSegment =
+			fSingletonChild &&
+			!CDistributionSpecSingleton::PdssConvert(pds)->FOnMaster();
 		AssertValidChildDistributions(
-			mp, exprhdl, rgedt, 3 /*ulDistrs*/,
+			mp, exprhdl, rgedt, fSegment ? 5 : 3 /*ulDistrs*/,
 			"expecting Singleton or Universal distribution in UnionAll children" /*szAssertMsg*/);
 	}
 }

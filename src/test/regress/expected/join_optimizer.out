@@ -4415,8 +4415,8 @@ explain (verbose, costs off)
 select unique1, x.*
 from tenk1, (select *, random() from f_immutable_int4(1) x) x
 where x = unique1;
-                                 QUERY PLAN                                  
------------------------------------------------------------------------------
+                                QUERY PLAN                                 
+---------------------------------------------------------------------------
  Gather Motion 3:1  (slice1; segments: 3)
    Output: unique1, (1), (random())
    ->  Nested Loop
@@ -4426,16 +4426,18 @@ where x = unique1;
                Output: (1), (random())
                Hash Key: (1)
                ->  Result
-                     Output: (1), random()
-                     Filter: ((1) = 1)
+                     Output: (1), (random())
                      ->  Result
-                           Output: 1
+                           Output: random(), (1)
+                           Filter: ((1) = 1)
+                           ->  Result
+                                 Output: 1
          ->  Index Only Scan using tenk1_unique1 on public.tenk1
                Output: unique1
                Index Cond: ((tenk1.unique1 = (1)) AND (tenk1.unique1 = 1))
  Settings: enable_nestloop = 'on', enable_parallel = 'off', optimizer = 'on'
  Optimizer: GPORCA
-(18 rows)
+(20 rows)
 
 explain (costs off)
 select unique1 from tenk1, f_immutable_int4(1) x where x = unique1;
