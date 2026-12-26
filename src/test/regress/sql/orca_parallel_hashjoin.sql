@@ -116,6 +116,28 @@ select count(*) from phj_w4 join phj_w2 on phj_w4.a = phj_w2.c;
 set max_parallel_workers_per_gather = 2;
 
 --
+-- optimizer_enable_motion_redistribute = off also disables the random motion
+-- that matches a probe side scanned by 4 workers to a join of 2 workers
+--
+create table phj_w4d (c int, d int)
+with (parallel_workers = 4) distributed by (d);
+insert into phj_w4d select i, i + 1 from generate_series(1, 100000) i;
+analyze phj_w4d;
+set max_parallel_workers_per_gather = 4;
+set optimizer_enable_nljoin = off;
+set optimizer_enable_motion_hash_distribute_workers = off;
+explain (costs off)
+select count(*) from phj_w4d w join phj_small s on w.c = s.a;
+set optimizer_enable_motion_redistribute = off;
+explain (costs off)
+select count(*) from phj_w4d w join phj_small s on w.c = s.a;
+select count(*) from phj_w4d w join phj_small s on w.c = s.a;
+reset optimizer_enable_motion_redistribute;
+reset optimizer_enable_motion_hash_distribute_workers;
+reset optimizer_enable_nljoin;
+set max_parallel_workers_per_gather = 2;
+
+--
 -- the shared hash table is sized from the estimated rows of all workers: a
 -- build side that does not fit in memory starts with more than one batch
 --

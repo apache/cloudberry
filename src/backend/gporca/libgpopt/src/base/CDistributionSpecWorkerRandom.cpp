@@ -292,6 +292,12 @@ CDistributionSpecWorkerRandom::AppendEnforcers(CMemoryPool *mp,
 			}
 			else
 			{
+				if (GPOS_FTRACE(EopttraceDisableMotionRandom))
+				{
+					// Random Motion is disabled
+					pexpr->Release();
+					return;
+				}
 				// Base is NonSingleton/Random/other: convert to Random for motion
 				// This handles cases where base cannot be used for hash distribution
 				random_dist_spec = PdsCreateWorkerRandom(
