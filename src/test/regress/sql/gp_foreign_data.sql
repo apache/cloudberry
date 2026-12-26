@@ -53,3 +53,87 @@ DROP FOREIGN TABLE ft_like1;
 --start_ignore
 DROP FOREIGN DATA WRAPPER dummy CASCADE;
 --end_ignore
+
+-- Two-stage aggregation on foreign tables with foreign segments: keep local
+-- partial AggPaths and pushed-down ForeignPaths isolated so neither corrupts
+-- the other's Aggref->aggsplit, resolve combining Aggrefs across Sort, Motion,
+-- and HAVING quals, and skip pushdown for aggregates whose final output does
+-- not match a wire-safe transition state or that use DISTINCT.
+SET optimizer = off;
+
+-- start_ignore
+CREATE EXTENSION IF NOT EXISTS postgres_fdw;
+DO $d$
+BEGIN
+    EXECUTE $$CREATE SERVER fseg_agg_srv1 FOREIGN DATA WRAPPER postgres_fdw
+        OPTIONS (dbname '$$||current_database()||$$',
+                 port '$$||current_setting('port')||$$')$$;
+    EXECUTE $$CREATE SERVER fseg_agg_srv2 FOREIGN DATA WRAPPER postgres_fdw
+        OPTIONS (dbname '$$||current_database()||$$',
+                 port '$$||current_setting('port')||$$')$$;
+END;
+$d$;
+CREATE USER MAPPING FOR CURRENT_USER SERVER fseg_agg_srv1;
+CREATE USER MAPPING FOR CURRENT_USER SERVER fseg_agg_srv2;
+-- end_ignore
+
+CREATE SCHEMA fseg_agg_test;
+SET search_path = fseg_agg_test, public;
+CREATE TABLE remote_t (a int, b text, c bigint) DISTRIBUTED BY (a);
+INSERT INTO remote_t
+SELECT g, CASE WHEN g <= 5 THEN 'lo' ELSE 'hi' END, g::bigint
+FROM generate_series(1, 10) g;
+
+CREATE FOREIGN TABLE ft (a int, b text, c bigint) SERVER fseg_agg_srv1
+    OPTIONS (schema_name 'fseg_agg_test', table_name 'remote_t', mpp_execute 'all segments');
+ADD FOREIGN SEGMENT FROM SERVER fseg_agg_srv1 INTO ft;
+ADD FOREIGN SEGMENT FROM SERVER fseg_agg_srv2 INTO ft;
+
+-- LIMIT picks a local Partial GroupAggregate even though ForeignPath is cheapest_total_path.
+EXPLAIN (COSTS OFF)
+SELECT a, count(*) FROM ft GROUP BY a LIMIT 2;
+SELECT a, count(*) FROM ft GROUP BY a LIMIT 2;
+
+-- Finalize GroupAggregate over Motion -> Sort -> ForeignScan.
+SET enable_hashagg = off;
+EXPLAIN (COSTS OFF)
+SELECT a, count(*) FROM ft GROUP BY a;
+SELECT a, count(*) FROM ft GROUP BY a;
+RESET enable_hashagg;
+
+-- HAVING over pushed-down foreign aggregate (hashed and sorted over Sort -> Motion -> ForeignScan).
+EXPLAIN (COSTS OFF)
+SELECT a, count(*) FROM ft WHERE a <= 3 GROUP BY a HAVING count(*) > 1 ORDER BY a;
+SELECT a, count(*) FROM ft WHERE a <= 3 GROUP BY a HAVING count(*) > 1 ORDER BY a;
+
+SET enable_hashagg = off;
+EXPLAIN (COSTS OFF)
+SELECT a, count(*) FROM ft WHERE a <= 3 GROUP BY a HAVING count(*) > 1 ORDER BY a;
+SELECT a, count(*) FROM ft WHERE a <= 3 GROUP BY a HAVING count(*) > 1 ORDER BY a;
+RESET enable_hashagg;
+
+-- Aggregates with aggfinalfn / INTERNALOID transtype must not be pushed down.
+EXPLAIN (COSTS OFF, VERBOSE)
+SELECT avg(a) FROM ft;
+SELECT avg(a), sum(c) FROM ft;
+
+EXPLAIN (COSTS OFF)
+SELECT b, avg(a), sum(c) FROM ft GROUP BY b ORDER BY b;
+SELECT b, avg(a), sum(c) FROM ft GROUP BY b ORDER BY b;
+
+SELECT b FROM ft GROUP BY b HAVING avg(a) > 5 ORDER BY b;
+
+-- DISTINCT aggregates must not be pushed down to individual foreign segments.
+SELECT count(DISTINCT a) FROM ft;
+SELECT b, count(DISTINCT a) FROM ft GROUP BY b ORDER BY b;
+
+-- Cleanup
+DROP FOREIGN TABLE ft;
+DROP TABLE remote_t;
+RESET search_path;
+DROP SCHEMA fseg_agg_test;
+DROP USER MAPPING FOR CURRENT_USER SERVER fseg_agg_srv1;
+DROP USER MAPPING FOR CURRENT_USER SERVER fseg_agg_srv2;
+DROP SERVER fseg_agg_srv1, fseg_agg_srv2;
+DROP EXTENSION postgres_fdw;
+RESET optimizer;
