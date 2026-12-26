@@ -20,6 +20,7 @@ SELECT pg_describe_object(classid, objid, 0) AS obj
 
 -- Make sure checkpoints don't interfere with the test.
 SELECT 'init' FROM pg_create_physical_replication_slot('regress_pg_walinspect_slot', true, false);
+WARNING:  replication slot "regress_pg_walinspect_slot" created only on this segment
  ?column? 
 ----------
  init
