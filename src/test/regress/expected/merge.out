@@ -2360,6 +2360,24 @@ SELECT * FROM merge_dist_t ORDER BY id;
 
 DROP TABLE merge_dist_t, merge_dist_s;
 DROP TABLE merge_dist_mc, merge_dist_mc_s;
+-- Large projected varlena values must survive SplitMerge distribution-key hashing
+SET optimizer = off;
+CREATE TABLE merge_dist_text_t (id text, val text) DISTRIBUTED BY (id);
+CREATE TABLE merge_dist_text_s (id text, new_id text) DISTRIBUTED BY (id);
+INSERT INTO merge_dist_text_t VALUES ('old-key', 'old');
+INSERT INTO merge_dist_text_s VALUES ('old-key', 'x'), ('fresh-key', 'y');
+MERGE INTO merge_dist_text_t t USING merge_dist_text_s s ON t.id = s.id
+WHEN MATCHED THEN UPDATE SET id = repeat(s.new_id, 5000000), val = 'updated'
+WHEN NOT MATCHED THEN INSERT VALUES (repeat(s.new_id, 5000000), 'inserted');
+SELECT length(id), val FROM merge_dist_text_t ORDER BY val;
+ length  |   val    
+---------+----------
+ 5000000 | inserted
+ 5000000 | updated
+(2 rows)
+
+DROP TABLE merge_dist_text_t, merge_dist_text_s;
+RESET optimizer;
 -- Partitioned table: MERGE with distribution key update
 CREATE TABLE merge_dist_pa_s (sid integer, delta float) DISTRIBUTED BY (sid);
 INSERT INTO merge_dist_pa_s VALUES (1, 5), (2, 10), (4, 30);
