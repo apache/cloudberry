@@ -586,7 +586,7 @@ CEngine::FSafeToPruneWithDPEStats(CGroupExpression *pgexpr,
 		CDrvdPropRelational *pdprel =
 			CDrvdPropRelational::GetRelationalProperties(
 				pgexpr->Pgroup()->Pdp());
-		if (0 < pdprel->GetPartitionInfo()->UlConsumers())
+		if (CUtils::FHasPartitionedTable(pdprel->GetTableDescriptor()))
 		{
 			// we cannot bound cost here because of possible DPE that can happen below the operator
 			return false;
@@ -602,7 +602,7 @@ CEngine::FSafeToPruneWithDPEStats(CGroupExpression *pgexpr,
 	CDrvdPropRelational *pdprelChild =
 		CDrvdPropRelational::GetRelationalProperties(
 			(*pgexpr)[ulNextChild]->Pdp());
-	if (0 < pdprelChild->GetPartitionInfo()->UlConsumers())
+	if (CUtils::FHasPartitionedTable(pdprelChild->GetTableDescriptor()))
 	{
 		// we cannot bound cost here because of possible DPE that can happen for the unoptimized child
 		return false;

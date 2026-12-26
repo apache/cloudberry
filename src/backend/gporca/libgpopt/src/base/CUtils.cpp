@@ -5300,6 +5300,21 @@ CUtils::AddExprs(CExpressionArrays *results_exprs,
 }
 
 
+BOOL
+CUtils::FHasPartitionedTable(CTableDescriptorHashSet *tabdescs)
+{
+	CTableDescriptorHashSetIter hsiter(tabdescs);
+	while (hsiter.Advance())
+	{
+		if (hsiter.Get()->IsPartitioned())
+		{
+			return true;
+		}
+	}
+
+	return false;
+}
+
 // Given a table desriptor set, return a new table descriptor set without
 // duplicate mdids. This can happen if there is more than one table desriptor
 // for the same table, but using different alias names.
