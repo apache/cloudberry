@@ -395,3 +395,240 @@ DROP
 
 -- end_ignore
 (exited with code 0)
+
+-- gpshrink must not remove the segments until all tables are shrunk
+!\retcode echo "localhost|localhost|7008|/tmp/datadirs/dbfast4/demoDataDir3|9|3|p localhost|localhost|7009|/tmp/datadirs/dbfast_mirror4/demoDataDir3|10|3|m" > /tmp/testexpand;
+-- start_ignore
+
+-- end_ignore
+(exited with code 0)
+
+create table test(a int);
+CREATE
+
+insert into test select i from generate_series(1,100) i;
+INSERT 100
+
+!\retcode gpexpand -i /tmp/testexpand;
+-- start_ignore
+
+-- end_ignore
+(exited with code 0)
+
+!\retcode gpexpand -i /tmp/testexpand;
+-- start_ignore
+
+-- end_ignore
+(exited with code 0)
+
+-- foreign and external tables created on 4 segments must not stop the
+-- removal of the segments
+create readable external web table test_ext_r (a text) execute 'echo 1' format 'text';
+CREATE
+
+create writable external web table test_ext_w (a int) execute 'cat > /dev/null' format 'text';
+CREATE
+
+create foreign data wrapper test_fdw;
+CREATE
+
+create server test_fdw_server foreign data wrapper test_fdw options (mpp_execute 'all segments');
+CREATE
+
+create foreign table test_ft (a int) server test_fdw_server;
+CREATE
+
+-- a database dropped after the shrink setup must not stop the shrink
+create database gpshrink_dropped_db;
+CREATE
+
+!\retcode psql -d gpshrink_dropped_db -c 'create table t(a int); insert into t select generate_series(1,100)';
+-- start_ignore
+
+-- end_ignore
+(exited with code 0)
+
+!\retcode gpshrink -i /tmp/testexpand;
+-- start_ignore
+
+-- end_ignore
+(exited with code 0)
+
+drop database gpshrink_dropped_db;
+DROP
+
+-- stop at the end time, before all tables are shrunk: a lock makes the
+-- shrink of table test wait until the end time.  That is not an error.
+1: begin;
+BEGIN
+1: lock table test in access share mode;
+LOCK
+
+!\retcode gpshrink -i /tmp/testexpand -d 0:0:5;
+-- start_ignore
+
+-- end_ignore
+(exited with code 0)
+
+1: end;
+END
+
+select count(*) from gp_segment_configuration;
+ count 
+-------
+ 10    
+(1 row)
+
+select count(*) from test;
+ count 
+-------
+ 100   
+(1 row)
+
+-- a table that fails to shrink
+alter table test rename to test_renamed;
+ALTER
+
+!\retcode gpshrink -i /tmp/testexpand;
+-- start_ignore
+
+-- end_ignore
+(exited with code 1)
+
+select count(*) from gp_segment_configuration;
+ count 
+-------
+ 10    
+(1 row)
+
+select policytype, numsegments, distkey from gp_distribution_policy d, pg_class c where c.relname='test_renamed' and  c.oid=d.localoid;
+ policytype | numsegments | distkey 
+------------+-------------+---------
+ p          | 4           | 1       
+(1 row)
+
+select count(*) from test_renamed;
+ count 
+-------
+ 100   
+(1 row)
+
+alter table test_renamed rename to test;
+ALTER
+
+-- a table created after the shrink setup is not in gpshrink.status_detail
+create table test_new(a int);
+CREATE
+
+insert into test_new select i from generate_series(1,100) i;
+INSERT 100
+
+!\retcode gpshrink -i /tmp/testexpand;
+-- start_ignore
+
+-- end_ignore
+(exited with code 1)
+
+select count(*) from gp_segment_configuration;
+ count 
+-------
+ 10    
+(1 row)
+
+select policytype, numsegments, distkey from gp_distribution_policy d, pg_class c where c.relname='test_new' and  c.oid=d.localoid;
+ policytype | numsegments | distkey 
+------------+-------------+---------
+ p          | 4           | 1       
+(1 row)
+
+alter table test_new shrink table to 3;
+ALTER
+
+-- now all tables are shrunk and the segments are removed
+!\retcode gpshrink -i /tmp/testexpand;
+-- start_ignore
+
+-- end_ignore
+(exited with code 0)
+
+select gp_segment_id, count(*) from test group by gp_segment_id;
+ gp_segment_id | count 
+---------------+-------
+ 0             | 38    
+ 1             | 37    
+ 2             | 25    
+(3 rows)
+
+select gp_segment_id, count(*) from test_new group by gp_segment_id;
+ gp_segment_id | count 
+---------------+-------
+ 2             | 25    
+ 0             | 38    
+ 1             | 37    
+(3 rows)
+
+select count(*) from gp_segment_configuration;
+ count 
+-------
+ 8     
+(1 row)
+
+select policytype, numsegments, distkey from gp_distribution_policy d, pg_class c where c.relname='test' and  c.oid=d.localoid;
+ policytype | numsegments | distkey 
+------------+-------------+---------
+ p          | 3           | 1       
+(1 row)
+
+select c.relname, numsegments from gp_distribution_policy d, pg_class c where c.relname in ('test_ext_r', 'test_ext_w', 'test_ft') and c.oid=d.localoid;
+ relname    | numsegments 
+------------+-------------
+ test_ext_w | 3           
+(1 row)
+
+select count(*) from test_ext_r;
+ count 
+-------
+ 3     
+(1 row)
+
+insert into test_ext_w select i from generate_series(1,100) i;
+INSERT 100
+
+drop table test;
+DROP
+
+drop table test_new;
+DROP
+
+drop external table test_ext_r;
+DROP
+
+drop external table test_ext_w;
+DROP
+
+drop foreign table test_ft;
+DROP
+
+drop server test_fdw_server;
+DROP
+
+drop foreign data wrapper test_fdw;
+DROP
+
+!\retcode yes | gpexpand -c;
+-- start_ignore
+
+-- end_ignore
+(exited with code 0)
+
+!\retcode gpshrink -c;
+-- start_ignore
+
+-- end_ignore
+(exited with code 0)
+
+!\retcode rm -r /tmp/datadirs/;
+-- start_ignore
+
+-- end_ignore
+(exited with code 0)
