@@ -32,8 +32,11 @@ CREATE EXTENSION ext_vacuum_statistics;
 From a Cloudberry coordinator, query statistics across the cluster:
 
 ```sql
--- Per-table heap vacuum statistics, with gp_segment_id
+-- Per-table heap and append-optimized vacuum statistics, with gp_segment_id
 SELECT * FROM ext_vacuum_statistics.gp_stats_vacuum_tables;
+
+-- AO/AOCS parent tables, including buffer, WAL and I/O timing by vacuum phase
+SELECT * FROM ext_vacuum_statistics.gp_stats_vacuum_ao_tables;
 
 -- Per-index vacuum statistics
 SELECT * FROM ext_vacuum_statistics.gp_stats_vacuum_indexes;
@@ -110,8 +113,9 @@ FROM pg_database WHERE datname = current_database();
 Each tracked object (table or index) uses a fixed-size shared memory entry; the exact size depends on the platform.
 
 Per-database aggregates add one entry per tracked database. Entry size includes
-pgstat bookkeeping; memory estimates must use the structures of the actual
-build rather than a fixed byte count from an earlier version.
+the AO phase counters and pgstat bookkeeping; memory estimates must use the
+structures of the actual build rather than a fixed byte count from an earlier
+version.
 
 The entry of a table or an index is dropped when the relation is dropped (at
 commit, so a rolled back `DROP` keeps it), and a new relation that gets the OID
@@ -130,7 +134,8 @@ SET vacuum_statistics.enabled = off;
 
 | View | Description |
 |------|-------------|
-| `ext_vacuum_statistics.pg_stats_vacuum_tables` | Per-table heap vacuum stats (pages scanned, tuples deleted and resource usage) |
+| `ext_vacuum_statistics.pg_stats_vacuum_tables` | Per-table heap and AO work/resource counters, without the AO phase columns |
+| `ext_vacuum_statistics.pg_stats_vacuum_ao_tables` | AO/AOCS parent tables: applicable work counters, resource totals and resources by phase |
 | `ext_vacuum_statistics.pg_stats_vacuum_indexes` | Per-index vacuum stats |
 | `ext_vacuum_statistics.pg_stats_vacuum_database` | Per-database aggregate vacuum stats |
 
@@ -146,13 +151,15 @@ SET vacuum_statistics.enabled = off;
 
 Heap, index and AO work counters are accumulated once, by native pgstat.
 The extension's table and index views read those same counters through
-`pg_stat_get_vacuum_stats()`, alongside separately stored buffer, WAL and I/O
+`pg_stat_get_vacuum_stats()`. The page counters `pages_frozen` and
+`pages_all_visible` use the native getters for `pg_stat_all_tables`. These
+native counters appear alongside separately stored buffer, WAL and I/O
 measurements. They have the same work-counter history as `pg_stat_vacuum_tables`,
 `pg_stat_vacuum_indexes` and their `gp_stat_*` counterparts; enabling the
 extension does not start a second history.
 
 Work counters obey `track_counts`. `vacuum_statistics.enabled` controls only
-extension resource metrics.
+extension metrics, including AO phase resources and the awaiting-drop snapshot.
 With extension collection disabled, native work remains visible in these views.
 Relations without a resource entry show zero resource counters.
 
@@ -174,6 +181,131 @@ series. Rebuild the server and extension together and recreate the extension's
 SQL objects when updating an earlier 1.0 installation. The new statistics-file
 format discards previously saved counters; the new core function also requires
 the matching catalog version.
+
+## Heap page counters
+
+`pages_frozen` accumulates pages on which vacuum froze at least one tuple.
+`pages_all_visible` accumulates pages whose visibility-map all-visible bit
+vacuum changed from unset to set, including empty pages. These count work
+across vacuums, not the current number of frozen or all-visible pages. A
+page can be counted again after later changes require new work; rescanning
+an unchanged page or adding only its all-frozen bit does not add to
+`pages_all_visible`. Both counters survive clean restarts. Full native relation or database
+statistics resets clear them; `pg_stat_reset_vacuum_stats()` preserves them.
+
+`dead_pages` accumulates heap pages containing tuples that are dead but
+not yet removable (for example, because an old snapshot still needs them).
+It differs from `missed_dead_pages`, which counts pages with removable tuples
+that vacuum could not remove. For indexes, `dead_pages` accumulates deleted
+pages not yet reusable, sampled once after cleanup. Repeated observations
+are counted again; this is not a snapshot of the current relation.
+
+`freeze_age_vacuum_count` counts heap vacuums made aggressive by the XID or
+MultiXact freeze table age, including `VACUUM FREEZE`. Forcing a scan with
+`DISABLE_PAGE_SKIPPING` alone does not increment it, and entering failsafe
+mode is counted separately. Both new counters survive clean restarts and
+are cleared by native statistics resets.
+
+## Append-optimized tables
+
+Use `pg_stats_vacuum_ao_tables` for local AO/AOCS statistics,
+`gp_stats_vacuum_ao_tables` for rows from all instances with `gp_segment_id`,
+and `gp_stats_vacuum_ao_tables_summary` for totals over primary segments.
+The summary divides replicated-table counters by `numsegments`.
+
+These views contain only parent AO/AOCS tables identified by `pg_appendonly`.
+They include relation identifiers, total buffer/WAL/I/O usage, applicable work
+counters and the 27 phase resource columns. Heap-only fields such as
+`tuples_frozen`, `pages_all_visible` and `dead_pages` are omitted.
+The general `*_vacuum_tables` views still include AO rows and their summary
+counters, but do not expose `ao_pre_cleanup_*`, `ao_compaction_*` or
+`ao_post_cleanup_*` columns. AO auxiliary heaps remain in those general views;
+indexes remain in the index views.
+
+For example, query phase WAL usage across the cluster from the coordinator:
+
+```sql
+SELECT relname, tuples_deleted, awaiting_drop_segments,
+       ao_pre_cleanup_wal_bytes, ao_compaction_wal_bytes,
+       ao_post_cleanup_wal_bytes
+FROM ext_vacuum_statistics.gp_stats_vacuum_ao_tables_summary;
+```
+
+The AO and general table views read the same native work counters and extension
+resource entry. AO resource totals and phase counters come from one fetched
+entry, even with `stats_fetch_consistency = none`; native work and resources
+are separate entries and need not reflect the same instant during a vacuum.
+Extension resets clear resources and the awaiting-drop snapshot in both views;
+native work resets are reflected in both views too.
+
+AO row and AOCS tables and their indexes are reported too.  For the table,
+`tuples_deleted` is the number of dead tuples the compaction discarded and
+`pages_removed` the space released by truncating and dropping segment files,
+in heap-equivalent pages. `pages_scanned` counts the data scanned during
+compaction in those units, rounded up per compacted segment (source EOF for
+AO row, scan bytes read for AOCS). `compacted_segments` and `tuples_moved`
+accumulate actual compactions and live rows moved; skipped candidates add
+nothing. `total_file_segs` is the segment metadata entry count after the
+latest vacuum, including empty and awaiting-drop entries. It is replaced on
+each vacuum, not accumulated; AOCS counts segment numbers, not individual
+column files. A native statistics reset clears these values, and the next vacuum
+refreshes the segment count even without compaction. All three AO-specific
+fields stay zero for heap tables.
+
+`awaiting_drop_segments` is the number of segment metadata entries still in
+`AWAITING_DROP` at the end of the last completed vacuum. An older snapshot
+can delay their recycling even after compaction has finished. This value is
+replaced, not accumulated; AOCS counts segment numbers, not column files.
+It is zero for heap tables and after reset.
+
+The `ao_pre_cleanup_*`, `ao_compaction_*` and `ao_post_cleanup_*` columns
+in the AO views break down cumulative resource usage by phase. Each prefix has
+`blks_read`, `blks_hit`, `blks_dirtied`, `blks_written`, `wal_records`, `wal_fpi`,
+`wal_bytes`, `blk_read_time` and `blk_write_time`. Buffer counts include
+shared and local buffers, as in `total_blks_*`; I/O times are milliseconds
+and require `track_io_timing`. Index resource usage is excluded from its
+phase and remains in the index statistics. The three phase counters sum to
+the corresponding table total (apart from floating-point rounding of times).
+Heap tables do not appear in the AO views. Cluster summaries use the same
+sum/replicated-average rules as the other table fields. In replicated
+summaries, independently rounded integer fields can differ by rounding.
+
+Native work obeys `track_counts`; resource metrics and the awaiting-drop
+snapshot obey `vacuum_statistics.enabled`. Both survive clean restarts. Failed vacuums do not publish a table report; replacement workers
+report only phases they executed. This development-series payload change
+bumps the statistics-file format: installing the new build discards saved
+statistics from the previous format. Rebuild the server and extension
+together and recreate the extension's SQL objects when updating a test
+installation from the earlier 1.0 definition.
+
+`recently_dead_tuples` accumulates the hidden rows remaining in the AO
+visibility map after post-cleanup. This includes rows left because
+compaction is disabled or below its threshold. Each completed vacuum adds
+its remaining count, so two vacuums that both leave 100 hidden rows add
+200; it is not a snapshot or a count of distinct rows. Once compaction
+removes those rows, later vacuums add zero. Native statistics resets clear the
+counter, and clean restarts preserve it.
+
+The heap-only counters (`pages_frozen`, `pages_all_visible`,
+`tuples_frozen`, `missed_dead_*`, `dead_pages`, `freeze_age_vacuum_count`) stay zero for AO. The
+resource usage covers all phases of the vacuum, which is reported at the end
+of the last one.  The compaction moves live tuples to another segment file,
+so an index's `tuples_deleted` counts the entries of the moved live tuples
+too.
+
+AO vacuum time and cost delay are summed over the active phases executed
+by the reporting worker. Gaps between phases are excluded. If a worker is
+replaced between phases, only the replacement worker's phases are reported.
+Removed tuple and byte counters use 64 bits; conversion of released bytes
+to heap-equivalent pages preserves the 64-bit range.
+
+AO auxiliary relations (`aoseg`, `visimap`, `blkdir`) are shown as separate
+heap-statistics rows under their own OIDs and names. Their indexes are shown
+in the index views. The parent AO row describes its phases; the later heap
+vacuum of auxiliary relations is not added to it. To associate an auxiliary
+row with its parent, join its `relid` to `pg_appendonly.segrelid`,
+`visimaprelid` or `blkdirrelid`. Cluster summaries use the parent table's
+replication divisor for auxiliary relations and their indexes too.
 
 ## Cloudberry
 
@@ -226,9 +358,11 @@ Cluster-wide views, like the `gp_stat_*` views of the core:
 | View | Description |
 |------|-------------|
 | `ext_vacuum_statistics.gp_stats_vacuum_tables` | `pg_stats_vacuum_tables` of every instance, with `gp_segment_id` (-1 for the coordinator) |
+| `ext_vacuum_statistics.gp_stats_vacuum_ao_tables` | AO/AOCS parent tables from every instance, with phase counters and `gp_segment_id` |
 | `ext_vacuum_statistics.gp_stats_vacuum_indexes` | the same for indexes |
 | `ext_vacuum_statistics.gp_stats_vacuum_database` | the same for databases |
 | `ext_vacuum_statistics.gp_stats_vacuum_tables_summary` | one row per table: summed over the segments (divided by their number for replicated tables); catalogs as on the coordinator |
+| `ext_vacuum_statistics.gp_stats_vacuum_ao_tables_summary` | AO/AOCS totals over primary segments, divided by `numsegments` for replicated tables |
 | `ext_vacuum_statistics.gp_stats_vacuum_indexes_summary` | the same for indexes |
 | `ext_vacuum_statistics.gp_stats_vacuum_database_summary` | one row per database, summed over all instances |
 
@@ -255,7 +389,13 @@ The test of the cluster-wide views runs against such a cluster:
 
 ```
 make -C contrib/ext_vacuum_statistics installcheck-cluster
+make -C contrib/ext_vacuum_statistics installcheck-cluster-isolation2
 ```
+
+The isolation2 target additionally requires a fault-injector build and the
+`gp_inject_fault` extension installed on every instance. It checks retained
+AO auxiliary entries during distributed DROP, including a suspension at
+COMMIT PREPARED, and their removal after commit.
 
 Reset functions return `void` and require superuser privileges by default.
 An administrator can delegate access with `GRANT EXECUTE`; cluster wrappers

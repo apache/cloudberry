@@ -26,7 +26,7 @@
 /* Optional resource counters for VACUUM VERBOSE and extensions. */
 typedef struct AOVacuumExtStats
 {
-	PgStat_CommonCounts phase;
+	PgStat_CommonCounts phases[PGSTAT_NUM_AO_PHASES];
 	PgStat_CommonCounts indexes;
 	PgStat_CommonCounts index_inserts;
 } AOVacuumExtStats;
@@ -45,6 +45,7 @@ typedef struct AOVacuumRelStats
 	int64		dead_tuples;
 	int64		pages_scanned;
 	int64		total_file_segs;
+	int64		awaiting_drop_segments;
 	int64		compacted_segments;
 	int64		tuples_moved;
 
