@@ -660,6 +660,9 @@ extern bool gp_cte_sharing_auto;
 
 /* Combine the quals of all references of a CTE to share it */
 extern bool gp_cte_sharing_combine_quals;
+
+/* Drop "x IN (SELECT a FROM cte)" if another IN clause implies it? */
+extern bool gp_enable_redundant_in_removal;
 /* Enable RECURSIVE clauses in common table expressions */
 extern bool gp_recursive_cte;
 

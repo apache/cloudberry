@@ -207,6 +207,7 @@
 		"gp_enable_predicate_pushdown",
 		"gp_enable_preunique",
 		"gp_enable_query_metrics",
+		"gp_enable_redundant_in_removal",
 		"gp_enable_refresh_fast_path",
 		"gp_enable_relsize_collection",
 		"gp_enable_slow_writer_testmode",

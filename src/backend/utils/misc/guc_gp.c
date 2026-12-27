@@ -288,6 +288,7 @@ bool		gp_log_dynamic_partition_pruning = false;
 bool		gp_cte_sharing = false;
 bool		gp_cte_sharing_auto = true;
 bool		gp_cte_sharing_combine_quals = true;
+bool		gp_enable_redundant_in_removal = true;
 bool		gp_enable_relsize_collection = false;
 bool		gp_recursive_cte = true;
 bool		gp_eager_two_phase_agg = false;
@@ -1837,6 +1838,16 @@ struct config_bool ConfigureNamesBool_gp[] =
 			gettext_noop("The quals of the references are combined with OR and pushed down into the shared CTE.")
 		},
 		&gp_cte_sharing_combine_quals,
+		true,
+		NULL, NULL, NULL
+	},
+
+	{
+		{"gp_enable_redundant_in_removal", PGC_USERSET, QUERY_TUNING_METHOD,
+			gettext_noop("Remove an IN clause on a CTE if another IN clause of the query implies it."),
+			NULL
+		},
+		&gp_enable_redundant_in_removal,
 		true,
 		NULL, NULL, NULL
 	},

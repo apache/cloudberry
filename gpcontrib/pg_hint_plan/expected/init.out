@@ -230,6 +230,8 @@ SELECT * FROM settings;
  enable_tidscan                                       | on          | Query Tuning / Planner Method Configuration
  gp_adjust_selectivity_for_outerjoins                 | on          | Query Tuning / Planner Method Configuration
  gp_cte_sharing                                       | off         | Query Tuning / Planner Method Configuration
+ gp_cte_sharing_auto                                  | on          | Query Tuning / Planner Method Configuration
+ gp_cte_sharing_combine_quals                         | on          | Query Tuning / Planner Method Configuration
  gp_dynamic_partition_pruning                         | on          | Query Tuning / Planner Method Configuration
  gp_enable_agg_distinct                               | on          | Query Tuning / Planner Method Configuration
  gp_enable_agg_distinct_pruning                       | on          | Query Tuning / Planner Method Configuration
@@ -240,6 +242,7 @@ SELECT * FROM settings;
  gp_enable_multiphase_agg                             | on          | Query Tuning / Planner Method Configuration
  gp_enable_multiphase_limit                           | on          | Query Tuning / Planner Method Configuration
  gp_enable_preunique                                  | on          | Query Tuning / Planner Method Configuration
+ gp_enable_redundant_in_removal                       | on          | Query Tuning / Planner Method Configuration
  gp_enable_refresh_fast_path                          | on          | Query Tuning / Planner Method Configuration
  gp_enable_relsize_collection                         | off         | Query Tuning / Planner Method Configuration
  gp_enable_runtime_filter                             | off         | Query Tuning / Planner Method Configuration
@@ -268,7 +271,7 @@ SELECT * FROM settings;
  optimizer_penalize_broadcast_threshold               | 100000      | Query Tuning / Planner Method Configuration
  optimizer_push_group_by_below_setop_threshold        | 10          | Query Tuning / Planner Method Configuration
  parallel_query_use_streaming_hashagg                 | on          | Query Tuning / Planner Method Configuration
-(91 rows)
+(94 rows)
 
 ANALYZE;
 reset optimizer;

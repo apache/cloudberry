@@ -461,3 +461,69 @@ explain (COSTS OFF) select ((with cte as (select * from jazz) select 1 from cte 
 select ((with cte as (select * from jazz) select 1 from cte cte1, cte cte2 limit foo.a)) as t FROM foo;
 
 reset optimizer_trace_fallback;
+
+-- The Postgres planner removes an IN clause that just reads a CTE if another
+-- IN clause of the same WHERE joins the CTE and so implies the first one.
+set optimizer = off;
+create table redundant_in_o (k int, w int) distributed by (k);
+create table redundant_in_r (k int, b bigint) distributed by (k);
+insert into redundant_in_o select nullif(i % 10, 0), i % 4 from generate_series(1, 40) i;
+insert into redundant_in_r select nullif(i % 6, 0), i % 3 from generate_series(1, 12) i;
+analyze redundant_in_o;
+analyze redundant_in_r;
+
+-- removed
+explain (costs off)
+with c as (select k from redundant_in_o where w > 1)
+select count(*) from redundant_in_o o
+where o.k in (select k from c)
+  and o.k in (select r.k from redundant_in_r r, c where r.k = c.k);
+with c as (select k from redundant_in_o where w > 1)
+select count(*) from redundant_in_o o
+where o.k in (select k from c)
+  and o.k in (select r.k from redundant_in_r r, c where r.k = c.k);
+
+-- the same without the removal
+set gp_enable_redundant_in_removal = off;
+explain (costs off)
+with c as (select k from redundant_in_o where w > 1)
+select count(*) from redundant_in_o o
+where o.k in (select k from c)
+  and o.k in (select r.k from redundant_in_r r, c where r.k = c.k);
+with c as (select k from redundant_in_o where w > 1)
+select count(*) from redundant_in_o o
+where o.k in (select k from c)
+  and o.k in (select r.k from redundant_in_r r, c where r.k = c.k);
+reset gp_enable_redundant_in_removal;
+
+-- one of two identical clauses must stay
+with c as (select k from redundant_in_o where w > 2)
+select count(*) from redundant_in_o o
+where o.k in (select k from c) and o.k in (select k from c);
+
+-- not removed: the CTE is on the nullable side of an outer join
+explain (costs off)
+with c as (select k from redundant_in_o where w > 2)
+select count(*) from redundant_in_o o
+where o.k in (select k from c)
+  and o.k in (select r.k from redundant_in_r r left join c on r.k = c.k);
+with c as (select k from redundant_in_o where w > 2)
+select count(*) from redundant_in_o o
+where o.k in (select k from c)
+  and o.k in (select r.k from redundant_in_r r left join c on r.k = c.k);
+
+-- not removed: the second clause refers to another CTE of the same name
+with c as (select k from redundant_in_o where w > 2)
+select count(*) from redundant_in_o o
+where o.k in (select k from c)
+  and o.k in (with c as (select k from redundant_in_o)
+              select r.k from redundant_in_r r, c where r.k = c.k);
+
+-- not removed: the clauses are not ANDed
+with c as (select k from redundant_in_o where w > 2)
+select count(*) from redundant_in_o o
+where o.k in (select k from c)
+   or o.k in (select r.k from redundant_in_r r, c where r.k = c.k);
+
+drop table redundant_in_o, redundant_in_r;
+reset optimizer;
