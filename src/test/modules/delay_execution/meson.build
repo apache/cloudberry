@@ -23,7 +23,6 @@ tests += {
   'isolation': {
     'specs': [
       'partition-addition',
-      # Re-enable partition-removal-1 when DETACH PARTITION CONCURRENTLY is supported.
     ],
   },
 }
