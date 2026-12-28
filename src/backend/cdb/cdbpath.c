@@ -1492,7 +1492,9 @@ cdbpath_motion_for_join(PlannerInfo *root,
 			 * If the outer input is General or SegmentGeneral, it's available
 			 * in all the segments, but we cannot reliably generate a row ID
 			 * to distinguish each logical row in that case. So force the
-			 * input to a single node first in that case.
+			 * input to a single node first in that case. For SegmentGeneral,
+			 * that takes a Motion: it keeps the scan on a segment, as a
+			 * replicated table has no data on the coordinator.
 			 *
 			 * In previous Cloudberry versions, we assumed that we can generate
 			 * a unique row ID for General paths, by generating the same
@@ -1520,7 +1522,11 @@ cdbpath_motion_for_join(PlannerInfo *root,
 				CdbPathLocus_MakeSingleQE(&outer.locus,
 										  CdbPathLocus_CommonSegments(inner.locus,
 																	  outer.locus));
-				outer.path->locus = outer.locus;
+				outer.path = cdbpath_create_motion_path(root, outer.path,
+														outer.path->pathkeys,
+														false, outer.locus);
+				if (outer.path == NULL)
+					goto fail;
 			}
 			else
 				goto fail;
@@ -1549,7 +1555,11 @@ cdbpath_motion_for_join(PlannerInfo *root,
 				CdbPathLocus_MakeSingleQE(&inner.locus,
 										  CdbPathLocus_CommonSegments(outer.locus,
 																	  inner.locus));
-				inner.path->locus = inner.locus;
+				inner.path = cdbpath_create_motion_path(root, inner.path,
+														inner.path->pathkeys,
+														false, inner.locus);
+				if (inner.path == NULL)
+					goto fail;
 			}
 			else
 				goto fail;
@@ -3282,7 +3292,11 @@ cdbpath_motion_for_parallel_join(PlannerInfo *root,
 				CdbPathLocus_MakeSingleQE(&outer.locus,
 										  CdbPathLocus_CommonSegments(inner.locus,
 																	  outer.locus));
-				outer.path->locus = outer.locus;
+				outer.path = cdbpath_create_motion_path(root, outer.path,
+														outer.path->pathkeys,
+														false, outer.locus);
+				if (outer.path == NULL)
+					goto fail;
 			}
 			else if (CdbPathLocus_IsSegmentGeneralWorkers(outer.locus))
 			{
@@ -3339,7 +3353,11 @@ cdbpath_motion_for_parallel_join(PlannerInfo *root,
 				CdbPathLocus_MakeSingleQE(&inner.locus,
 										  CdbPathLocus_CommonSegments(outer.locus,
 																	  inner.locus));
-				inner.path->locus = inner.locus;
+				inner.path = cdbpath_create_motion_path(root, inner.path,
+														inner.path->pathkeys,
+														false, inner.locus);
+				if (inner.path == NULL)
+					goto fail;
 			}
 			else if (CdbPathLocus_IsSegmentGeneralWorkers(inner.locus))
 			{
