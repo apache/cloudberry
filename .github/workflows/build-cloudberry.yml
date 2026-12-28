@@ -404,6 +404,14 @@ jobs:
                                "src/test/modules/test_rbtree:install installcheck",
                                "src/test/modules/test_regex:install installcheck",
                                "src/test/modules/test_shm_mq:install installcheck"]
+              },
+              {"test":"ic-rls-hooks",
+               "make_configs":["src/test/modules/test_rls_hooks:install installcheck"],
+               "pg_settings":{"optimizer":"on"}
+              },
+              {"test":"ic-predtest",
+               "make_configs":["src/test/modules/test_predtest:install installcheck"],
+               "pg_settings":{"optimizer":"off"}
               }
             ]
           }'
