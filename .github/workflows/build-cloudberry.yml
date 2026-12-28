@@ -406,12 +406,13 @@ jobs:
                                "src/test/modules/test_shm_mq:install installcheck"]
               },
               {"test":"ic-rls-hooks",
-               "make_configs":["src/test/modules/test_rls_hooks:install installcheck"],
-               "pg_settings":{"optimizer":"on"}
+               "make_configs":["src/test/modules/test_rls_hooks:install installcheck"]
               },
               {"test":"ic-predtest",
-               "make_configs":["src/test/modules/test_predtest:install installcheck"],
-               "pg_settings":{"optimizer":"off"}
+               "make_configs":["src/test/modules/test_predtest:install installcheck"]
+              },
+              {"test":"ic-spgist-name-ops",
+               "make_configs":["src/test/modules/spgist_name_ops:install installcheck"]
               }
             ]
           }'

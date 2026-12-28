@@ -2,7 +2,6 @@
 -- m/Gather Motion [0-9]+:1  \(slice[0-9]+; segments: [0-9]+\)/
 -- s/Gather Motion [0-9]+:1  \(slice[0-9]+; segments: [0-9]+\)/Gather Motion N:1/
 -- end_matchsubs
-SET optimizer = off;
 create extension spgist_name_ops;
 select opcname, amvalidate(opc.oid)
 from pg_opclass opc join pg_am am on am.oid = opcmethod
@@ -43,15 +42,15 @@ explain (costs off)
 select * from t
   where f1 > 'name-0050' and f1 < 'name-0054'
   order by 1;
-                                    QUERY PLAN                                     
------------------------------------------------------------------------------------
- Gather Motion 1:1  (slice1; segments: 1)
+                                  QUERY PLAN
+-------------------------------------------------------------------------------
+ Gather Motion 3:1  (slice1; segments: 3)
    Merge Key: f1
    ->  Sort
          Sort Key: f1
-         ->  Index Only Scan using t_f1_f2_f3_idx on t
-               Index Cond: ((f1 > 'name-0050'::name) AND (f1 < 'name-0054'::name))
- Optimizer: Postgres query optimizer
+         ->  Seq Scan on t
+               Filter: ((f1 > 'name-0050'::name) AND (f1 < 'name-0054'::name))
+ Optimizer: GPORCA
 (7 rows)
 
 select * from t
@@ -86,15 +85,15 @@ explain (costs off)
 select * from t
   where f1 > 'name-0050' and f1 < 'name-0054'
   order by 1;
-                                    QUERY PLAN                                     
------------------------------------------------------------------------------------
- Gather Motion 1:1  (slice1; segments: 1)
+                                  QUERY PLAN
+-------------------------------------------------------------------------------
+ Gather Motion 3:1  (slice1; segments: 3)
    Merge Key: f1
    ->  Sort
          Sort Key: f1
-         ->  Index Only Scan using t_f1_f2_f3_idx on t
-               Index Cond: ((f1 > 'name-0050'::name) AND (f1 < 'name-0054'::name))
- Optimizer: Postgres query optimizer
+         ->  Seq Scan on t
+               Filter: ((f1 > 'name-0050'::name) AND (f1 < 'name-0054'::name))
+ Optimizer: GPORCA
 (7 rows)
 
 select * from t

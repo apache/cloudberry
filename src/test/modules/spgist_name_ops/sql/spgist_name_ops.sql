@@ -3,7 +3,6 @@
 -- s/Gather Motion [0-9]+:1  \(slice[0-9]+; segments: [0-9]+\)/Gather Motion N:1/
 -- end_matchsubs
 
-SET optimizer = off;
 create extension spgist_name_ops;
 
 select opcname, amvalidate(opc.oid)
