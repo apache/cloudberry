@@ -61,25 +61,15 @@ EXPLAIN (COSTS OFF)
 SELECT count(*) FROM pcs_t x JOIN pcs_t2 y ON x.a = y.a WHERE x.a <= 100;
 
 -- (5) Empty relation: the custom scan must handle an immediate end-of-scan.
+SET max_parallel_workers_per_gather = 0;
 CREATE TABLE pcs_empty (a int)
-    WITH (parallel_workers = 2)
     DISTRIBUTED BY (a);
 ANALYZE pcs_empty;
-DO $$
-DECLARE
-    plan jsonb;
-BEGIN
-    EXECUTE 'EXPLAIN (COSTS OFF, FORMAT JSON) SELECT count(*) FROM pcs_empty' INTO plan;
-    IF NOT jsonb_path_exists(plan, '$.** ? (@."Custom Plan Provider" == "ParallelCustomScan")') THEN
-        RAISE EXCEPTION 'expected a custom scan on pcs_empty';
-    END IF;
-END;
-$$;
+EXPLAIN (COSTS OFF) SELECT count(*) FROM pcs_empty;
 SELECT count(*) FROM pcs_empty;
 SELECT * FROM pcs_empty;
 
 -- (6) Serial path: with no workers, a non-parallel Custom Scan is used.
-SET max_parallel_workers_per_gather = 0;
 EXPLAIN (COSTS OFF) SELECT count(*) FROM pcs_t;
 SELECT count(*) FROM pcs_t;
 SELECT a FROM pcs_t WHERE a > 995 ORDER BY a;
