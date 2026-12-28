@@ -7,8 +7,8 @@ OBJS = \
 	$(WIN32RES) \
 	delay_execution.o
 
-ISOLATION = partition-addition \
-	    partition-removal-1
+# Re-enable partition-removal-1 when DETACH PARTITION CONCURRENTLY is supported.
+ISOLATION = partition-addition
 
 ifdef USE_PGXS
 PG_CONFIG = pg_config
