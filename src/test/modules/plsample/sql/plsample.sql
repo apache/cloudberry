@@ -24,7 +24,7 @@ else
 end
 $$ language plsample;
 
-CREATE TABLE my_table (num integer, description text);
+CREATE TABLE my_table (num integer, description text) DISTRIBUTED BY (num);
 CREATE TRIGGER my_trigger_func BEFORE INSERT OR UPDATE ON my_table
        FOR EACH ROW EXECUTE FUNCTION my_trigger_func();
 CREATE TRIGGER my_trigger_func2 AFTER INSERT OR UPDATE ON my_table
