@@ -18,7 +18,8 @@ OBJS = \
 	specparse.o \
 	specscanner.o
 
-all: isolationtester$(X) pg_isolation_regress$(X)
+# pg_isolation_regress looks for these scripts next to its executable.
+all: isolationtester$(X) pg_isolation_regress$(X) gpdiff.pl gpstringsubs.pl
 
 gpstringsubs.pl:
 	rm -f $@ && $(LN_S) $(top_builddir)/src/test/regress/gpstringsubs.pl
@@ -92,11 +93,11 @@ install-tests:
 # Unlike in most 'installcheck' tests, drop the database on success. The tests
 # are run in utility mode, so the database is inconsistent between QD and the
 # segments, and we don't want to leave that behind to confuse other tests.
-installcheck: all gpdiff.pl gpstringsubs.pl install-tests
+installcheck: all install-tests
 	$(pg_isolation_regress_installcheck) --init-file=$(srcdir)/init_file --load-extension=pageinspect --schedule=$(srcdir)/isolation_schedule
 	$(bindir)/dropdb --if-exists isolation_regression
 
-installcheck-singlenode: all gpdiff.pl gpstringsubs.pl install-tests
+installcheck-singlenode: all install-tests
 	$(pg_isolation_regress_installcheck) --init-file=$(srcdir)/init_file --load-extension=pageinspect --schedule=$(srcdir)/isolation_schedule
 	$(bindir)/dropdb --if-exists isolation_regression
 
