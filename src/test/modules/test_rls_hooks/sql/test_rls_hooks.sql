@@ -3,7 +3,6 @@
 -- s/Gather Motion [0-9]+:1  \(slice[0-9]+; segments: [0-9]+\)/Gather Motion N:1/
 -- end_matchsubs
 
-SET optimizer = off;
 LOAD 'test_rls_hooks';
 
 CREATE TABLE rls_test_permissive (
