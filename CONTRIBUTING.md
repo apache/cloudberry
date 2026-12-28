@@ -71,6 +71,14 @@ You can participate by:
 * ...
 * More things to make Cloudberry better.
 
+## Porting Code from Other Greenplum Forks
+
+Porting or adapting bug fixes and improvements from other Apache-2.0 licensed Greenplum forks is permitted under the Apache License 2.0 and the ASF Third-Party Licensing Policy. Keeping provenance transparent is straightforward and does not require heavy paperwork:
+
+* **Small fixes and adapted patches:** When applying a fix to existing Cloudberry files (or writing a fix based on an upstream patch or bug report), disclose the origin directly in the PR description and commit message by linking to the upstream PR or commit and crediting the original author (for example, `Adapted from <URL>` or `Based on <URL>`), rather than rewriting the change to omit attribution. You do not need per-file tags for small changes, and you do not need to modify `LICENSE` when the upstream project is already Apache-2.0.
+* **Whole files or substantial code blocks:** When copying or adapting a new file or a substantial block of source or test code from another fork, preserve any existing copyright and license notices on the copied files, add a brief modification notice if you modify an imported third-party file (Apache-2.0 section 4(b)), and link the upstream source and author in the PR and commit message.
+* **NOTICE and LICENSE updates:** If the upstream Apache-2.0 project has a `NOTICE` file, ensure a concise project-level attribution entry exists in Cloudberry's `NOTICE` file (added once per upstream project rather than per PR; do not copy unrelated subcomponent notices already covered in `LICENSE`). Only update `LICENSE` and `licenses/` when bringing in code under a different compatible license. See the [ASF Source Header and Copyright Notice Policy](https://www.apache.org/legal/src-headers.html#3party) and [ASF Licensing How-To](https://infra.apache.org/licensing-howto.html).
+
 ## Getting Help
 
 Feel free to reach out to us in [Slack `#dev`
