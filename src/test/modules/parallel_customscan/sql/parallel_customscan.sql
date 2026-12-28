@@ -1,8 +1,6 @@
 -- A parallel worker can find no outer tuples left to probe, and then
 -- EXPLAIN ANALYZE shows its outer side as never executed.
 -- start_matchsubs
--- m/Gather Motion [0-9]+:1  \(slice[0-9]+; segments: [0-9]+\)/
--- s/Gather Motion [0-9]+:1  \(slice[0-9]+; segments: [0-9]+\)/Gather Motion N:1/
 -- m/\(actual rows=[^)]*\)/
 -- s/\(actual rows=[^)]*\)/(actual rows=...)/
 -- m/\(never executed\)/
@@ -61,8 +59,8 @@ EXPLAIN (COSTS OFF)
 SELECT count(*) FROM pcs_t x JOIN pcs_t2 y ON x.a = y.a WHERE x.a <= 100;
 
 -- (5) Empty relation: the custom scan must handle an immediate end-of-scan.
-SET max_parallel_workers_per_gather = 0;
 CREATE TABLE pcs_empty (a int)
+    WITH (parallel_workers = 2)
     DISTRIBUTED BY (a);
 ANALYZE pcs_empty;
 EXPLAIN (COSTS OFF) SELECT count(*) FROM pcs_empty;
@@ -70,6 +68,7 @@ SELECT count(*) FROM pcs_empty;
 SELECT * FROM pcs_empty;
 
 -- (6) Serial path: with no workers, a non-parallel Custom Scan is used.
+SET max_parallel_workers_per_gather = 0;
 EXPLAIN (COSTS OFF) SELECT count(*) FROM pcs_t;
 SELECT count(*) FROM pcs_t;
 SELECT a FROM pcs_t WHERE a > 995 ORDER BY a;
