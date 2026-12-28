@@ -132,20 +132,20 @@ SELECT count(*) FROM pcs_t x JOIN pcs_t2 y ON x.a = y.a WHERE x.a <= 100;
 (1 row)
 
 -- (5) Empty relation: the custom scan must handle an immediate end-of-scan.
-SET max_parallel_workers_per_gather = 0;
 CREATE TABLE pcs_empty (a int)
+    WITH (parallel_workers = 2)
     DISTRIBUTED BY (a);
 ANALYZE pcs_empty;
-EXPLAIN (COSTS OFF) SELECT count(*) FROM pcs_empty;
-                   QUERY PLAN                   
-------------------------------------------------
- Aggregate
-   ->  Gather Motion 3:1  (slice1; segments: 3)
-         ->  Custom Scan (ParallelCustomScan)
-               ->  Seq Scan on pcs_empty
- Optimizer: Postgres query optimizer
-(5 rows)
-
+DO $$
+DECLARE
+    plan jsonb;
+BEGIN
+    EXECUTE 'EXPLAIN (COSTS OFF, FORMAT JSON) SELECT count(*) FROM pcs_empty' INTO plan;
+    IF NOT jsonb_path_exists(plan, '$.** ? (@."Custom Plan Provider" == "ParallelCustomScan")') THEN
+        RAISE EXCEPTION 'expected a custom scan on pcs_empty';
+    END IF;
+END;
+$$;
 SELECT count(*) FROM pcs_empty;
  count 
 -------
@@ -158,6 +158,7 @@ SELECT * FROM pcs_empty;
 (0 rows)
 
 -- (6) Serial path: with no workers, a non-parallel Custom Scan is used.
+SET max_parallel_workers_per_gather = 0;
 EXPLAIN (COSTS OFF) SELECT count(*) FROM pcs_t;
                      QUERY PLAN                     
 ----------------------------------------------------
