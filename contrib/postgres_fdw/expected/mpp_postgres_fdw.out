@@ -417,6 +417,39 @@ SELECT app, count(*) FROM fdw_appname_lt GROUP BY app;
 (1 row)
 
 RESET postgres_fdw.application_name;
+-- Aggregates on a foreign table that is scanned on all segments are not pushed
+-- down: every segment would return a complete result.
+CREATE TABLE fdw_agg_rt (a int, b int) DISTRIBUTED BY (a);
+INSERT INTO fdw_agg_rt SELECT g, g % 3 FROM generate_series(1, 10) g;
+CREATE FOREIGN TABLE fdw_agg_ft (a int, b int)
+    SERVER fdw_appname_loopback
+    OPTIONS (schema_name 'public', table_name 'fdw_agg_rt', mpp_execute 'all segments');
+EXPLAIN (COSTS OFF) SELECT count(*) FROM fdw_agg_ft;
+                   QUERY PLAN                   
+------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Partial Aggregate
+               ->  Foreign Scan on fdw_agg_ft
+ Optimizer: Postgres query optimizer
+(5 rows)
+
+SELECT count(*) FROM fdw_agg_ft;
+ count 
+-------
+    30
+(1 row)
+
+SELECT b, count(*) FROM fdw_agg_ft GROUP BY b ORDER BY b;
+ b | count 
+---+-------
+ 0 |     9
+ 1 |    12
+ 2 |     9
+(3 rows)
+
+DROP FOREIGN TABLE fdw_agg_ft;
+DROP TABLE fdw_agg_rt;
 DROP TABLE fdw_appname_lt;
 DROP FOREIGN TABLE fdw_appname_ft;
 DROP USER MAPPING FOR CURRENT_USER SERVER fdw_appname_loopback;
