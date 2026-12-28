@@ -149,6 +149,24 @@ wal_skip_threshold = 0
 	$result = $node->safe_psql('postgres', "SELECT count(*) FROM noskip;");
 	is($result, qq(20000), "wal_level = $wal_level, end-of-xact WAL");
 
+	# Same for append-optimized tables, whose files are not made of pages.
+	$node->safe_psql(
+		'postgres', "
+		SET wal_skip_threshold = '1GB';
+		BEGIN;
+		CREATE TABLE noskip_ao (id int) USING ao_row;
+		INSERT INTO noskip_ao SELECT generate_series(1, 20000);
+		CREATE TABLE noskip_aoco (id int, v int) USING ao_column;
+		INSERT INTO noskip_aoco SELECT a, a FROM generate_series(1, 20000) a;
+		COMMIT;");
+	$node->stop('immediate');
+	$node->start;
+	$result = $node->safe_psql('postgres',
+		"SELECT (SELECT count(*) FROM noskip_ao), (SELECT count(*) FROM noskip_aoco);"
+	);
+	is($result, qq(20000|20000),
+		"wal_level = $wal_level, end-of-xact WAL, append-optimized");
+
 	# Data file for COPY query in subsequent tests
 	my $basedir = $node->basedir;
 	my $copy_file = "$basedir/copy_data.txt";
