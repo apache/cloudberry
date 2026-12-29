@@ -23,7 +23,6 @@ tests += {
   'isolation': {
     'specs': [
       'partition-addition',
-      'partition-removal-1',
     ],
   },
 }

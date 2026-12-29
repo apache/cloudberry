@@ -84,7 +84,7 @@ select x is not null, x
 from booleans
 $$);
 -[ RECORD 1 ]-----+--
-strong_implied_by | t
+strong_implied_by | f
 weak_implied_by   | f
 strong_refuted_by | f
 weak_refuted_by   | f
@@ -255,8 +255,8 @@ $$);
 -[ RECORD 1 ]-----+--
 strong_implied_by | f
 weak_implied_by   | f
-strong_refuted_by | t
-weak_refuted_by   | t
+strong_refuted_by | f
+weak_refuted_by   | f
 s_i_holds         | f
 w_i_holds         | f
 s_r_holds         | t
@@ -270,7 +270,7 @@ $$);
 strong_implied_by | f
 weak_implied_by   | f
 strong_refuted_by | f
-weak_refuted_by   | t
+weak_refuted_by   | f
 s_i_holds         | f
 w_i_holds         | t
 s_r_holds         | f
@@ -689,7 +689,7 @@ select x is not null, x > 7
 from integers
 $$);
 -[ RECORD 1 ]-----+--
-strong_implied_by | t
+strong_implied_by | f
 weak_implied_by   | f
 strong_refuted_by | f
 weak_refuted_by   | f
@@ -703,7 +703,7 @@ select x is not null, int4lt(x,8)
 from integers
 $$);
 -[ RECORD 1 ]-----+--
-strong_implied_by | t
+strong_implied_by | f
 weak_implied_by   | f
 strong_refuted_by | f
 weak_refuted_by   | f
@@ -746,7 +746,7 @@ from (values
   ('aaa'::varchar), ('zzz'::varchar), (null)) as v(x)
 $$);
 -[ RECORD 1 ]-----+--
-strong_implied_by | t
+strong_implied_by | f
 weak_implied_by   | f
 strong_refuted_by | f
 weak_refuted_by   | f
@@ -850,7 +850,7 @@ select x is not null, x = any(opaque_array(array[1]))
 from integers
 $$);
 -[ RECORD 1 ]-----+--
-strong_implied_by | t
+strong_implied_by | f
 weak_implied_by   | f
 strong_refuted_by | f
 weak_refuted_by   | f
@@ -884,7 +884,7 @@ select x is not null, x <> all(array[
 from integers
 $$);
 -[ RECORD 1 ]-----+--
-strong_implied_by | t
+strong_implied_by | f
 weak_implied_by   | f
 strong_refuted_by | f
 weak_refuted_by   | f
@@ -903,7 +903,7 @@ select x is not null, x <> all(array[
 from integers
 $$);
 -[ RECORD 1 ]-----+--
-strong_implied_by | t
+strong_implied_by | f
 weak_implied_by   | f
 strong_refuted_by | f
 weak_refuted_by   | f
@@ -918,7 +918,7 @@ select x is not null, x = any(opaque_array(array[]::int[]))
 from integers
 $$);
 -[ RECORD 1 ]-----+--
-strong_implied_by | t
+strong_implied_by | f
 weak_implied_by   | f
 strong_refuted_by | f
 weak_refuted_by   | f

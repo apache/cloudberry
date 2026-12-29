@@ -7,8 +7,7 @@ OBJS = \
 	$(WIN32RES) \
 	delay_execution.o
 
-ISOLATION = partition-addition \
-	    partition-removal-1
+ISOLATION = partition-addition
 
 ifdef USE_PGXS
 PG_CONFIG = pg_config

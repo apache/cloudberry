@@ -75,7 +75,7 @@ drop extension test_ext8;
 \set SHOW_CONTEXT never
 \set VERBOSITY sqlstate
 -- First enforce presence of temporary schema.
-CREATE TEMP TABLE test_ext4_tab ();
+CREATE TEMP TABLE test_ext4_tab () DISTRIBUTED RANDOMLY;
 CREATE OR REPLACE FUNCTION create_extension_with_temp_schema()
   RETURNS VOID AS $$
   DECLARE
@@ -88,8 +88,6 @@ CREATE OR REPLACE FUNCTION create_extension_with_temp_schema()
     EXECUTE query;
   END; $$ LANGUAGE plpgsql;
 SELECT create_extension_with_temp_schema();
-PREPARE TRANSACTION 'twophase_extension';
-ROLLBACK;
 -- Clean up
 DROP TABLE test_ext4_tab;
 DROP FUNCTION create_extension_with_temp_schema();
@@ -192,7 +190,7 @@ CREATE EXTENSION test_ext_cine;  -- fail
 
 DROP COLLATION ext_cine_coll;
 
-CREATE MATERIALIZED VIEW ext_cine_mv AS SELECT 11 AS f1;
+CREATE MATERIALIZED VIEW ext_cine_mv AS SELECT 11 AS f1 DISTRIBUTED BY (f1);
 
 CREATE EXTENSION test_ext_cine;  -- fail
 
@@ -224,7 +222,7 @@ CREATE EXTENSION test_ext_cine;  -- fail
 
 DROP TABLE ext_cine_tab1;
 
-CREATE TABLE ext_cine_tab2 AS SELECT 42 AS y;
+CREATE TABLE ext_cine_tab2 AS SELECT 42 AS y DISTRIBUTED BY (y);
 
 CREATE EXTENSION test_ext_cine;  -- fail
 

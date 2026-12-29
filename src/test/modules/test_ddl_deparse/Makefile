@@ -42,4 +42,10 @@ subdir = src/test/modules/test_ddl_deparse
 top_builddir = ../../../..
 include $(top_builddir)/src/Makefile.global
 include $(top_srcdir)/contrib/contrib-global.mk
+
+# installcheck runs against an existing installation, outside checkprep.
+.PHONY: install-test-dependencies
+install: install-test-dependencies
+install-test-dependencies:
+	$(MAKE) -C $(top_builddir)/contrib/pg_stat_statements install
 endif

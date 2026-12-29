@@ -1,10 +1,15 @@
+-- start_matchsubs
+-- m/Gather Motion [0-9]+:1  \(slice[0-9]+; segments: [0-9]+\)/
+-- s/Gather Motion [0-9]+:1  \(slice[0-9]+; segments: [0-9]+\)/Gather Motion N:1/
+-- end_matchsubs
+
 LOAD 'test_rls_hooks';
 
 CREATE TABLE rls_test_permissive (
     username        name,
     supervisor      name,
     data            integer
-);
+) DISTRIBUTED BY (data);
 
 -- initial test data
 INSERT INTO rls_test_permissive VALUES ('regress_r1','regress_s1',4);
@@ -15,7 +20,7 @@ CREATE TABLE rls_test_restrictive (
     username        name,
     supervisor      name,
     data            integer
-);
+) DISTRIBUTED BY (data);
 
 -- At least one permissive policy must exist, otherwise
 -- the default deny policy will be applied.  For
@@ -32,7 +37,7 @@ CREATE TABLE rls_test_both (
     username        name,
     supervisor      name,
     data            integer
-);
+) DISTRIBUTED BY (data);
 
 -- initial test data
 INSERT INTO rls_test_both VALUES ('regress_r1','regress_s1',7);
@@ -43,8 +48,10 @@ ALTER TABLE rls_test_permissive ENABLE ROW LEVEL SECURITY;
 ALTER TABLE rls_test_restrictive ENABLE ROW LEVEL SECURITY;
 ALTER TABLE rls_test_both ENABLE ROW LEVEL SECURITY;
 
+SET client_min_messages = warning;
 CREATE ROLE regress_r1;
 CREATE ROLE regress_s1;
+RESET client_min_messages;
 
 GRANT SELECT,INSERT ON rls_test_permissive TO regress_r1;
 GRANT SELECT,INSERT ON rls_test_restrictive TO regress_r1;
@@ -60,7 +67,7 @@ SET ROLE regress_r1;
 -- hook's policy is current_user = username
 EXPLAIN (costs off) SELECT * FROM rls_test_permissive;
 
-SELECT * FROM rls_test_permissive;
+SELECT * FROM rls_test_permissive ORDER BY data;
 
 -- success
 INSERT INTO rls_test_permissive VALUES ('regress_r1','regress_s1',10);
@@ -74,7 +81,7 @@ SET ROLE regress_s1;
 -- hook's policy is current_user = supervisor
 EXPLAIN (costs off) SELECT * FROM rls_test_restrictive;
 
-SELECT * FROM rls_test_restrictive;
+SELECT * FROM rls_test_restrictive ORDER BY data;
 
 -- success
 INSERT INTO rls_test_restrictive VALUES ('regress_r1','regress_s1',10);
@@ -90,7 +97,7 @@ SET ROLE regress_s1;
 -- combined with AND, results in nothing being allowed
 EXPLAIN (costs off) SELECT * FROM rls_test_both;
 
-SELECT * FROM rls_test_both;
+SELECT * FROM rls_test_both ORDER BY data;
 
 -- failure
 INSERT INTO rls_test_both VALUES ('regress_r1','regress_s1',10);
@@ -118,7 +125,7 @@ SET ROLE regress_r1;
 -- With both internal and hook policies, permissive
 EXPLAIN (costs off) SELECT * FROM rls_test_permissive;
 
-SELECT * FROM rls_test_permissive;
+SELECT * FROM rls_test_permissive ORDER BY data;
 
 -- success
 INSERT INTO rls_test_permissive VALUES ('regress_r1','regress_s1',7);
@@ -134,7 +141,7 @@ SET ROLE regress_s1;
 -- With both internal and hook policies, restrictive
 EXPLAIN (costs off) SELECT * FROM rls_test_restrictive;
 
-SELECT * FROM rls_test_restrictive;
+SELECT * FROM rls_test_restrictive ORDER BY data;
 
 -- success
 INSERT INTO rls_test_restrictive VALUES ('regress_r1','regress_s1',8);
@@ -152,7 +159,7 @@ INSERT INTO rls_test_restrictive VALUES ('regress_r4','regress_s4',7);
 -- and restrictive hook policies
 EXPLAIN (costs off) SELECT * FROM rls_test_both;
 
-SELECT * FROM rls_test_both;
+SELECT * FROM rls_test_both ORDER BY data;
 
 -- success
 INSERT INTO rls_test_both VALUES ('regress_r1','regress_s1',8);
