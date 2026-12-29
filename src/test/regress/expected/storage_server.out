@@ -37,7 +37,7 @@ RESET ROLE;
 -- The owner must be able to SET ROLE to the target, not just a member.
 SET ROLE regress_storage_owner;
 ALTER STORAGE SERVER regress_storage_server OWNER TO regress_storage_newowner;
-ERROR:  must be member of role "regress_storage_newowner"
+ERROR:  must be able to SET ROLE "regress_storage_newowner"
 RESET ROLE;
 GRANT regress_storage_newowner TO regress_storage_owner WITH INHERIT FALSE, SET FALSE;
 SET ROLE regress_storage_owner;

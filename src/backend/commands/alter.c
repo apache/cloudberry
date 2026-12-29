@@ -1142,15 +1142,8 @@ AlterObjectOwner_internal(Relation rel, Oid objectId, Oid new_ownerId)
 							   objname);
 			}
 
+			/* Must be able to become new owner */
 			check_mdb_admin_is_member_of_role(GetUserId(), new_ownerId);
-
-			/*
-			 * Like foreign servers, storage servers require SET ROLE access
-			 * to the new owner.  Preserve the mdb_admin ownership exception.
-			 */
-			if (classId == StorageServerRelationId &&
-				!mdb_admin_allow_bypass_owner_checks(GetUserId(), new_ownerId))
-				check_can_set_role(GetUserId(), new_ownerId);
 
 			/* New owner must have CREATE privilege on namespace */
 			if (OidIsValid(namespaceId))

@@ -5330,7 +5330,7 @@ is_member_of_role(Oid member, Oid role)
 // -- mdb admin patch 
 /*
  * check_mdb_admin_is_member_of_role
- *		is_member_of_role with a standard permission-violation error if not in usual case
+ *		check_can_set_role in usual case
  * Is case `member` in mdb_admin we check that role is neither of superuser, pg_read/write 
  * server files nor pg_execute_server_program or pg_read/write all data
  */
@@ -5361,14 +5361,8 @@ check_mdb_admin_is_member_of_role(Oid member, Oid role)
 					errmsg("forbidden to transfer ownership to this system role in Cloud")));
 		}
 	} else {
-		/* if no, check membership transfer in usual way. */
-		
-		if (!is_member_of_role(member, role)) {
-			ereport(ERROR,
-					(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
-					errmsg("must be member of role \"%s\"",
-							GetUserNameFromId(role, false))));
-		}
+		/* if no, check that member can become the new owner, in the usual way. */
+		check_can_set_role(member, role);
 	}
 }
 
