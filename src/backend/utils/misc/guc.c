@@ -11126,7 +11126,9 @@ can_skip_gucvar(struct config_generic *gconf)
 	 */
 	return gconf->context == PGC_POSTMASTER ||
 		gconf->context == PGC_INTERNAL ||
-		gconf->source == PGC_S_DEFAULT;
+		gconf->source == PGC_S_DEFAULT ||
+		strcmp(gconf->name, "gp_role") == 0 ||
+		strcmp(gconf->name, "gp_is_writer") == 0;
 }
 
 /*
