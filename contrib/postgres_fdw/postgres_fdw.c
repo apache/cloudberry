@@ -18,6 +18,7 @@
 #include "access/sysattr.h"
 #include "access/table.h"
 #include "catalog/pg_class.h"
+#include "cdb/cdbvars.h"
 #include "catalog/pg_opfamily.h"
 #include "commands/defrem.h"
 #include "commands/explain.h"
@@ -3004,6 +3005,15 @@ postgresExecForeignTruncate(List *rels,
 	StringInfoData sql;
 	ListCell   *lc;
 	bool		server_truncatable = true;
+
+	/*
+	 * TRUNCATE is dispatched to every segment, and each of them gets here as
+	 * well.  The remote table must be truncated only once, so leave that to
+	 * the coordinator.  Otherwise the segments would wait forever for the
+	 * lock that the coordinator's remote transaction holds until we commit.
+	 */
+	if (Gp_role == GP_ROLE_EXECUTE)
+		return;
 
 	/*
 	 * By default, all postgres_fdw foreign tables are assumed truncatable.
