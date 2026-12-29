@@ -52,8 +52,6 @@ evalHashKey(SplitMergeState *node, Datum *values, bool *isnulls)
 	unsigned int target_seg;
 	CdbHash	   *h = node->cdbhash;
 
-	ResetExprContext(econtext);
-
 	oldContext = MemoryContextSwitchTo(econtext->ecxt_per_tuple_memory);
 
 	cdbhashinit(h);
@@ -378,6 +376,13 @@ ExecSplitMerge(PlanState *pstate)
 		node->processInsert = false;
 		return node->insertTuple;
 	}
+
+	/*
+	 * Keep expression results from the previous input tuple alive until the
+	 * parent has consumed all output tuples for it. In particular, hashing a
+	 * projected distribution key must not reset the context that owns it.
+	 */
+	ResetExprContext(node->ps.ps_ExprContext);
 
 	slot = ExecProcNode(outerNode);
 	if (TupIsNull(slot))
