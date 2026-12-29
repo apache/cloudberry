@@ -1502,6 +1502,22 @@ find_cols_walker(Node *node, FindColsContext *context)
 }
 
 /*
+ * Reset the per-hashtable statistics.
+ */
+static void
+agg_reset_perhash_stats(AggStatePerHash perhash)
+{
+	perhash->num_output_groups = 0;
+	perhash->num_spill_parts = 0;
+	perhash->num_expansions = 0;
+	perhash->bucket_total = 0;
+	perhash->bucket_used = 0;
+	perhash->chain_count = 0;
+	perhash->chain_length_total = 0;
+	perhash->chain_length_max = 0;
+}
+
+/*
  * (Re-)initialize the hash table(s) to empty.
  *
  * To implement hashed aggregation, we need a hashtable that stores a
@@ -1522,6 +1538,10 @@ build_hash_tables(AggState *aggstate)
 {
 	int			setno;
 
+	aggstate->hash_mem_wanted = 0;
+	aggstate->hash_batches_used = 1;	/* 1 means nothing spilled, yet */
+	aggstate->hash_disk_used = 0;
+
 	for (setno = 0; setno < aggstate->num_hashes; ++setno)
 	{
 		AggStatePerHash perhash = &aggstate->perhash[setno];
@@ -1531,6 +1551,9 @@ build_hash_tables(AggState *aggstate)
 		if (perhash->hashtable != NULL)
 		{
 			ResetTupleHashTable(perhash->hashtable);
+
+			/* reset some statistic info of hash table */
+			agg_reset_perhash_stats(perhash);
 			continue;
 		}
 
@@ -1546,14 +1569,7 @@ build_hash_tables(AggState *aggstate)
 		build_hash_table(aggstate, setno, nbuckets);
 
 		/* initialize some statistic info of hash table */
-		perhash->num_output_groups = 0;
-		perhash->num_spill_parts = 0;
-		perhash->num_expansions = 0;
-		perhash->bucket_total = 0;
-		perhash->bucket_used = 0;
-		perhash->chain_count = 0;
-		perhash->chain_length_total = 0;
-		perhash->chain_length_max = 0;
+		agg_reset_perhash_stats(perhash);
 	}
 
 	aggstate->hash_ngroups_current = 0;
@@ -2083,8 +2099,11 @@ hash_agg_update_metrics(AggState *aggstate, bool from_tape, int npartitions)
 		 *    into the memory at once.
 		 */
 		if (!from_tape)
-			instrument->workmemwanted += meta_mem;
-		instrument->workmemwanted += hashkey_mem;
+			aggstate->hash_mem_wanted += meta_mem;
+		aggstate->hash_mem_wanted += hashkey_mem;
+
+		instrument->workmemwanted =
+			Max(instrument->workmemwanted, (double) aggstate->hash_mem_wanted);
 
 		/* Scan all perhashs and collect hash table statistic info */
 		for (int setno = 0; setno < aggstate->num_hashes; setno++)

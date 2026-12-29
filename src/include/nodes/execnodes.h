@@ -2936,6 +2936,7 @@ typedef struct AggState
 											 * for first pass */
 	double		hashentrysize;	/* estimate revised during execution */
 	Size		hash_mem_peak;	/* peak hash table memory usage */
+	Size		hash_mem_wanted;	/* work_mem to avoid spilling */
 	uint64		hash_ngroups_current;	/* number of groups currently in
 										 * memory in all hash tables */
 	uint64		hash_disk_used; /* kB of disk space used */
