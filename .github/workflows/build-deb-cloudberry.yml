@@ -867,6 +867,10 @@ jobs:
     # actionlint-allow matrix[*].pg_settings
     strategy:
       fail-fast: false  # Continue with other tests if one fails
+      # ASF policy allows at most 20 concurrent jobs per workflow.  The three
+      # install test jobs can run alongside this matrix, so keep 17 for it.
+      # https://infra.apache.org/github-actions-policy.html
+      max-parallel: 17
       matrix: ${{ fromJson(needs.prepare-test-matrix-deb.outputs.test-matrix) }}
 
     container:
