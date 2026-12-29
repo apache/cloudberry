@@ -21,6 +21,7 @@ from queue import Queue, Empty
 from threading import Thread
 from collections import OrderedDict
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -42,6 +43,17 @@ CMD_CACHE = {}
 SSH_MAX_RETRY = 10
 # Delay before retrying ssh connection, in seconds
 SSH_RETRY_DELAY = .5
+# What ssh prints, as its whole stderr, if sshd drops the connection before the
+# remote command can start.  OpenSSH 7 prints ssh_exchange_identification, 8.0
+# prints kex_exchange_identification, 8.7 adds a "Connection closed by" line,
+# and 9.9 often prints only that line.  "Connection reset by" on its own is left
+# out: ssh also prints it if the connection is lost while the command runs, and
+# commands may not be safe to run twice.
+SSH_REFUSED_RE = re.compile(
+    r'(ssh|kex)_exchange_identification: '
+    r'(Connection closed by remote host|(read|write): Connection reset by peer)\s*'
+    r'(Connection (closed|reset) by \S+ port \d+\s*)?'
+    r'|Connection closed by \S+ port \d+\s*')
 
 
 class WorkerPool(object):
@@ -516,15 +528,21 @@ class RemoteExecutionContext(LocalExecutionContext):
             cmd.cmdStr = "bash -c \"{gphome} {cmdstr}\"".format(gphome=". %s/cloudberry-env.sh;" % self.gphome,
                                                                 cmdstr=cmd.cmdStr)
         LocalExecutionContext.execute(self, cmd, pickled=pickled, start_new_session=start_new_session)
-        if (cmd.get_stderr().startswith('ssh_exchange_identification: Connection closed by remote host')):
+        if localhost != self.targetHost and self.__refused(cmd):
             self.__retry(cmd, 0, pickled)
+
+    def __refused(self, cmd):
+        # ssh exits with 255 for its own errors.
+        return cmd.get_return_code() == 255 and SSH_REFUSED_RE.fullmatch(cmd.get_stderr())
 
     def __retry(self, cmd, count, pickled):
         if count == SSH_MAX_RETRY:
             return
         time.sleep(SSH_RETRY_DELAY)
+        if self.halt:
+            return
         LocalExecutionContext.execute(self, cmd, pickled=pickled)
-        if (cmd.get_stderr().startswith('ssh_exchange_identification: Connection closed by remote host')):
+        if self.__refused(cmd):
             self.__retry(cmd, count + 1, pickled)
 
 class Command(object):
