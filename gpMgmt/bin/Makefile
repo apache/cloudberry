@@ -82,13 +82,24 @@ endif
 # Download Python source packages using pip3 download
 # This replaces the previously bundled tar.gz files to comply with Apache Release policy
 #
-MOCK_VERSION=1.0.1
 PYGRESQL_VERSION=5.2.5
 PSUTIL_VERSION=7.2.2
 PYYAML_VERSION=6.0.1
+# Official SHA-256 digests published by PyPI for the source archives above
+# (https://pypi.org/pypi/<package>/<version>/json).
+PYGRESQL_SHA256=3bfbae14f74a2b121abcd04898a5f420899e26a285993362b1ed7e2b67944353
+PSUTIL_SHA256=0746f5f8d406af344fd547f1c8daa5f5c33dbc293bb8d6a16d80b4bb88f59372
+PYYAML_SHA256=bfdf460b1736c775f2ba9f6a92bca30bc2095067b8a9d77876d1fad6cc3b4a43
+# sha256sum comes from GNU coreutils; macOS ships shasum instead.  Both accept
+# the same "<digest>  <file>" check format.
+SHA256SUM := $(shell command -v sha256sum 2>/dev/null || { command -v shasum >/dev/null 2>&1 && echo 'shasum -a 256'; })
 
 download-python-deps:
 	@echo "--- Downloading Python dependencies for gpMgmt modules"
+	@if [ -z "$(SHA256SUM)" ]; then \
+		echo "ERROR: sha256sum or shasum is required to verify downloads" >&2; \
+		exit 1; \
+	fi
 	@mkdir -p $(PYLIB_SRC_EXT)
 	# Download psutil using curl (only if not exists)
 	@if [ ! -f $(PYLIB_SRC_EXT)/psutil-$(PSUTIL_VERSION).tar.gz ]; then \
@@ -97,6 +108,7 @@ download-python-deps:
 	else \
 		echo "psutil-$(PSUTIL_VERSION).tar.gz already exists, skipping download"; \
 	fi
+	@echo "$(PSUTIL_SHA256)  $(PYLIB_SRC_EXT)/psutil-$(PSUTIL_VERSION).tar.gz" | $(SHA256SUM) -c - || { rm -f $(PYLIB_SRC_EXT)/psutil-$(PSUTIL_VERSION).tar.gz; exit 1; }
 	# Download PyYAML using curl (only if not exists)
 	@if [ ! -f $(PYLIB_SRC_EXT)/PyYAML-$(PYYAML_VERSION).tar.gz ]; then \
 		echo "Downloading PyYAML-$(PYYAML_VERSION).tar.gz..."; \
@@ -104,6 +116,7 @@ download-python-deps:
 	else \
 		echo "PyYAML-$(PYYAML_VERSION).tar.gz already exists, skipping download"; \
 	fi
+	@echo "$(PYYAML_SHA256)  $(PYLIB_SRC_EXT)/PyYAML-$(PYYAML_VERSION).tar.gz" | $(SHA256SUM) -c - || { rm -f $(PYLIB_SRC_EXT)/PyYAML-$(PYYAML_VERSION).tar.gz; exit 1; }
 	# Download PyGreSQL using curl (only if not exists)
 	@if [ ! -f $(PYLIB_SRC_EXT)/PyGreSQL-$(PYGRESQL_VERSION).tar.gz ]; then \
 		echo "Downloading PyGreSQL-$(PYGRESQL_VERSION).tar.gz..."; \
@@ -111,6 +124,7 @@ download-python-deps:
 	else \
 		echo "PyGreSQL-$(PYGRESQL_VERSION).tar.gz already exists, skipping download"; \
 	fi
+	@echo "$(PYGRESQL_SHA256)  $(PYLIB_SRC_EXT)/PyGreSQL-$(PYGRESQL_VERSION).tar.gz" | $(SHA256SUM) -c - || { rm -f $(PYLIB_SRC_EXT)/PyGreSQL-$(PYGRESQL_VERSION).tar.gz; exit 1; }
 	# Install wheel and cython for PyYAML building (only if not exists)
 	@if python3 -c "import wheel" >/dev/null 2>&1; then \
 		echo "wheel already exists, skipping installation"; \
@@ -160,36 +174,6 @@ pyyaml: download-python-deps
 	rm -f $(PYLIB_DIR)/_yaml*.so
 	cp -r $(PYLIB_SRC_EXT)/$(PYYAML_DIR)/build/lib*-3*/* $(PYLIB_DIR)/
 
-#
-# MOCK SETUP
-#
-MOCK_DIR=mock-$(MOCK_VERSION)
-PYTHONSRC_INSTALL=$(PYLIB_SRC_EXT)/install
-PYTHON_VERSION=$(shell python3 -c "import sys; print ('%s.%s' % (sys.version_info[0:2]))")
-PYTHONSRC_INSTALL_SITE=$(PYLIB_SRC_EXT)/install/lib/python$(PYTHON_VERSION)/site-packages
-PYTHONSRC_INSTALL_PYTHON_PATH=$(PYTHONPATH):$(PYTHONSRC_INSTALL_SITE)
-# TODO: mock-1.0.1-py2.6.egg package should be updated.
-MOCK_BIN=$(PYTHONSRC_INSTALL)/lib/python$(PYTHON_VERSION)/site-packages/mock-1.0.1-py2.6.egg
-UBUNTU_PLATFORM=$(shell if lsb_release -a 2>/dev/null | grep -q 'Ubuntu' ; then echo "Ubuntu"; fi)
-
-$(MOCK_BIN):
-	@echo "--- mock for platform $(UBUNTU_PLATFORM)"
-	@if [ "$(UBUNTU_PLATFORM)" = "Ubuntu" ]; then\
-       pip3 install mock;\
-    else\
-       mkdir -p $(PYLIB_SRC_EXT) && \
-       if [ ! -f $(PYLIB_SRC_EXT)/mock-$(MOCK_VERSION).zip ]; then \
-           echo "Downloading mock-$(MOCK_VERSION).zip..."; \
-           curl -sSL https://files.pythonhosted.org/packages/source/m/mock/mock-$(MOCK_VERSION).zip -o $(PYLIB_SRC_EXT)/mock-$(MOCK_VERSION).zip; \
-       else \
-           echo "mock-$(MOCK_VERSION).zip already exists, skipping download"; \
-       fi && \
-       mkdir -p $(PYTHONSRC_INSTALL_SITE) && \
-       cd $(PYLIB_SRC_EXT)/ && unzip -q $(MOCK_DIR).zip && \
-       cd $(PYLIB_SRC_EXT)/$(MOCK_DIR)/ && \
-       PYTHONPATH=$(PYTHONSRC_INSTALL_PYTHON_PATH) python3 setup.py install --prefix $(PYTHONSRC_INSTALL) ; \
-    fi;
-
 # -----------------------------------------------------------------------------
 #
 # Ruff installation
@@ -228,16 +212,16 @@ checkcode: ruff
 	@RUST_LOG=error $(RUFF_BIN) check -v $(PYTHON_FILES) > $(SRC)/ruff.txt || true
 	@echo "Ruff lint completed. Results saved to $(SRC)/ruff.txt"
 
-check: $(MOCK_BIN)
+check:
 	@echo "Running pure unit and also "unit" tests that require cluster to be up..."
-	@TMPDIR=/tmp PYTHONPATH=$(SERVER_SRC):$(SERVER_SBIN):$(PYTHONPATH):$(PYTHONSRC_INSTALL_PYTHON_PATH):$(SRC)/ext:$(SBIN_DIR):$(LIB_DIR):$(PYLIB_DIR)/mock-1.0.1 \
+	@TMPDIR=/tmp PYTHONPATH=$(SERVER_SRC):$(SERVER_SBIN):$(PYTHONPATH):$(SRC)/ext:$(SBIN_DIR):$(LIB_DIR) \
 	gppylib/gpunit discover --verbose -s $(SRC)/gppylib -p "test_unit*.py" 2> $(SRC)/../gpMgmt_testunit_results.log 1> $(SRC)/../gpMgmt_testunit_output.log
-	@TMPDIR=/tmp PYTHONPATH=$(SERVER_SRC):$(SERVER_SBIN):$(PYTHONPATH):$(PYTHONSRC_INSTALL_PYTHON_PATH):$(SRC)/ext:$(SBIN_DIR):$(LIB_DIR):$(PYLIB_DIR)/mock-1.0.1 \
+	@TMPDIR=/tmp PYTHONPATH=$(SERVER_SRC):$(SERVER_SBIN):$(PYTHONPATH):$(SRC)/ext:$(SBIN_DIR):$(LIB_DIR) \
 	gppylib/gpunit discover --verbose -s $(SRC)/gppylib -p "test_cluster*.py" 2>> $(SRC)/../gpMgmt_testunit_results.log 1>> $(SRC)/../gpMgmt_testunit_output.log
 
 unitdevel:
 	@echo "Running pure unit tests..."
-	PYTHONPATH=$(SERVER_SRC):$(SERVER_SBIN):$(PYTHONPATH):$(PYTHONSRC_INSTALL_PYTHON_PATH):$(SRC)/ext:$(SBIN_DIR):$(LIB_DIR):$(PYLIB_DIR)/mock-1.0.1 \
+	PYTHONPATH=$(SERVER_SRC):$(SERVER_SBIN):$(PYTHONPATH):$(SRC)/ext:$(SBIN_DIR):$(LIB_DIR) \
 	    python3 -m unittest discover --verbose -s $(SRC)/gppylib -p "test_unit*.py"
 
 
