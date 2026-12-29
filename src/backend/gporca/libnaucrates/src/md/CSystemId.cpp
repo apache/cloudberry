@@ -27,7 +27,15 @@ CSystemId::CSystemId(IMDId::EMDIdType mdid_type, const WCHAR *sysid_char,
 					 ULONG length)
 	: m_mdid_type(mdid_type)
 {
-	GPOS_ASSERT(GPDXL_SYSID_LENGTH >= length);
+	/*
+	 * length comes from a serialized document attribute and must fit
+	 * the fixed-size buffer, including the terminator write below.
+	 */
+	if (length > GPDXL_SYSID_LENGTH)
+	{
+		GPOS_RAISE(CException::ExmaSystem, CException::ExmiInvalid,
+				   "system id length exceeds buffer");
+	}
 
 	if (length > 0)
 	{

@@ -320,7 +320,11 @@ public:
 	T *
 	operator[](ULONG pos) const
 	{
-		GPOS_ASSERT(pos < m_size && "Out of bounds access");
+		if (pos >= m_size)
+		{
+			GPOS_RAISE(CException::ExmaSystem, CException::ExmiInvalid,
+					   "out of bounds array access");
+		}
 		return (T *) m_elems[pos];
 	}
 
