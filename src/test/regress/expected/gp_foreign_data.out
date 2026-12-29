@@ -293,6 +293,55 @@ SELECT b, count(DISTINCT a) FROM ft GROUP BY b ORDER BY b;
  lo |     5
 (2 rows)
 
+-- Pruned redundant GROUP BY columns must skip foreign aggregate pushdown so
+-- postgres_fdw does not fail deparsing parse->groupClause against the partial
+-- targetlist.
+EXPLAIN (COSTS OFF)
+SELECT a, count(*) FROM ft WHERE a = 100 GROUP BY a;
+                   QUERY PLAN                   
+------------------------------------------------
+ Finalize GroupAggregate
+   ->  Gather Motion 2:1  (slice1; segments: 2)
+         ->  Partial GroupAggregate
+               ->  Foreign Scan on ft
+ Optimizer: Postgres query optimizer
+(5 rows)
+
+SELECT a, count(*) FROM ft WHERE a = 100 GROUP BY a;
+ a | count 
+---+-------
+(0 rows)
+
+SELECT a, count(*) FROM ft WHERE a = 1 GROUP BY a;
+ a | count 
+---+-------
+ 1 |     2
+(1 row)
+
+EXPLAIN (COSTS OFF)
+SELECT 5, count(*) FROM ft GROUP BY 1;
+                   QUERY PLAN                   
+------------------------------------------------
+ Finalize GroupAggregate
+   ->  Gather Motion 2:1  (slice1; segments: 2)
+         ->  Partial GroupAggregate
+               ->  Foreign Scan on ft
+ Optimizer: Postgres query optimizer
+(5 rows)
+
+SELECT 5, count(*) FROM ft GROUP BY 1;
+ ?column? | count 
+----------+-------
+        5 |    20
+(1 row)
+
+SELECT a, c, count(*) FROM ft WHERE a = c AND a <= 2 GROUP BY a, c ORDER BY a;
+ a | c | count 
+---+---+-------
+ 1 | 1 |     2
+ 2 | 2 |     2
+(2 rows)
+
 -- Cleanup
 DROP FOREIGN TABLE ft;
 DROP TABLE remote_t;

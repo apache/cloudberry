@@ -833,10 +833,19 @@ create_two_stage_paths(PlannerInfo *root, cdb_agg_planning_context *ctx,
 		}
 	}
 
+	/*
+	 * Skip first-stage foreign pushdown when GROUPING SETS is present or when
+	 * planner pruning removed any redundant GROUP BY item from
+	 * processed_groupClause: make_partial_grouping_target() only keeps
+	 * sortgroupref labels for processed_groupClause, while FDWs such as
+	 * postgres_fdw deparse the full parse->groupClause against the
+	 * targetlist.
+	 */
 	if (ctx->partial_rel->fdwroutine &&
 		ctx->partial_rel->fdwroutine->GetForeignUpperPaths &&
 		ctx->partial_rel->segSeverids &&
-		ctx->groupingSets == NIL)
+		ctx->groupingSets == NIL &&
+		list_length(ctx->groupClause) == list_length(ctx->parseGroupClause))
 	{
 		PathTarget *saved_reltarget = ctx->partial_rel->reltarget;
 		PathTarget *foreign_target;

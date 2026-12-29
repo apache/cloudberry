@@ -127,6 +127,20 @@ SELECT b FROM ft GROUP BY b HAVING avg(a) > 5 ORDER BY b;
 SELECT count(DISTINCT a) FROM ft;
 SELECT b, count(DISTINCT a) FROM ft GROUP BY b ORDER BY b;
 
+-- Pruned redundant GROUP BY columns must skip foreign aggregate pushdown so
+-- postgres_fdw does not fail deparsing parse->groupClause against the partial
+-- targetlist.
+EXPLAIN (COSTS OFF)
+SELECT a, count(*) FROM ft WHERE a = 100 GROUP BY a;
+SELECT a, count(*) FROM ft WHERE a = 100 GROUP BY a;
+SELECT a, count(*) FROM ft WHERE a = 1 GROUP BY a;
+
+EXPLAIN (COSTS OFF)
+SELECT 5, count(*) FROM ft GROUP BY 1;
+SELECT 5, count(*) FROM ft GROUP BY 1;
+
+SELECT a, c, count(*) FROM ft WHERE a = c AND a <= 2 GROUP BY a, c ORDER BY a;
+
 -- Cleanup
 DROP FOREIGN TABLE ft;
 DROP TABLE remote_t;
