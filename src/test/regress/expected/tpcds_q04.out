@@ -5440,32 +5440,33 @@ INSERT INTO pg_statistic VALUES (
                            ->  Hash Join
                                  Hash Cond: ((t_s_secyear.customer_id)::text = (t_c_secyear.customer_id)::text)
                                  Join Filter: (CASE WHEN (t_c_firstyear.year_total > '0'::numeric) THEN (t_c_secyear.year_total / t_c_firstyear.year_total) ELSE NULL::numeric END > CASE WHEN (t_s_firstyear.year_total > '0'::numeric) THEN (t_s_secyear.year_total / t_s_firstyear.year_total) ELSE NULL::numeric END)
-                                 ->  Redistribute Motion 3:3  (slice2; segments: 3)
-                                       Hash Key: t_s_secyear.customer_id
+                                 ->  Hash Join
+                                       Hash Cond: ((t_s_firstyear.customer_id)::text = (t_s_secyear.customer_id)::text)
                                        ->  Hash Join
-                                             Hash Cond: ((t_s_firstyear.customer_id)::text = (t_s_secyear.customer_id)::text)
-                                             ->  Broadcast Motion 3:3  (slice3; segments: 3)
+                                             Hash Cond: ((t_s_firstyear.customer_id)::text = (t_c_firstyear.customer_id)::text)
+                                             ->  Redistribute Motion 3:3  (slice2; segments: 3)
+                                                   Hash Key: t_s_firstyear.customer_id
                                                    ->  Subquery Scan on t_s_firstyear
                                                          Filter: ((t_s_firstyear.year_total > '0'::numeric) AND (t_s_firstyear.sale_type = 's'::text) AND (t_s_firstyear.dyear = 2001))
-                                                         ->  Shared Scan (share slice:id 3:0)
+                                                         ->  Shared Scan (share slice:id 2:0)
                                              ->  Hash
+                                                   ->  Redistribute Motion 3:3  (slice3; segments: 3)
+                                                         Hash Key: t_c_firstyear.customer_id
+                                                         ->  Subquery Scan on t_c_firstyear
+                                                               Filter: ((t_c_firstyear.year_total > '0'::numeric) AND (t_c_firstyear.sale_type = 'c'::text) AND (t_c_firstyear.dyear = 2001))
+                                                               ->  Shared Scan (share slice:id 3:0)
+                                       ->  Hash
+                                             ->  Redistribute Motion 3:3  (slice4; segments: 3)
+                                                   Hash Key: t_s_secyear.customer_id
                                                    ->  Subquery Scan on t_s_secyear
                                                          Filter: ((t_s_secyear.sale_type = 's'::text) AND (t_s_secyear.dyear = 2002))
-                                                         ->  Shared Scan (share slice:id 2:0)
-                                 ->  Hash
-                                       ->  Hash Join
-                                             Hash Cond: ((t_c_firstyear.customer_id)::text = (t_c_secyear.customer_id)::text)
-                                             ->  Redistribute Motion 3:3  (slice4; segments: 3)
-                                                   Hash Key: t_c_firstyear.customer_id
-                                                   ->  Subquery Scan on t_c_firstyear
-                                                         Filter: ((t_c_firstyear.year_total > '0'::numeric) AND (t_c_firstyear.sale_type = 'c'::text) AND (t_c_firstyear.dyear = 2001))
                                                          ->  Shared Scan (share slice:id 4:0)
-                                             ->  Hash
-                                                   ->  Redistribute Motion 3:3  (slice5; segments: 3)
-                                                         Hash Key: t_c_secyear.customer_id
-                                                         ->  Subquery Scan on t_c_secyear
-                                                               Filter: ((t_c_secyear.sale_type = 'c'::text) AND (t_c_secyear.dyear = 2002))
-                                                               ->  Shared Scan (share slice:id 5:0)
+                                 ->  Hash
+                                       ->  Redistribute Motion 3:3  (slice5; segments: 3)
+                                             Hash Key: t_c_secyear.customer_id
+                                             ->  Subquery Scan on t_c_secyear
+                                                   Filter: ((t_c_secyear.sale_type = 'c'::text) AND (t_c_secyear.dyear = 2002))
+                                                   ->  Shared Scan (share slice:id 5:0)
                            ->  Hash
                                  ->  Hash Join
                                        Hash Cond: ((t_w_firstyear.customer_id)::text = (t_w_secyear.customer_id)::text)
