@@ -3578,10 +3578,18 @@ eval_const_expressions_mutator(Node *node,
 				if (context->eval_stable_functions)
 				{
 					context->root->glob->oneoffPlan = true;
+
+					/*
+					 * Cloudberry: unlike the estimation case below, this
+					 * constant ends up in the plan, so it must keep the
+					 * collation of the node.  Name-returning variants such as
+					 * CURRENT_USER have "C" collation, and grouping or sorting
+					 * on the constant takes the collation from it.
+					 */
 					return (Node *) evaluate_expr((Expr *) svf,
 												  svf->type,
 												  svf->typmod,
-												  InvalidOid);
+												  exprCollation((Node *) svf));
 				}
 
 				if (context->estimate)

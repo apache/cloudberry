@@ -1555,6 +1555,25 @@ commit;
 
 drop table  t1, t2, t3, t4, t5, t6;
 
+-- Cloudberry: CURRENT_USER and friends are folded to constants before dispatch.
+-- The constant must keep the "C" collation of type name, or grouping and
+-- sorting on it fails with "could not determine which collation to use".
+create table svf_collation (id int, n name) distributed by (id);
+insert into svf_collation select i, 'n' || i from generate_series(1, 30) i;
+select distinct current_schema from svf_collation;
+select current_schema, count(*) from svf_collation group by current_schema;
+-- The other variants depend on the environment, so do not print them.
+select u = current_user as matches from (select distinct current_user as u from svf_collation) s;
+select count(*) from (
+  select current_user, session_user, user, current_role, current_catalog, current_schema
+  from svf_collation group by 1, 2, 3, 4, 5, 6) s;
+select count(distinct current_user) from svf_collation;
+select id from svf_collation order by current_user, id limit 3;
+select max(r) from (select row_number() over (partition by current_user order by id) as r from svf_collation) s;
+-- GPORCA must not reject the constant as having a non-default collation.
+explain (costs off) select * from svf_collation where n = current_schema;
+drop table svf_collation;
+
 -- CLEANUP
 set client_min_messages='warning';
 drop schema bfv_aggregate cascade;
