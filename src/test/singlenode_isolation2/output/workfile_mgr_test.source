@@ -78,6 +78,13 @@ CREATE
  f                    
 (2 rows)
 
+1: select gp_workfile_mgr_test('workfile_size_test', 0);
+ gp_workfile_mgr_test 
+----------------------
+ t                    
+ t                    
+(2 rows)
+
 -- test will fail when the workset exceeds gp_workfile_max_entries, the workset will be released at the end of transaction.
 1: select gp_workfile_mgr_test('workfile_fill_sharedcache', 0);
 ERROR:  could not create workfile manager entry: exceeded number of concurrent spilling queries

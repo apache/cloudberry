@@ -70,7 +70,6 @@ static Node *transformJoinUsingClause(ParseState *pstate,
 									  List *leftVars, List *rightVars);
 static Node *transformJoinOnClause(ParseState *pstate, JoinExpr *j,
 								   List *namespace);
-static ParseNamespaceItem *transformTableEntry(ParseState *pstate, RangeVar *r);
 static ParseNamespaceItem *transformRangeSubselect(ParseState *pstate,
 												   RangeSubselect *r);
 static ParseNamespaceItem *transformRangeFunction(ParseState *pstate,
@@ -536,16 +535,6 @@ transformJoinOnClause(ParseState *pstate, JoinExpr *j, List *namespace)
 	pstate->p_namespace = save_namespace;
 
 	return result;
-}
-
-/*
- * transformTableEntry --- transform a RangeVar (simple relation reference)
- */
-static ParseNamespaceItem *
-transformTableEntry(ParseState *pstate, RangeVar *r)
-{
-	/* addRangeTableEntry does all the work */
-	return addRangeTableEntry(pstate, r, r->alias, r->inh, true);
 }
 
 /*
@@ -1284,9 +1273,14 @@ transformFromClauseItem(ParseState *pstate, Node *n,
 		/* Check if it's a CTE or tuplestore reference */
 		nsitem = getNSItemForSpecialRelationTypes(pstate, rv);
 
-		/* if not found above, must be a table reference */
 		if (!nsitem)
-			nsitem = transformTableEntry(pstate, rv);
+		{
+			Node	   *replacement = NULL;
+
+			nsitem = addRangeTableEntryForFrom(pstate, rv, &replacement);
+			if (!nsitem)
+				return transformFromClauseItem(pstate, replacement, top_nsitem, namespace);
+		}
 
 		*top_nsitem = nsitem;
 		*namespace = list_make1(nsitem);

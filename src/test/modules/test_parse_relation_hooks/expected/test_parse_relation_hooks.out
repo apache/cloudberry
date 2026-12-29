@@ -1,0 +1,208 @@
+LOAD 'test_parse_relation_hooks';
+CREATE FUNCTION test_set_provider(use_other boolean, enabled boolean)
+RETURNS void AS '$libdir/test_parse_relation_hooks', 'test_set_provider'
+LANGUAGE C STRICT;
+CREATE FUNCTION test_parse_enr(text)
+RETURNS boolean AS '$libdir/test_parse_relation_hooks', 'test_parse_enr'
+LANGUAGE C STRICT;
+CREATE TABLE public.pr_shared(i int) DISTRIBUTED BY (i);
+CREATE TABLE public.pr_read(i int) DISTRIBUTED BY (i);
+CREATE TABLE public.pr_other(i int) DISTRIBUTED BY (i);
+INSERT INTO public.pr_shared VALUES (1);
+INSERT INTO public.pr_read VALUES (2);
+INSERT INTO public.pr_other VALUES (3);
+-- An invalid callback cannot detach the node being traversed.
+SELECT * FROM pr_unregister;
+ERROR:  cannot change relation providers during name resolution
+LINE 1: SELECT * FROM pr_unregister;
+                      ^
+-- The same callback would throw if a catalog hit reached it.
+CREATE TABLE public.pr_unregister(i int) DISTRIBUTED BY (i);
+INSERT INTO pr_unregister VALUES (7);
+SELECT i FROM pr_unregister;
+ i 
+---
+ 7
+(1 row)
+
+SELECT i FROM pr_unregister FOR UPDATE;
+ i 
+---
+ 7
+(1 row)
+
+DROP TABLE public.pr_unregister;
+-- A catalog relation wins. Dropping it exposes the first provider.
+PREPARE pr_plan AS SELECT * FROM pr_shared ORDER BY i;
+EXECUTE pr_plan;
+ i 
+---
+ 1
+(1 row)
+
+INSERT INTO pr_shared VALUES (10);
+EXECUTE pr_plan;
+ i  
+----
+  1
+ 10
+(2 rows)
+
+SELECT * FROM gp_dist_random('pr_shared') ORDER BY i;
+ i  
+----
+  1
+ 10
+(2 rows)
+
+DROP TABLE public.pr_shared;
+EXECUTE pr_plan;
+ i 
+---
+ 2
+(1 row)
+
+-- The newest provider wins. A CTE cannot make the target writable.
+SELECT test_set_provider(true, true);
+ test_set_provider 
+-------------------
+ 
+(1 row)
+
+EXECUTE pr_plan;
+ i 
+---
+ 3
+(1 row)
+
+WITH pr_shared AS (SELECT 4 AS i)
+INSERT INTO pr_shared SELECT i FROM pr_shared;
+ERROR:  relation "pr_shared" does not exist
+LINE 2: INSERT INTO pr_shared SELECT i FROM pr_shared;
+                    ^
+EXECUTE pr_plan;
+ i 
+---
+ 3
+(1 row)
+
+WITH pr_shared AS (SELECT 5 AS i) SELECT * FROM pr_shared;
+ i 
+---
+ 5
+(1 row)
+
+SELECT test_parse_enr('SELECT * FROM pr_shared') AS enr_wins;
+ enr_wins 
+----------
+ t
+(1 row)
+
+SELECT test_parse_enr('INSERT INTO pr_shared VALUES (11)');
+ERROR:  relation "pr_shared" cannot be the target of a modifying statement
+SELECT test_parse_enr('DELETE FROM pr_shared');
+ERROR:  relation "pr_shared" cannot be the target of a modifying statement
+SELECT * FROM gp_dist_random('pr_probe');
+ERROR:  relation "pr_probe" does not exist
+LINE 1: SELECT * FROM gp_dist_random('pr_probe');
+                                     ^
+INSERT INTO pr_probe VALUES (91);
+ERROR:  relation "pr_probe" does not exist
+LINE 1: INSERT INTO pr_probe VALUES (91);
+                    ^
+UPDATE pr_probe SET i = 12;
+ERROR:  relation "pr_probe" does not exist
+LINE 1: UPDATE pr_probe SET i = 12;
+               ^
+DELETE FROM pr_probe;
+ERROR:  relation "pr_probe" does not exist
+LINE 1: DELETE FROM pr_probe;
+                    ^
+SELECT * FROM gp_dist_random('public.pr_read');
+ i 
+---
+ 2
+(1 row)
+
+-- The first provider takes precedence again but declines pr_alternate.
+SELECT test_set_provider(false, false);
+ test_set_provider 
+-------------------
+ 
+(1 row)
+
+SELECT test_set_provider(false, true);
+ test_set_provider 
+-------------------
+ 
+(1 row)
+
+EXECUTE pr_plan;
+ i 
+---
+ 2
+(1 row)
+
+INSERT INTO pr_shared VALUES (12);
+ERROR:  relation "pr_shared" does not exist
+LINE 1: INSERT INTO pr_shared VALUES (12);
+                    ^
+INSERT INTO pr_alternate VALUES (6);
+ERROR:  relation "pr_alternate" does not exist
+LINE 1: INSERT INTO pr_alternate VALUES (6);
+                    ^
+SELECT pr_alternate.i FROM pr_alternate ORDER BY i;
+ i 
+---
+ 3
+(1 row)
+
+UPDATE pr_shared SET i = 13;
+ERROR:  relation "pr_shared" does not exist
+LINE 1: UPDATE pr_shared SET i = 13;
+               ^
+DELETE FROM pr_shared;
+ERROR:  relation "pr_shared" does not exist
+LINE 1: DELETE FROM pr_shared;
+                    ^
+MERGE INTO pr_shared p USING public.pr_read r ON p.i = r.i
+  WHEN MATCHED THEN DELETE;
+ERROR:  relation "pr_shared" does not exist
+LINE 1: MERGE INTO pr_shared p USING public.pr_read r ON p.i = r.i
+                   ^
+SELECT * FROM public.pr_read;
+ i 
+---
+ 2
+(1 row)
+
+SELECT * FROM public.pr_other ORDER BY i;
+ i 
+---
+ 3
+(1 row)
+
+-- Both remove operations must invalidate the name in the prepared query.
+SELECT test_set_provider(false, false);
+ test_set_provider 
+-------------------
+ 
+(1 row)
+
+EXECUTE pr_plan;
+ i 
+---
+ 3
+(1 row)
+
+SELECT test_set_provider(true, false);
+ test_set_provider 
+-------------------
+ 
+(1 row)
+
+EXECUTE pr_plan;
+ERROR:  relation "pr_shared" does not exist
+DEALLOCATE pr_plan;
+DROP TABLE public.pr_read, public.pr_other;
+DROP FUNCTION test_set_provider(boolean, boolean), test_parse_enr(text);

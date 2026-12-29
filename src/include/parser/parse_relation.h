@@ -14,7 +14,39 @@
 #ifndef PARSE_RELATION_H
 #define PARSE_RELATION_H
 
+#include "lib/ilist.h"
 #include "parser/parse_node.h"
+
+/*
+ * Relation providers belong to a backend, so the same session names work in
+ * ordinary queries, SPI and other callers with independent ParseStates.
+ * Register a zero-initialized, backend-lifetime structure.  The most recent
+ * registration gets the first chance at each name.  Do not change the
+ * registry from a callback, delegate, or modify the input tree.
+ *
+ * resolveFrom runs only for a plain FROM item after local CTEs, ENRs and
+ * catalog lookup have all failed to resolve the name. The output
+ * pointer is always non-NULL. Return false to decline or supply a fresh
+ * raw FROM item and return true. Avoid cycles as the replacement is
+ * analyzed recursively. DML targets and gp_dist_random use catalog lookup.
+ *
+ * Honor explicit schema names and privileges. Invalidate cached queries
+ * when provider bindings change, including on rollback. A new catalog
+ * relation can also supersede a previously resolved provider reference.
+ */
+typedef struct ParseRelationHooks
+{
+	dlist_node	node;
+	bool		(*resolveFrom) (ParseState *pstate, const RangeVar *rv,
+								  Node **replacement);
+} ParseRelationHooks;
+
+/* Check the structure size before accessing any fields. */
+#define register_parse_relation_hooks(hooks) \
+	RegisterParseRelationHooks((hooks), sizeof(ParseRelationHooks))
+
+extern void RegisterParseRelationHooks(ParseRelationHooks *hooks, Size size);
+extern void unregister_parse_relation_hooks(ParseRelationHooks *hooks);
 
 #define ERRMSG_GP_WITH_COLUMNS_MISMATCH \
 	"specified number of columns in WITH query \"%s\" must not " \
@@ -53,6 +85,9 @@ extern ParseNamespaceItem *addRangeTableEntry(ParseState *pstate,
 											  Alias *alias,
 											  bool inh,
 											  bool inFromCl);
+extern ParseNamespaceItem *addRangeTableEntryForFrom(ParseState *pstate,
+													 RangeVar *relation,
+													 Node **replacement);
 extern ParseNamespaceItem *addRangeTableEntryForRelation(ParseState *pstate,
 														 Relation rel,
 														 int lockmode,
