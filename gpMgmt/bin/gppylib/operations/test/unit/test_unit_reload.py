@@ -27,6 +27,19 @@ class GpReloadTestCase(unittest.TestCase):
         if self.reload.table_file and os.path.exists(self.reload.table_file):
             os.remove(self.reload.table_file)
 
+    @patch('gppylib.operations.reload.dbconn.query')
+    @patch('gppylib.operations.reload.dbconn.connect')
+    def test_partition_query_failure_preserves_error(self, connect, query):
+        self.reload.parent_partition_map[('a', 'child')] = ('a', 'root')
+        error = RuntimeError('partition lookup failed')
+        query.side_effect = error
+
+        with self.assertRaises(RuntimeError) as raised:
+            self.reload.validate_mid_level_partitions('a', 'child')
+
+        self.assertIs(raised.exception, error)
+        connect.return_value.close.assert_called_once_with()
+
     def test_validate_options_table_file_not_specified(self):
         self.reload.table_file = None
         with self.assertRaisesRegex(ExceptionNoStackTraceNeeded, 'Please specify table file'):

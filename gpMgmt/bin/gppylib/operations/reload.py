@@ -72,6 +72,7 @@ class GpReload:
                                    """ SELECT isleaf from pg_partition_tree('%s.%s') """ % (schema_name, table_name))
             except Exception as e:
                 logger.debug('Unable to get the partition information for table %s: (%s)' % (table_name, str(e)))
+                raise
 
             for isleaf in res.fetchall():
                 if not isleaf[0]:
