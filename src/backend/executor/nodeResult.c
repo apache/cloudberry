@@ -305,7 +305,8 @@ ExecInitResult(Result *node, EState *estate, int eflags)
 
 		resstate->hashFilter = makeCdbHash(currentSlice->planNumSegments,
 										   node->numHashFilterCols,
-										   node->hashFilterFuncs);
+										   node->hashFilterFuncs,
+										   node->hashFilterCollations);
 	}
 
 	if (!IsResManagerMemoryPolicyNone()

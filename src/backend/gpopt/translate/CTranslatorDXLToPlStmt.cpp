@@ -2636,8 +2636,20 @@ CTranslatorDXLToPlStmt::TranslateDXLMotion(
 		}
 
 
+		// Orca does not plan a key with a nondeterministic collation, so the
+		// collation of the expression hashes the same as the one the key is
+		// compared under
+		Oid *hashCollations =
+			(Oid *) gpdb::GPDBAlloc(numHashExprs * sizeof(Oid));
+		i = 0;
+		foreach (lc, hash_expr_list)
+		{
+			hashCollations[i++] = gpdb::ExprCollation((Node *) lfirst(lc));
+		}
+
 		motion->hashExprs = hash_expr_list;
 		motion->hashFuncs = hashFuncs;
+		motion->hashCollations = hashCollations;
 	}
 
 	// cleanup
@@ -2761,6 +2773,8 @@ CTranslatorDXLToPlStmt::TranslateDXLRedistributeMotionToResultHashFilters(
 		result->hashFilterColIdx =
 			(AttrNumber *) gpdb::GPDBAlloc(length * sizeof(AttrNumber));
 		result->hashFilterFuncs = (Oid *) gpdb::GPDBAlloc(length * sizeof(Oid));
+		result->hashFilterCollations =
+			(Oid *) gpdb::GPDBAlloc(length * sizeof(Oid));
 
 		for (ULONG ul = 0; ul < length; ul++)
 		{
@@ -2809,6 +2823,10 @@ CTranslatorDXLToPlStmt::TranslateDXLRedistributeMotionToResultHashFilters(
 			result->hashFilterFuncs[ul] =
 				m_dxl_to_plstmt_context->GetDistributionHashFuncForType(
 					gpdb::ExprType((Node *) target_entry->expr));
+			// this filter stands in for a Redistribute Motion, which hashes
+			// each key with the collation of its expression
+			result->hashFilterCollations[ul] =
+				gpdb::ExprCollation((Node *) target_entry->expr);
 		}
 	}
 	else

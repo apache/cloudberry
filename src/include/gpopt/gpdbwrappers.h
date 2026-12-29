@@ -246,6 +246,9 @@ int32 ExprTypeMod(Node *expr);
 // expression collation
 Oid ExprCollation(Node *expr);
 
+// is the collation deterministic
+bool IsCollationDeterministic(Oid collation);
+
 // expression collation - GPDB_91_MERGE_FIXME
 Oid TypeCollation(Oid type);
 

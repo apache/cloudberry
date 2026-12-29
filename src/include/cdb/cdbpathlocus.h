@@ -376,7 +376,8 @@ extern void cdbpathlocus_get_distkey_exprs(CdbPathLocus locus,
 							   Bitmapset *relids,
 							   List *targetlist,
 							   List **exprs_p,
-							   List **opfamilies_p);
+							   List **opfamilies_p,
+							   List **collations_p);
 
 /*
  * cdbpathlocus_pull_above_projection

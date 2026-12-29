@@ -551,6 +551,25 @@ CTranslatorRelcacheToDXL::RetrieveRel(CMemoryPool *mp, CMDAccessor *md_accessor,
 	// get distribution columns
 	if (IMDRelation::EreldistrHash == dist)
 	{
+		// Rows are sent to segments by hashing each key with the collation of
+		// its column. Orca does not carry the collation of a column, so it
+		// cannot hash a key whose collation is nondeterministic - fall back
+		for (int i = 0; i < gp_policy->nattrs; i++)
+		{
+			Oid collation =
+				TupleDescAttr(rel->rd_att, gp_policy->attrs[i] - 1)
+					->attcollation;
+
+			if (OidIsValid(collation) &&
+				!gpdb::IsCollationDeterministic(collation))
+			{
+				GPOS_RAISE(
+					gpdxl::ExmaMD, gpdxl::ExmiMDObjUnsupported,
+					GPOS_WSZ_LIT(
+						"Distribution key with a nondeterministic collation"));
+			}
+		}
+
 		distr_cols =
 			RetrieveRelDistributionCols(mp, gp_policy, mdcol_array, max_cols);
 		distr_op_families = RetrieveRelDistributionOpFamilies(mp, gp_policy);

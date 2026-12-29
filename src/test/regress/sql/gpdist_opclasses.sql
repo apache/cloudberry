@@ -203,3 +203,52 @@ CREATE TABLE dist_by_point4(p point) DISTRIBUTED BY (p point_hash_ops);
 
 ALTER TABLE dist_by_point4 SET DISTRIBUTED RANDOMLY;
 ALTER TABLE dist_by_point4 SET DISTRIBUTED BY (p point_hash_ops);
+
+--
+-- A row is sent to a segment by hashing its distribution key with the
+-- collation of the key, so values that a nondeterministic collation holds
+-- equal are stored on one segment, redistributed to one segment and looked
+-- up on one segment.
+--
+CREATE COLLATION dist_case_insensitive (provider = icu, locale = 'und-u-ks-level2', deterministic = false);
+CREATE TABLE dist_ci_key (id int, n text COLLATE dist_case_insensitive) DISTRIBUTED BY (n);
+CREATE TABLE dist_ci_other (id int, n text COLLATE dist_case_insensitive) DISTRIBUTED BY (id);
+INSERT INTO dist_ci_other
+  SELECT g, (ARRAY['ab','AB','aB','Ab','hello','HELLO','Hello','hELLO'])[g % 8 + 1]
+  FROM generate_series(1, 80) g;
+INSERT INTO dist_ci_key SELECT * FROM dist_ci_other;
+
+-- every spelling of a key is stored on the same segment
+SELECT count(DISTINCT gp_segment_id) AS segments, count(*) FROM dist_ci_key GROUP BY n ORDER BY 2;
+-- grouping, distinct and join on a column the table is not distributed by
+SELECT count(*) FROM dist_ci_other GROUP BY n ORDER BY 1;
+SELECT count(DISTINCT n) FROM dist_ci_other;
+SELECT count(*) FROM dist_ci_other a JOIN dist_ci_other b ON a.n = b.n;
+SELECT count(*) FROM dist_ci_key a JOIN dist_ci_other b ON a.n = b.n;
+-- a lookup by key is sent to one segment, and finds every spelling there
+EXPLAIN (COSTS OFF) SELECT count(*) FROM dist_ci_key WHERE n = 'AB';
+SELECT count(*) FROM dist_ci_key WHERE n = 'AB';
+
+-- rows written one at a time, several at a time and by COPY go to that
+-- segment too, although the values carry the default collation
+INSERT INTO dist_ci_key VALUES (1001, 'aB');
+INSERT INTO dist_ci_key VALUES (1002, 'Ab'), (1003, 'AB'), (1004, 'aB');
+COPY dist_ci_key FROM stdin;
+1005	Ab
+1006	hELLo
+\.
+-- so does a row whose key is updated
+UPDATE dist_ci_key SET n = 'HeLLo' WHERE id = 1001;
+SELECT count(*) FROM dist_ci_key WHERE n = 'ab';
+SELECT count(*) FROM dist_ci_key WHERE n = 'hello';
+SELECT count(DISTINCT gp_segment_id) AS segments, count(*) FROM dist_ci_key GROUP BY n ORDER BY 2;
+
+-- rows from a column with another collation are redistributed, even when
+-- that column is the distribution key of its table
+CREATE TABLE dist_default_key (id int, n text) DISTRIBUTED BY (n);
+INSERT INTO dist_default_key VALUES (2001, 'ab'), (2002, 'Ab'), (2003, 'aB'), (2004, 'AB');
+INSERT INTO dist_ci_key SELECT * FROM dist_default_key;
+SELECT count(DISTINCT gp_segment_id) AS segments, count(*) FROM dist_ci_key GROUP BY n ORDER BY 2;
+
+DROP TABLE dist_ci_key, dist_ci_other, dist_default_key;
+DROP COLLATION dist_case_insensitive;
