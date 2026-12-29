@@ -67,6 +67,8 @@ language plpgsql volatile execute on all segments;
 
 1: select gp_workfile_mgr_test('atomic_test', 0);
 
+1: select gp_workfile_mgr_test('workfile_size_test', 0);
+
 -- test will fail when the workset exceeds gp_workfile_max_entries, the workset will be released at the end of transaction.
 1: select gp_workfile_mgr_test('workfile_fill_sharedcache', 0);
 1: select segid, count(*) from gp_workfile_mgr_cache_entries() group by segid order by segid;
