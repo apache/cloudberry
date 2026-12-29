@@ -1129,7 +1129,7 @@ AtSubAbort_Portals(SubTransactionId mySubid,
 		// GPDB_90_MERGE_FIXME: Not in READY portals. See comment in AtAbort_Portals.
 		if (portal->status == PORTAL_NEW ||
 			portal->status == PORTAL_DEFINED ||
-			portal->status == PORTAL_READY ||
+			//portal->status == PORTAL_READY ||
 			portal->status == PORTAL_ACTIVE)
 			MarkPortalFailed(portal);
 
