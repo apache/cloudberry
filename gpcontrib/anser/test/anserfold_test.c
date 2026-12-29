@@ -252,7 +252,8 @@ errfinish(const char *filename, int lineno, const char *funcname)
 {
 }
 
-void
+int
 errmsg_internal(const char *fmt,...)
 {
+	return 0;
 }
