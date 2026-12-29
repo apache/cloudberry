@@ -196,6 +196,7 @@ test: stats
 
 # orca parallel
 test: orca_parallel
+test: orca_semijoin_gb_key
 
 # test of tag
 test: tag
