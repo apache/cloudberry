@@ -393,8 +393,10 @@ CheckMyDatabase(const char *name, bool am_superuser, bool override_allow_connect
 	 * These checks are not enforced when in standalone mode, so that there is
 	 * a way to recover from disabling all access to all databases, for
 	 * example "UPDATE pg_database SET datallowconn = false;".
+	 *
+	 * We do not enforce them for login monitor worker processes either.
 	 */
-	if (IsUnderPostmaster)
+	if (IsUnderPostmaster && !IsLoginMonitorWorkerProcess())
 	{
 		/*
 		 * Check that the database is currently allowing connections.
