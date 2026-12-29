@@ -409,9 +409,13 @@ cdbpath_create_motion_path(PlannerInfo *root,
 	/* Output from a single process to be distributed over a gang? */
 	else if (CdbPathLocus_IsBottleneck(subpath->locus))
 	{
-		/* Must be bottleneck-->partitioned or bottleneck-->replicated */
+		/*
+		 * Must be bottleneck-->partitioned, bottleneck-->replicated or
+		 * bottleneck-->replicated workers
+		 */
 		if (!CdbPathLocus_IsPartitioned(locus) &&
-			!CdbPathLocus_IsReplicated(locus))
+			!CdbPathLocus_IsReplicated(locus) &&
+			!CdbPathLocus_IsReplicatedWorkers(locus))
 			goto invalid_motion_request;
 
 		/* Fail if caller disallows motion. */
@@ -3065,6 +3069,32 @@ can_elide_explicit_motion(PlannerInfo *root, Index rti, Path *subpath,
 }
 
 /*
+ * replicate_single_for_parallel_join
+ *
+ * Decide how to broadcast a SingleQE rel to the segments of a partitioned rel
+ * in a parallel join.
+ *
+ * With a shared hash table, the workers of a segment cooperate on one join, so
+ * each segment must receive exactly one copy of the rel, strewn on its workers.
+ * If every worker got a full copy, the rows would be inserted into (or would
+ * probe) the shared hash table once per worker, producing duplicate results.
+ * Without a shared hash table, every worker needs its own full copy.
+ */
+static void
+replicate_single_for_parallel_join(CdbpathMfjRel *single, CdbpathMfjRel *other,
+								   bool parallel_aware)
+{
+	if (parallel_aware && CdbPathLocus_NumParallelWorkers(other->locus) > 1)
+		CdbPathLocus_MakeReplicatedWorkers(&single->move_to,
+										   CdbPathLocus_NumSegments(other->locus),
+										   other->path->parallel_workers);
+	else
+		CdbPathLocus_MakeReplicated(&single->move_to,
+									CdbPathLocus_NumSegments(other->locus),
+									single->path->parallel_workers);
+}
+
+/*
  * cdbpath_motion_for_parallel_join
  * Sibling of cdbpath_motion_for_join in parallel mode.
  * Separate with non-parallel functions as the logic of parallel join is quite different:
@@ -3575,13 +3605,10 @@ cdbpath_motion_for_parallel_join(PlannerInfo *root,
 								 CdbPathLocus_NumSegments(single->move_to));
 			}
 			/* Replicate single rel if cheaper than redistributing both rels. */
-			/* CBDB_PARALLEL_FIXME: Should move to ReplicatedWorkers if parallel_aware */
 			else if (single->ok_to_replicate &&
 					 (single->bytes * CdbPathLocus_NumSegments(other->locus) <
 					  single->bytes + other->bytes))
-					CdbPathLocus_MakeReplicated(&single->move_to,
-											CdbPathLocus_NumSegments(other->locus),
-											single->path->parallel_workers);
+				replicate_single_for_parallel_join(single, other, parallel_aware);
 			/*
 			 * Redistribute both rels on equijoin cols.
 			 *
@@ -3601,14 +3628,11 @@ cdbpath_motion_for_parallel_join(PlannerInfo *root,
 				/* ok */
 			}
 			/* Broadcast single rel for below cases. */
-			/* CBDB_PARALLEL_FIXME: Should move to ReplicatedWorkers if parallel_aware */
 			else if (single->ok_to_replicate &&
 					 (other_immovable ||
 					  single->bytes < other->bytes ||
 					  other->has_wts))
-				CdbPathLocus_MakeReplicated(&single->move_to,
-											CdbPathLocus_NumSegments(other->locus),
-											single->path->parallel_workers);
+				replicate_single_for_parallel_join(single, other, parallel_aware);
 			/* Last resort: If possible, move all partitions of other rel to single QE. */
 			else if (!other_immovable)
 				other->move_to = single->locus;
@@ -3743,10 +3767,7 @@ cdbpath_motion_for_parallel_join(PlannerInfo *root,
 			else if (single->ok_to_replicate &&
 					 (single->bytes * CdbPathLocus_NumSegments(other->locus) <
 					  single->bytes + other->bytes))
-				/* CBDB_PARALLEL_FIXME: make ReplicatedWorkers when parallel-aware */
-				CdbPathLocus_MakeReplicated(&single->move_to,
-										CdbPathLocus_NumSegments(other->locus),
-										single->path->parallel_workers);
+				replicate_single_for_parallel_join(single, other, parallel_aware);
 			/*
 			 * Redistribute both rels on equijoin cols.
 			 *
@@ -3770,10 +3791,7 @@ cdbpath_motion_for_parallel_join(PlannerInfo *root,
 					 (other_immovable ||
 					  single->bytes < other->bytes ||
 					  other->has_wts))
-				/* CBDB_PARALLEL_FIXME: make ReplicatedWorkers when parallel-aware */
-				CdbPathLocus_MakeReplicated(&single->move_to,
-											CdbPathLocus_NumSegments(other->locus),
-											single->path->parallel_workers);
+				replicate_single_for_parallel_join(single, other, parallel_aware);
 			/* Last resort: If possible, move all partitions of other rel to single QE. */
 			else if (!other_immovable)
 				other->move_to = single->locus;

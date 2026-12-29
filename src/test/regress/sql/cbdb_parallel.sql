@@ -1321,6 +1321,34 @@ create table rt_limit_ctas as select x from rt_limit order by x limit 50 distrib
 select count(*), count(distinct x), min(x), max(x) from rt_limit_ctas;
 abort;
 
+--
+-- Parallel Hash Join between a partitioned rel and a SingleQE rel. The workers
+-- of a segment share one hash table, so the SingleQE rel must be sent once per
+-- segment (Broadcast Workers Motion), not once per worker; otherwise we get
+-- duplicate rows.
+--
+begin;
+create table phj_single_t1(i int, j int) using heap distributed by (i);
+create table phj_single_t2(i int) using heap distributed by (i);
+create table phj_single_t3(i int, j int) using heap distributed by (i);
+insert into phj_single_t1 values (1, 1);
+insert into phj_single_t2 values (1);
+insert into phj_single_t3 values (1, 1);
+set local optimizer = off;
+set local min_parallel_table_scan_size = 0;
+set local enable_parallel = on;
+explain (costs off)
+select t1.i, t2.i, t3.i from phj_single_t1 t1, phj_single_t2 t2, phj_single_t3 t3
+where exists (select 1 from phj_single_t3 x where x.j = t1.j);
+select t1.i, t2.i, t3.i from phj_single_t1 t1, phj_single_t2 t2, phj_single_t3 t3
+where exists (select 1 from phj_single_t3 x where x.j = t1.j);
+select t1.i, t2.i, t3.i from phj_single_t1 t1, phj_single_t2 t2, phj_single_t3 t3
+where t1.j in (select x.j from phj_single_t3 x);
+set local enable_parallel = off;
+select t1.i, t2.i, t3.i from phj_single_t1 t1, phj_single_t2 t2, phj_single_t3 t3
+where exists (select 1 from phj_single_t3 x where x.j = t1.j);
+abort;
+
 -- start_ignore
 drop schema test_parallel cascade;
 -- end_ignore
