@@ -1003,12 +1003,12 @@ HandleFaultMessage(const char* msg)
 
 #ifdef USE_INTERNAL_FTS
 	int skipFtsProbe;
-	if (sscanf(msg, "faultname=%s type=%s ddl=%s db=%s table=%s modulename=%s "
+	if (sscanf(msg, "faultname=%63s type=%63s ddl=%63s db=%63s table=%63s modulename=%63s "
 			   "start=%d end=%d extra=%d sid=%d skipftsprobe=%d",
 			   name, type, ddl, db, table, faultInjectModuleName, &start, &end, &extra, &sid, &skipFtsProbe) != 11)
 		elog(ERROR, "invalid fault message: %s", msg);
 #else 
-	if (sscanf(msg, "faultname=%s type=%s ddl=%s db=%s table=%s modulename=%s "
+	if (sscanf(msg, "faultname=%63s type=%63s ddl=%63s db=%63s table=%63s modulename=%63s "
 			   "start=%d end=%d extra=%d sid=%d",
 			   name, type, ddl, db, table, faultInjectModuleName, &start, &end, &extra, &sid) != 10)
 		elog(ERROR, "invalid fault message: %s", msg);

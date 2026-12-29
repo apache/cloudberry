@@ -453,7 +453,7 @@ HandleFtsMessage(const char* query_string)
 	char message_type[FTS_MSG_MAX_LEN];
 	int error_level;
 
-	if (sscanf(query_string, FTS_MSG_FORMAT,
+	if (sscanf(query_string, FTS_MSG_FORMAT_SAFE,
 			   message_type, &dbid, &contid) != 3)
 	{
 		ereport(ERROR,
