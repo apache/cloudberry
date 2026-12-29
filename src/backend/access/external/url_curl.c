@@ -1715,6 +1715,17 @@ gp_proto1_read(char *buf, int bufsz, URL_CURL_FILE *file, CopyFromState pstate, 
 				elog(ERROR, "gpfdist error: stream ends suddenly");
 
 			/*
+			 * The declared filename length is stream-supplied; a truncated
+			 * stream makes in.bot overrun the buffer before the memcpy and
+			 * length accounting below.  Reject early like the other
+			 * incomplete-packet paths.
+			 */
+			if (file->in.top - file->in.bot < len)
+				ereport(ERROR,
+						(errcode(ERRCODE_CONNECTION_FAILURE),
+						 errmsg("gpfdist error: truncated filename packet")));
+
+			/*
 			 * If SREH is used we now update it with the actual file that the
 			 * gpfdist server is reading. This is because SREH (or the client
 			 * in general) doesn't know which file gpfdist is reading, since
@@ -1744,6 +1755,12 @@ gp_proto1_read(char *buf, int bufsz, URL_CURL_FILE *file, CopyFromState pstate, 
 			if (-1 == fill_buffer(file, len))
 				elog(ERROR, "gpfdist error: stream ends suddenly");
 
+			/* same truncated-stream check for the offset frame */
+			if (file->in.top - file->in.bot < len)
+				ereport(ERROR,
+						(errcode(ERRCODE_CONNECTION_FAILURE),
+						 errmsg("gpfdist error: truncated offset packet")));
+
 			file->in.bot += 8;
 			Assert(file->in.bot <= file->in.top);
 			continue;
@@ -1759,6 +1776,12 @@ gp_proto1_read(char *buf, int bufsz, URL_CURL_FILE *file, CopyFromState pstate, 
 
 			if (-1 == fill_buffer(file, len))
 				elog(ERROR, "gpfdist error: stream ends suddenly");
+
+			/* same truncated-stream check for the line-number frame */
+			if (file->in.top - file->in.bot < len)
+				ereport(ERROR,
+						(errcode(ERRCODE_CONNECTION_FAILURE),
+						 errmsg("gpfdist error: truncated line-number packet")));
 
 			/*
 			 * update the line number of the first line we're about to get from
