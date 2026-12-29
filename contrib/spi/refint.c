@@ -490,7 +490,7 @@ check_foreign_key(PG_FUNCTION_ARGS)
 
 		relname = args[0];
 
-		ret = SPI_execp(splan[r], kvals, NULL, tcount);
+		ret = SPI_execp(splan[r], kvals, NULL, (int64) tcount);
 		/* we have no NULLs - so we pass   ^^^^  here */
 
 		if (ret < 0)
