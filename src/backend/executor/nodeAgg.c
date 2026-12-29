@@ -5254,11 +5254,13 @@ agg_hash_explain_extra_message(AggState *aggstate)
 		appendStringInfo(hbuf,
 				"; chain length %.1f avg, %d max;"
 				" using " INT64_FORMAT " of " INT64_FORMAT " buckets;"
-				" total " INT64_FORMAT " expansions.\n",
+				" total " INT64_FORMAT " expansions.",
 				(double)sum_chain_length_total / sum_chain_count,
 				chain_length_max,
 				sum_bucket_used,
 				sum_bucket_total,
 				sum_num_expansions);
 	}
+
+	appendStringInfoChar(hbuf, '\n');
 }
