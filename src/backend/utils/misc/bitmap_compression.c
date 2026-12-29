@@ -112,9 +112,25 @@ BitmapDecompress_Decompress(BitmapDecompressState *state,
 
 	if (state->compressionType == BITMAP_COMPRESSION_TYPE_NO)
 	{
-		memcpy(bitmap,
-				Bitstream_GetAlignedData(&state->bitstream, 16), 
-				state->blockCount * sizeof(uint32));
+		unsigned char *data;
+		int			available;
+
+		/*
+		 * The stream must actually contain the blocks its header
+		 * declares: blockCount is read from the stream itself, so it
+		 * cannot be trusted against the remaining bytes without a
+		 * check.
+		 */
+		data = Bitstream_GetAlignedData(&state->bitstream, 16);
+		available = state->bitstream.dataSize - state->bitstream.byteOffset;
+
+		if (state->blockCount * (int) sizeof(uint32) > available)
+			elog(ERROR, "bitmap decompression stream too short: "
+				 "block count %d needs %d bytes, %d available",
+				 state->blockCount,
+				 state->blockCount * (int) sizeof(uint32), available);
+
+		memcpy(bitmap, data, state->blockCount * sizeof(uint32));
 	}
 	else if (state->compressionType == BITMAP_COMPRESSION_TYPE_DEFAULT)
 	{
