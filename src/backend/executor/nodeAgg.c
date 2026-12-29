@@ -2067,6 +2067,12 @@ hash_agg_update_metrics(AggState *aggstate, bool from_tape, int npartitions)
 			aggstate->hash_disk_used = disk_used;
 	}
 
+	/* the node and PG parallel worker summaries report peaks across all rescans */
+	aggstate->hash_disk_peak =
+		Max(aggstate->hash_disk_peak, aggstate->hash_disk_used);
+	aggstate->hash_batches_peak =
+		Max(aggstate->hash_batches_peak, aggstate->hash_batches_used);
+
 	/* update hashentrysize estimate based on contents */
 	/*
 	 * Greenplum doesn't use hashentrysize in the instrumentation, it will
@@ -3926,8 +3932,6 @@ ExecInitAgg(Agg *node, EState *estate, int eflags)
 
 		aggstate->table_filled = false;
 
-		/* Initialize this to 1, meaning nothing spilled, yet */
-		aggstate->hash_batches_used = 1;
 	}
 
 	/*
@@ -4631,8 +4635,8 @@ ExecEndAgg(AggState *node)
 
 		Assert(ParallelWorkerNumber <= node->shared_info->num_workers);
 		si = &node->shared_info->sinstrument[ParallelWorkerNumber];
-		si->hash_batches_used = node->hash_batches_used;
-		si->hash_disk_used = node->hash_disk_used;
+		si->hash_batches_used = node->hash_batches_peak;
+		si->hash_disk_used = node->hash_disk_peak;
 		si->hash_mem_peak = node->hash_mem_peak;
 	}
 
@@ -5105,8 +5109,8 @@ ExecEagerFreeAgg(AggState *node)
 
 		Assert(ParallelWorkerNumber <= node->shared_info->num_workers);
 		si = &node->shared_info->sinstrument[ParallelWorkerNumber];
-		si->hash_batches_used = node->hash_batches_used;
-		si->hash_disk_used = node->hash_disk_used;
+		si->hash_batches_used = node->hash_batches_peak;
+		si->hash_disk_used = node->hash_disk_peak;
 		si->hash_mem_peak = node->hash_mem_peak;
 	}
 
