@@ -8,6 +8,8 @@
 --
 CREATE ROLE regress_guc_granted;
 CREATE ROLE regress_guc_other;
+CREATE ROLE regress_guc_noinherit NOINHERIT;
+GRANT regress_guc_granted TO regress_guc_noinherit WITH INHERIT FALSE, SET TRUE;
 
 -- What the segments see
 CREATE FUNCTION regress_guc_on_segments(name text) RETURNS SETOF text
@@ -50,8 +52,7 @@ RESET deadlock_timeout;
 SELECT DISTINCT regress_guc_on_segments('deadlock_timeout') = '2s' AS still_set;
 
 -- Set it before the session has any segment processes.  They then get the
--- value when they start.  (For a superuser-only parameter, that needs a session
--- that a superuser logged in to, like this one.)
+-- value when they start.
 \c -
 SET SESSION AUTHORIZATION regress_guc_granted;
 SET deadlock_timeout = '2s';
@@ -64,6 +65,41 @@ SET SESSION AUTHORIZATION regress_guc_other;
 SET deadlock_timeout = '2s';
 SELECT DISTINCT regress_guc_on_segments('deadlock_timeout') = '2s' AS is_set;
 RESET SESSION AUTHORIZATION;
+
+-- The same when an ordinary role logged in.  Its segment processes start with
+-- only its own privileges.
+ALTER ROLE regress_guc_granted LOGIN;
+ALTER ROLE regress_guc_other LOGIN;
+ALTER ROLE regress_guc_noinherit LOGIN;
+GRANT SET ON PARAMETER pljava_vmoptions TO regress_guc_granted;
+\! echo "local all regress_guc_granted,regress_guc_other,regress_guc_noinherit trust" >> $COORDINATOR_DATA_DIRECTORY/pg_hba.conf
+SELECT pg_reload_conf();
+-- Wait until the server has read the new rule.
+\! for i in $(seq 100); do psql -X -q regression -U regress_guc_noinherit -c '' 2>/dev/null && break; sleep 0.1; done
+\! psql -X regression -U regress_guc_granted -c "SET deadlock_timeout = '2s'" -c "SELECT DISTINCT regress_guc_on_segments('deadlock_timeout')" -c "RESET deadlock_timeout" -c "SELECT DISTINCT regress_guc_on_segments('deadlock_timeout') = '2s' AS still_set"
+
+-- Special characters in the value.  Reading this parameter needs a privilege.
+GRANT pg_read_all_settings TO regress_guc_granted;
+\! psql -X regression -U regress_guc_granted -c "SET pljava_vmoptions = 'a  b\c'" -c "SELECT DISTINCT regress_guc_on_segments('pljava_vmoptions')"
+
+-- A connection option is also the value to RESET to.
+\! PGOPTIONS="$PGOPTIONS -c deadlock_timeout=2s" psql -X regression -U regress_guc_granted -c "SELECT DISTINCT regress_guc_on_segments('deadlock_timeout')" -c "SET deadlock_timeout = '3s'" -c "SELECT DISTINCT regress_guc_on_segments('deadlock_timeout')" -c "RESET deadlock_timeout" -c "SELECT DISTINCT regress_guc_on_segments('deadlock_timeout')"
+\! PGOPTIONS="$PGOPTIONS -c deadlock_timeout=2s" psql -X regression -U regress_guc_granted -c "SET deadlock_timeout = '3s'" -c "SELECT DISTINCT regress_guc_on_segments('deadlock_timeout')" -c "RESET deadlock_timeout" -c "SELECT DISTINCT regress_guc_on_segments('deadlock_timeout')"
+
+-- A role that has the privilege only after SET ROLE.  The value stays after
+-- RESET ROLE.
+\! psql -X regression -U regress_guc_noinherit -c "SET deadlock_timeout = '2s'" -c "SET ROLE regress_guc_granted" -c "SET deadlock_timeout = '2s'" -c "SELECT DISTINCT regress_guc_on_segments('deadlock_timeout')"
+\! psql -X regression -U regress_guc_noinherit -c "SET ROLE regress_guc_granted" -c "SET deadlock_timeout = '2s'" -c "RESET ROLE" -c "SELECT DISTINCT regress_guc_on_segments('deadlock_timeout')"
+
+-- A SECURITY DEFINER function can set it for a role that has no privilege.
+-- New segment processes then keep their own value, but the query must work.
+CREATE FUNCTION regress_guc_set() RETURNS text
+AS $$ SELECT set_config('deadlock_timeout', '2s', false) $$
+LANGUAGE sql SECURITY DEFINER;
+\! psql -X regression -U regress_guc_other -c "SELECT regress_guc_set()" -c "SHOW deadlock_timeout" -c "SELECT count(*) > 0 AS works FROM regress_guc_on_segments('deadlock_timeout')"
+DROP FUNCTION regress_guc_set();
+\! sed -i '/regress_guc_granted/d' $COORDINATOR_DATA_DIRECTORY/pg_hba.conf
+SELECT pg_reload_conf();
 
 --
 -- ALTER SYSTEM
@@ -105,5 +141,7 @@ SELECT * FROM regress_guc_acl_in_sync;
 DROP VIEW regress_guc_acl_in_sync;
 DROP FUNCTION regress_guc_on_segments(text);
 DROP FUNCTION regress_auto_conf_on_segments(text);
+REVOKE SET ON PARAMETER pljava_vmoptions FROM regress_guc_granted;
+DROP ROLE regress_guc_noinherit;
 DROP ROLE regress_guc_granted;
 DROP ROLE regress_guc_other;

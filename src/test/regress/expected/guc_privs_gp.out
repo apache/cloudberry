@@ -10,6 +10,9 @@ CREATE ROLE regress_guc_granted;
 NOTICE:  resource queue required -- using default resource queue "pg_default"
 CREATE ROLE regress_guc_other;
 NOTICE:  resource queue required -- using default resource queue "pg_default"
+CREATE ROLE regress_guc_noinherit NOINHERIT;
+NOTICE:  resource queue required -- using default resource queue "pg_default"
+GRANT regress_guc_granted TO regress_guc_noinherit WITH INHERIT FALSE, SET TRUE;
 -- What the segments see
 CREATE FUNCTION regress_guc_on_segments(name text) RETURNS SETOF text
 AS $$ SELECT current_setting(name) $$
@@ -73,8 +76,7 @@ SELECT DISTINCT regress_guc_on_segments('deadlock_timeout') = '2s' AS still_set;
 (1 row)
 
 -- Set it before the session has any segment processes.  They then get the
--- value when they start.  (For a superuser-only parameter, that needs a session
--- that a superuser logged in to, like this one.)
+-- value when they start.
 \c -
 SET SESSION AUTHORIZATION regress_guc_granted;
 SET deadlock_timeout = '2s';
@@ -97,6 +99,124 @@ SELECT DISTINCT regress_guc_on_segments('deadlock_timeout') = '2s' AS is_set;
 (1 row)
 
 RESET SESSION AUTHORIZATION;
+-- The same when an ordinary role logged in.  Its segment processes start with
+-- only its own privileges.
+ALTER ROLE regress_guc_granted LOGIN;
+ALTER ROLE regress_guc_other LOGIN;
+ALTER ROLE regress_guc_noinherit LOGIN;
+GRANT SET ON PARAMETER pljava_vmoptions TO regress_guc_granted;
+\! echo "local all regress_guc_granted,regress_guc_other,regress_guc_noinherit trust" >> $COORDINATOR_DATA_DIRECTORY/pg_hba.conf
+SELECT pg_reload_conf();
+ pg_reload_conf 
+----------------
+ t
+(1 row)
+
+-- Wait until the server has read the new rule.
+\! for i in $(seq 100); do psql -X -q regression -U regress_guc_noinherit -c '' 2>/dev/null && break; sleep 0.1; done
+\! psql -X regression -U regress_guc_granted -c "SET deadlock_timeout = '2s'" -c "SELECT DISTINCT regress_guc_on_segments('deadlock_timeout')" -c "RESET deadlock_timeout" -c "SELECT DISTINCT regress_guc_on_segments('deadlock_timeout') = '2s' AS still_set"
+SET
+ regress_guc_on_segments 
+-------------------------
+ 2s
+(1 row)
+
+RESET
+ still_set 
+-----------
+ f
+(1 row)
+
+-- Special characters in the value.  Reading this parameter needs a privilege.
+GRANT pg_read_all_settings TO regress_guc_granted;
+\! psql -X regression -U regress_guc_granted -c "SET pljava_vmoptions = 'a  b\c'" -c "SELECT DISTINCT regress_guc_on_segments('pljava_vmoptions')"
+SET
+ regress_guc_on_segments 
+-------------------------
+ a  b\c
+(1 row)
+
+-- A connection option is also the value to RESET to.
+\! PGOPTIONS="$PGOPTIONS -c deadlock_timeout=2s" psql -X regression -U regress_guc_granted -c "SELECT DISTINCT regress_guc_on_segments('deadlock_timeout')" -c "SET deadlock_timeout = '3s'" -c "SELECT DISTINCT regress_guc_on_segments('deadlock_timeout')" -c "RESET deadlock_timeout" -c "SELECT DISTINCT regress_guc_on_segments('deadlock_timeout')"
+ regress_guc_on_segments 
+-------------------------
+ 2s
+(1 row)
+
+SET
+ regress_guc_on_segments 
+-------------------------
+ 3s
+(1 row)
+
+RESET
+ regress_guc_on_segments 
+-------------------------
+ 2s
+(1 row)
+
+\! PGOPTIONS="$PGOPTIONS -c deadlock_timeout=2s" psql -X regression -U regress_guc_granted -c "SET deadlock_timeout = '3s'" -c "SELECT DISTINCT regress_guc_on_segments('deadlock_timeout')" -c "RESET deadlock_timeout" -c "SELECT DISTINCT regress_guc_on_segments('deadlock_timeout')"
+SET
+ regress_guc_on_segments 
+-------------------------
+ 3s
+(1 row)
+
+RESET
+ regress_guc_on_segments 
+-------------------------
+ 2s
+(1 row)
+
+-- A role that has the privilege only after SET ROLE.  The value stays after
+-- RESET ROLE.
+\! psql -X regression -U regress_guc_noinherit -c "SET deadlock_timeout = '2s'" -c "SET ROLE regress_guc_granted" -c "SET deadlock_timeout = '2s'" -c "SELECT DISTINCT regress_guc_on_segments('deadlock_timeout')"
+ERROR:  permission denied to set parameter "deadlock_timeout"
+SET
+SET
+ regress_guc_on_segments 
+-------------------------
+ 2s
+(1 row)
+
+\! psql -X regression -U regress_guc_noinherit -c "SET ROLE regress_guc_granted" -c "SET deadlock_timeout = '2s'" -c "RESET ROLE" -c "SELECT DISTINCT regress_guc_on_segments('deadlock_timeout')"
+SET
+SET
+RESET
+ regress_guc_on_segments 
+-------------------------
+ 2s
+(1 row)
+
+-- A SECURITY DEFINER function can set it for a role that has no privilege.
+-- New segment processes then keep their own value, but the query must work.
+CREATE FUNCTION regress_guc_set() RETURNS text
+AS $$ SELECT set_config('deadlock_timeout', '2s', false) $$
+LANGUAGE sql SECURITY DEFINER;
+\! psql -X regression -U regress_guc_other -c "SELECT regress_guc_set()" -c "SHOW deadlock_timeout" -c "SELECT count(*) > 0 AS works FROM regress_guc_on_segments('deadlock_timeout')"
+ regress_guc_set 
+-----------------
+ 2s
+(1 row)
+
+ deadlock_timeout 
+------------------
+ 2s
+(1 row)
+
+ works 
+-------
+ t
+(1 row)
+
+DROP FUNCTION regress_guc_set();
+\! sed -i '/regress_guc_granted/d' $COORDINATOR_DATA_DIRECTORY/pg_hba.conf
+SELECT pg_reload_conf();
+ pg_reload_conf 
+----------------
+ t
+(1 row)
+
 --
 -- ALTER SYSTEM
 --
@@ -171,5 +291,7 @@ SELECT * FROM regress_guc_acl_in_sync;
 DROP VIEW regress_guc_acl_in_sync;
 DROP FUNCTION regress_guc_on_segments(text);
 DROP FUNCTION regress_auto_conf_on_segments(text);
+REVOKE SET ON PARAMETER pljava_vmoptions FROM regress_guc_granted;
+DROP ROLE regress_guc_noinherit;
 DROP ROLE regress_guc_granted;
 DROP ROLE regress_guc_other;

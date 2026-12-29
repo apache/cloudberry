@@ -416,6 +416,73 @@ addOneOption(StringInfo option, StringInfo diff, struct config_generic *guc)
 }
 
 /*
+ * Add the reset value or the current value of a GUC that needs a privilege to
+ * the diff string, as " name/role/c=value" or " name/role/s=value".
+ *
+ * "role" is the OID of the role that set the value.  "c" means that it came
+ * with the connection request, so it's also the value to RESET to; "s" means
+ * that it was set in the session.
+ */
+static void
+addPrivilegedOption(StringInfo diff, struct config_generic *guc, bool reset)
+{
+	const char *value = NULL;
+
+	switch (guc->vartype)
+	{
+		case PGC_BOOL:
+			{
+				struct config_bool *conf = (struct config_bool *) guc;
+
+				value = (reset ? conf->reset_val : *conf->variable) ?
+					"true" : "false";
+				break;
+			}
+		case PGC_INT:
+			{
+				struct config_int *conf = (struct config_int *) guc;
+
+				value = psprintf("%d", reset ? conf->reset_val : *conf->variable);
+				break;
+			}
+		case PGC_REAL:
+			{
+				struct config_real *conf = (struct config_real *) guc;
+
+				value = psprintf("%.17g", reset ? conf->reset_val : *conf->variable);
+				break;
+			}
+		case PGC_STRING:
+			{
+				struct config_string *conf = (struct config_string *) guc;
+
+				value = reset ? conf->reset_val : *conf->variable;
+				break;
+			}
+		case PGC_ENUM:
+			{
+				struct config_enum *conf = (struct config_enum *) guc;
+
+				value = config_enum_lookup_by_value(conf,
+													reset ? conf->reset_val : *conf->variable);
+				break;
+			}
+	}
+
+	appendStringInfo(diff, " %s/%u/%c=", guc->name,
+					 reset ? guc->reset_srole : guc->srole,
+					 reset ? 'c' : 's');
+
+	/* Escape whitespace and backslashes.  See pg_split_opts(). */
+	for (; value && *value; value++)
+	{
+		if (isspace((unsigned char) *value) || *value == '\\')
+			appendStringInfoChar(diff, '\\');
+		appendStringInfoChar(diff, *value);
+	}
+}
+
+/*
  * Add GUCs to option/diff_options string.
  *
  * `options` is a list of reset_val of the GUCs, not the GUC's current value.
@@ -435,6 +502,11 @@ addOneOption(StringInfo option, StringInfo diff, struct config_generic *guc)
  *
  * At last, both the reset_val and current value of the GUC are consistent,
  * even after RESET.
+ *
+ * If an ordinary role logged in, the superuser-only GUCs are left out, except
+ * for those that were set in the connection request or in the session.  The role
+ * can do that if it was granted SET on them.  They are added to `diff_options`
+ * with the role that set them, and the QE checks the privilege again.
  *
  * See addOneOption() and process_startup_options() for more details.
  */
@@ -466,6 +538,15 @@ makeOptions(char **options, char **diff_options)
 			 guc->context == PGC_BACKEND ||
 			 IsAuthenticatedUserSuperUser()))
 			addOneOption(&optionsStr, &diffStr, guc);
+		else if ((guc->flags & GUC_GPDB_NEED_SYNC) &&
+				 (guc->context == PGC_SUSET ||
+				  guc->context == PGC_SU_BACKEND))
+		{
+			if (guc->reset_source == PGC_S_CLIENT)
+				addPrivilegedOption(&diffStr, guc, true);
+			if (guc->source == PGC_S_SESSION)
+				addPrivilegedOption(&diffStr, guc, false);
+		}
 	}
 
 	*options = optionsStr.data;
