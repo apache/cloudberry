@@ -104,11 +104,13 @@ class Popen(subprocess.Popen):
         # object do the translation: It is based on stdio, which is
         # impossible to combine with select (unless forcing no
         # buffering).
-        if self.universal_newlines and hasattr(file, 'newlines'):
+        if self.universal_newlines:
             if output:
-                output = self._translate_newlines(output)
+                output = self._translate_newlines(
+                    output, self.stdout.encoding, self.stdout.errors)
             if error:
-                error = self._translate_newlines(error)    
+                error = self._translate_newlines(
+                    error, self.stderr.encoding, self.stderr.errors)    
         return (output,error)
     
     
