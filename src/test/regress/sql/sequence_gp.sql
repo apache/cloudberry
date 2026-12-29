@@ -74,3 +74,42 @@ CREATE SEQUENCE check_no_duplicates;
 SELECT nextval('check_no_duplicates') FROM gp_dist_random('gp_id');
 SELECT nextval('check_no_duplicates');
 SELECT nextval('check_no_duplicates') FROM gp_dist_random('gp_id');
+
+-- Unlogged sequences. The persistence must be the same on the coordinator
+-- and on every segment, and segments get their values from the coordinator
+-- as for any other sequence.
+CREATE UNLOGGED SEQUENCE unlogged_seq_gp CACHE 1;
+CREATE UNLOGGED TABLE unlogged_serial_gp (id serial, v int) DISTRIBUTED BY (v);
+CREATE TABLE logged_serial_gp (id serial, v int) DISTRIBUTED BY (v);
+CREATE FUNCTION seq_persistence_gp(OUT relname name, OUT nodes bigint, OUT persistence text)
+RETURNS SETOF record AS $$
+  SELECT relname, count(*), string_agg(DISTINCT relpersistence::text, ',')
+  FROM (SELECT relname, relpersistence FROM pg_class
+        UNION ALL
+        SELECT relname, relpersistence FROM gp_dist_random('pg_class')) c
+  WHERE relname IN ('unlogged_seq_gp', 'unlogged_serial_gp_id_seq',
+                    'logged_serial_gp', 'logged_serial_gp_id_seq')
+  GROUP BY relname ORDER BY relname;
+$$ LANGUAGE sql;
+SELECT * FROM seq_persistence_gp();
+
+INSERT INTO unlogged_serial_gp (v) SELECT g FROM generate_series(1, 100) g;
+SELECT count(*), count(DISTINCT id) FROM unlogged_serial_gp;
+INSERT INTO unlogged_serial_gp SELECT nextval('unlogged_seq_gp'), g FROM generate_series(101, 200) g;
+SELECT count(*) FROM unlogged_serial_gp WHERE v > 100;
+SELECT nextval('unlogged_seq_gp');
+
+-- ALTER TABLE SET UNLOGGED/LOGGED takes the owned sequence along, and a
+-- sequence can be changed on its own.
+ALTER TABLE logged_serial_gp SET UNLOGGED;
+ALTER SEQUENCE unlogged_seq_gp SET LOGGED;
+SELECT * FROM seq_persistence_gp();
+INSERT INTO logged_serial_gp (v) SELECT g FROM generate_series(1, 100) g;
+SELECT count(*), count(DISTINCT id) FROM logged_serial_gp;
+ALTER TABLE logged_serial_gp SET LOGGED;
+ALTER SEQUENCE unlogged_seq_gp SET UNLOGGED;
+SELECT * FROM seq_persistence_gp();
+
+DROP FUNCTION seq_persistence_gp();
+DROP TABLE unlogged_serial_gp, logged_serial_gp;
+DROP SEQUENCE unlogged_seq_gp;
