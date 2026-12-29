@@ -25,6 +25,7 @@ data/wet_execute.tbl
 
 data/gpsd-without-hll.sql
 data/gpsd-with-hll.sql
+data/gpsd-hash-sample.sql
 data/minirepro.sql
 data/copy_no_cols.data
 data/gpsd_db_ext_data.sql

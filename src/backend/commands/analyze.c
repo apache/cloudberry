@@ -89,6 +89,7 @@
 #include "commands/progress.h"
 #include "commands/tablecmds.h"
 #include "commands/vacuum.h"
+#include "common/hashfn.h"
 #include "common/pg_prng.h"
 #include "executor/executor.h"
 #include "foreign/fdwapi.h"
@@ -200,6 +201,14 @@ static int gp_acquire_sample_rows_func(Relation onerel, int elevel,
 static int	acquire_inherited_sample_rows(Relation onerel, int elevel,
 										  HeapTuple *rows, int targrows,
 										  double *totalrows, double *totaldeadrows);
+/* GPDB: rows of the sample whose hashes ANALYZE keeps, see compute_hash_sample() */
+#define HASH_SAMPLE_ROWS	3000
+/* GPDB: and of tables with at least this many rows only */
+#define HASH_SAMPLE_MIN_TABLE_ROWS	20000
+
+static void compute_hash_sample(Relation onerel, int attr_cnt,
+								VacAttrStats **vacattrstats,
+								HeapTuple *rows, int numrows, double totalrows);
 static void update_attstats(Oid relid, bool inh,
 							int natts, VacAttrStats **vacattrstats);
 static Datum std_fetch_func(VacAttrStatsP stats, int rownum, bool *isNull);
@@ -1053,6 +1062,37 @@ do_analyze_rel(Relation onerel, VacuumParams *params,
 		}
 
 		/*
+		 * GPDB: hashes of the values of the columns with many values, in
+		 * some of the sampled rows. If the statistics of a partitioned table
+		 * were merged from those of its partitions, without a sample, take
+		 * one of only those rows.
+		 */
+		if (numrows > 0)
+			compute_hash_sample(onerel, attr_cnt, vacattrstats, rows, numrows,
+								totalrows);
+		else if (gp_analyze_hash_sample && inh && Gp_role == GP_ROLE_DISPATCH &&
+				 onerel->rd_rel->relkind == RELKIND_PARTITIONED_TABLE &&
+				 totalrows >= HASH_SAMPLE_MIN_TABLE_ROWS)
+		{
+			HeapTuple  *hrows = palloc(HASH_SAMPLE_ROWS * sizeof(HeapTuple));
+			double		htotalrows;
+			double		htotaldeadrows;
+			int			hnumrows;
+
+			acquire_func_colLargeRowIndexes = palloc0(sizeof(Bitmapset *) * max_natts);
+			acquire_func_colLargeRowLength = palloc0(sizeof(double) * max_natts);
+			acquire_func_colNDVBySeg = palloc0(sizeof(double) * max_natts);
+			hnumrows = acquire_inherited_sample_rows(onerel, elevel, hrows,
+													 HASH_SAMPLE_ROWS,
+													 &htotalrows, &htotaldeadrows);
+			acquire_func_colLargeRowIndexes = NULL;
+			acquire_func_colLargeRowLength = NULL;
+			acquire_func_colNDVBySeg = NULL;
+			compute_hash_sample(onerel, attr_cnt, vacattrstats, hrows, hnumrows,
+								totalrows);
+		}
+
+		/*
 		 * Datums exceeding WIDTH_THRESHOLD are masked as NULL in the sample, and
 		 * are used as is to evaluate index statistics. It is less likely to have
 		 * indexes on very wide columns, so the effect will be minimal.
@@ -1362,6 +1402,212 @@ do_analyze_rel(Relation onerel, VacuumParams *params,
 	MemoryContextSwitchTo(caller_context);
 	MemoryContextDelete(anl_context);
 	anl_context = NULL;
+}
+
+/*
+ * GPDB: ANALYZE keeps the hashes of the values of the columns with at least
+ * this fraction of distinct values per row, at most HASH_SAMPLE_MAX_COLUMNS
+ * of them, those with the most.
+ */
+#define HASH_SAMPLE_MIN_FRACTION	0.01
+#define HASH_SAMPLE_MAX_COLUMNS		32
+
+typedef struct HashSampleColumn
+{
+	VacAttrStats *stats;
+	double		ndistinct;
+	int			slot;			/* free statistics slot */
+	uint32	   *hashes;			/* of the values in the kept rows */
+} HashSampleColumn;
+
+static HashSampleColumn *hash_sample_cols;
+static int	hash_sample_ncols;
+
+/* Orders the kept rows by their values in all the columns */
+static int
+compare_hash_sample_rows(const void *a, const void *b)
+{
+	int			ra = *(const int *) a;
+	int			rb = *(const int *) b;
+	int			i;
+
+	for (i = 0; i < hash_sample_ncols; i++)
+	{
+		uint32		ha = hash_sample_cols[i].hashes[ra];
+		uint32		hb = hash_sample_cols[i].hashes[rb];
+
+		if (ha != hb)
+			return ha < hb ? -1 : 1;
+	}
+	return 0;
+}
+
+/*
+ * compute_hash_sample() -- GPDB: keep the hashes of the values of the
+ * columns with many values, in some of the sampled rows
+ *
+ * With several equijoin clauses between two relations, how correlated the
+ * columns of each relation are decides how many combinations of them there
+ * are, and how they can be estimated together (see
+ * get_composite_key_join_selectivity()). Extended ndistinct statistics tell
+ * that, but only if they've been created. For joins on columns with many
+ * values, ANALYZE keeps enough to estimate it for any of them at plan time:
+ * the hashes of their values in the same HASH_SAMPLE_ROWS sampled rows, for
+ * the columns with at least HASH_SAMPLE_MIN_FRACTION distinct values per
+ * row, at most HASH_SAMPLE_MAX_COLUMNS of them. So a column stores one array
+ * of hashes, however many others it can be combined with, and the
+ * combinations of three columns can be estimated as well as of two (see
+ * combination_ndistinct_hash() in costsize.c).
+ *
+ * The hashes are stored in a slot of kind STATISTIC_KIND_HASH_SAMPLE of
+ * each column, as stanumbers, which dump and restore as they are whatever
+ * the column's type: 24 bits of the hash of each value, 0 for NULL, which
+ * float4 represents exactly. The first number is a checksum of the hashes of
+ * all the columns, in all the rows. The planner combines only columns with
+ * the same checksum, which ANALYZE stored together, for the same rows: not
+ * after an ANALYZE of only some of them. The rows are ordered by their
+ * values, so that the same rows have the same checksum in whatever order
+ * they were sampled.
+ *
+ * Not for tables of fewer than HASH_SAMPLE_MIN_TABLE_ROWS rows, whose joins
+ * cost little however they're estimated. Nor for partitions: the planner
+ * seldom joins a partition by itself, and their last slot is taken by
+ * hyperloglog counters. A partitioned table has its own sample, even if its
+ * other statistics are merged from those of its partitions (see
+ * do_analyze_rel()).
+ */
+static void
+compute_hash_sample(Relation onerel, int attr_cnt, VacAttrStats **vacattrstats,
+					HeapTuple *rows, int numrows, double totalrows)
+{
+	HashSampleColumn cols[HASH_SAMPLE_MAX_COLUMNS];
+	int			ncols = 0;
+	int			nkeep;
+	int		   *keep;
+	uint32		checksum;
+	int			i;
+	int			j;
+
+	if (!gp_analyze_hash_sample || Gp_role == GP_ROLE_EXECUTE ||
+		onerel->rd_rel->relispartition || numrows < 2 ||
+		totalrows < HASH_SAMPLE_MIN_TABLE_ROWS)
+		return;
+
+	/* The columns with the most distinct values */
+	for (i = 0; i < attr_cnt; i++)
+	{
+		VacAttrStats *stats = vacattrstats[i];
+		TypeCacheEntry *typentry;
+		double		nd;
+		int			slot = -1;
+		int			k;
+
+		if (!stats->stats_valid || stats->stadistinct == 0)
+			continue;
+		nd = stats->stadistinct > 0 ? stats->stadistinct :
+			-stats->stadistinct * totalrows;
+		if (nd < 2 || nd < HASH_SAMPLE_MIN_FRACTION * totalrows)
+			continue;
+		typentry = lookup_type_cache(stats->attrtypid, TYPECACHE_HASH_EXTENDED_PROC_FINFO);
+		if (!OidIsValid(typentry->hash_extended_proc))
+			continue;
+		for (k = 0; k < STATISTIC_NUM_SLOTS; k++)
+		{
+			if (stats->stakind[k] == 0)
+			{
+				slot = k;
+				break;
+			}
+		}
+		if (slot < 0)
+			continue;
+
+		if (ncols == HASH_SAMPLE_MAX_COLUMNS)
+		{
+			int			min = 0;
+
+			for (k = 1; k < ncols; k++)
+				if (cols[k].ndistinct < cols[min].ndistinct)
+					min = k;
+			if (cols[min].ndistinct >= nd)
+				continue;
+			k = min;
+		}
+		else
+			k = ncols++;
+		cols[k].stats = stats;
+		cols[k].ndistinct = nd;
+		cols[k].slot = slot;
+	}
+	if (ncols < 2)
+		return;
+
+	/* Rows spread evenly over the sample, which is in random order of rows */
+	nkeep = Min(numrows, HASH_SAMPLE_ROWS);
+	keep = palloc(nkeep * sizeof(int));
+	for (j = 0; j < nkeep; j++)
+		keep[j] = (int) ((int64) j * numrows / nkeep);
+
+	/* Hash their values */
+	for (i = 0; i < ncols; i++)
+	{
+		VacAttrStats *stats = cols[i].stats;
+		TypeCacheEntry *typentry;
+
+		typentry = lookup_type_cache(stats->attrtypid, TYPECACHE_HASH_EXTENDED_PROC_FINFO);
+		cols[i].hashes = palloc(numrows * sizeof(uint32));
+		for (j = 0; j < nkeep; j++)
+		{
+			bool		isnull;
+			Datum		value = heap_getattr(rows[keep[j]], stats->tupattnum,
+											 stats->tupDesc, &isnull);
+			uint32		h = 0;
+
+			if (!isnull)
+			{
+				h = (uint32) DatumGetUInt64(FunctionCall2Coll(&typentry->hash_extended_proc_finfo,
+															  stats->attrcollid, value,
+															  Int64GetDatum(0)));
+				h &= 0xFFFFFF;
+				if (h == 0)
+					h = 1;
+			}
+			cols[i].hashes[keep[j]] = h;
+		}
+	}
+
+	/* Order the rows by their values, and checksum them */
+	hash_sample_cols = cols;
+	hash_sample_ncols = ncols;
+	qsort(keep, nkeep, sizeof(int), compare_hash_sample_rows);
+	hash_sample_cols = NULL;
+	checksum = 0;
+	for (j = 0; j < nkeep; j++)
+		for (i = 0; i < ncols; i++)
+			checksum = hash_combine(checksum, cols[i].hashes[keep[j]]);
+	checksum &= 0xFFFFFF;
+
+	/* Store them */
+	for (i = 0; i < ncols; i++)
+	{
+		VacAttrStats *stats = cols[i].stats;
+		int			k = cols[i].slot;
+		float4	   *numbers;
+
+		numbers = MemoryContextAlloc(stats->anl_context, (nkeep + 1) * sizeof(float4));
+		numbers[0] = checksum;
+		for (j = 0; j < nkeep; j++)
+			numbers[j + 1] = cols[i].hashes[keep[j]];
+		stats->stakind[k] = STATISTIC_KIND_HASH_SAMPLE;
+		stats->staop[k] = InvalidOid;
+		stats->stacoll[k] = InvalidOid;
+		stats->stanumbers[k] = numbers;
+		stats->numnumbers[k] = nkeep + 1;
+		stats->stavalues[k] = NULL;
+		stats->numvalues[k] = 0;
+		pfree(cols[i].hashes);
+	}
+	pfree(keep);
 }
 
 /*
