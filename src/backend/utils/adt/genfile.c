@@ -135,6 +135,20 @@ requireSuperuser(void)
 }
 
 /*
+ * Cloudberry: check for the privileges of the 'pg_write_server_files' role,
+ * which superusers always have.  Which paths can be used is a separate check,
+ * see convert_and_check_filename().
+ */
+static void
+requireWriteServerFiles(void)
+{
+	if (!has_privs_of_role(GetUserId(), ROLE_PG_WRITE_SERVER_FILES))
+		ereport(ERROR,
+				(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
+				 errmsg("must be superuser or a member of the pg_write_server_files role to write, rename or delete server files")));
+}
+
+/*
  * Read a section of a file, returning it as bytea
  *
  * Caller is responsible for all permissions checking.
@@ -669,8 +683,8 @@ pg_file_write(PG_FUNCTION_ARGS)
 /* ------------------------------------
  * pg_file_write_v1_1 - Version 1.1
  *
- * No superuser check done here- instead privileges are handled by the
- * GRANT system.
+ * Cloudberry: EXECUTE on this built-in function is granted to PUBLIC, so the
+ * caller's privileges must be checked here.
  */
 Datum
 pg_file_write_v1_1(PG_FUNCTION_ARGS)
@@ -679,6 +693,8 @@ pg_file_write_v1_1(PG_FUNCTION_ARGS)
 	text	   *data = PG_GETARG_TEXT_PP(1);
 	bool		replace = PG_GETARG_BOOL(2);
 	int64		count = 0;
+
+	requireWriteServerFiles();
 
 	count = pg_file_write_internal(file, data, replace);
 
@@ -810,8 +826,8 @@ pg_file_rename(PG_FUNCTION_ARGS)
 /* ------------------------------------
  * pg_file_rename_v1_1 - Version 1.1
  *
- * No superuser check done here- instead privileges are handled by the
- * GRANT system.
+ * Cloudberry: EXECUTE on this built-in function is granted to PUBLIC, so the
+ * caller's privileges must be checked here.
  */
 Datum
 pg_file_rename_v1_1(PG_FUNCTION_ARGS)
@@ -820,6 +836,8 @@ pg_file_rename_v1_1(PG_FUNCTION_ARGS)
 	text	   *file2;
 	text	   *file3;
 	bool		result;
+
+	requireWriteServerFiles();
 
 	if (PG_ARGISNULL(0) || PG_ARGISNULL(1))
 		PG_RETURN_NULL();
@@ -875,13 +893,15 @@ pg_file_unlink(PG_FUNCTION_ARGS)
 /* ------------------------------------
  * pg_file_unlink_v1_1 - Version 1.1
  *
- * No superuser check done here- instead privileges are handled by the
- * GRANT system.
+ * Cloudberry: EXECUTE on this built-in function is granted to PUBLIC, so the
+ * caller's privileges must be checked here.
  */
 Datum
 pg_file_unlink_v1_1(PG_FUNCTION_ARGS)
 {
 	char	   *filename;
+
+	requireWriteServerFiles();
 
 	filename = convert_and_check_filename(PG_GETARG_TEXT_PP(0));
 
@@ -1063,12 +1083,17 @@ pg_logdir_ls(PG_FUNCTION_ARGS)
 /* ------------------------------------
  * pg_logdir_ls_v1_1 - Version 1.1
  *
- * No superuser check done here- instead privileges are handled by the
- * GRANT system.
+ * Cloudberry: EXECUTE on this built-in function is granted to PUBLIC, so the
+ * caller's privileges must be checked here.
  */
 Datum
 pg_logdir_ls_v1_1(PG_FUNCTION_ARGS)
 {
+	if (!has_privs_of_role(GetUserId(), ROLE_PG_READ_SERVER_FILES))
+		ereport(ERROR,
+				(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
+				 errmsg("must be superuser or a member of the pg_read_server_files role to list the log directory")));
+
 	return (pg_logdir_ls_internal(fcinfo));
 }
 
