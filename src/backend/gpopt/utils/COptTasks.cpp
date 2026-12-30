@@ -248,11 +248,7 @@ COptTasks::Execute(void *(*func)(void *), void *func_arg)
 {
 	Assert(func);
 
-	// Planning can run inside an executor (e.g. a SQL function body planned at
-	// its first call), so keep the large buffer out of the caller's context.
-	// CurTransactionContext still frees it if an error skips the pfree().
-	CHAR *err_buf = (CHAR *) MemoryContextAlloc(CurTransactionContext,
-												GPOPT_ERROR_BUFFER_SIZE);
+	CHAR *err_buf = (CHAR *) palloc(GPOPT_ERROR_BUFFER_SIZE);
 	err_buf[0] = '\0';
 
 	// initialize DXL support
