@@ -79,6 +79,20 @@ end;
 $$;
 
 \! gprecoverseg -av --no-progress
+-- With external FTS, gpfts probes only once below.  The mirror is in sync only
+-- after its replication has caught up.
+do $$
+begin
+  for i in 1..120 loop
+    if (select count(*) > 0 from gp_stat_replication
+        where gp_segment_id = 0 and application_name = 'gp_walreceiver'
+        and state = 'streaming') then
+      return;
+    end if;
+    perform pg_sleep(0.5);
+  end loop;
+end;
+$$;
 \!gpfts -A -D
 -- end_ignore
 
@@ -97,6 +111,19 @@ select role, preferred_role, mode, status from gp_segment_configuration where co
 
 -- start_ignore
 \! gprecoverseg -arv
+-- As above, wait before the only probe.
+do $$
+begin
+  for i in 1..120 loop
+    if (select count(*) > 0 from gp_stat_replication
+        where gp_segment_id = 0 and application_name = 'gp_walreceiver'
+        and state = 'streaming') then
+      return;
+    end if;
+    perform pg_sleep(0.5);
+  end loop;
+end;
+$$;
 \!gpfts -A -D
 -- end_ignore
 

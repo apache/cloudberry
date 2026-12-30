@@ -134,6 +134,7 @@ where c.role='m' and c.content=0), 'stop');
 -- Cloudberry: probe now and wait for FTS to mark the mirror down, instead of
 -- sleeping until a periodic probe does.
 select gp_request_fts_probe_scan();
+!\retcode gpfts -A -D;
 select wait_until_segments_are_down(2);
 
 -- fully recover the failed primary as new mirror

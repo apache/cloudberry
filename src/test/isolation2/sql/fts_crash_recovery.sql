@@ -9,8 +9,14 @@
 
 -- Fail over after a single failed retry, so that the test catches it if FTS
 -- treats a recovering primary as down.
-!\retcode gpconfig -c gp_fts_probe_retries -v 1 --masteronly;
-!\retcode gpstop -u;
+-- Cloudberry: with external FTS this GUC does not exist, and gpfts gets the
+-- number of retries on its command line below.
+-- start_ignore
+alter system set gp_fts_probe_retries to 1;
+-- end_ignore
+-- If the GUC exists, it must be set.
+SELECT count(*) FROM pg_settings s WHERE name = 'gp_fts_probe_retries' AND NOT EXISTS (SELECT FROM pg_file_settings f WHERE f.name = s.name AND f.setting = '1' AND f.applied);
+SELECT pg_reload_conf();
 
 CREATE TABLE fts_crash_recovery (a int, b text) DISTRIBUTED BY (a);
 CHECKPOINT;
@@ -52,5 +58,7 @@ SELECT role, preferred_role, mode, status FROM gp_segment_configuration WHERE co
 
 1: DROP TABLE fts_crash_recovery;
 1q:
-!\retcode gpconfig -r gp_fts_probe_retries --masteronly;
-!\retcode gpstop -u;
+-- start_ignore
+alter system reset gp_fts_probe_retries;
+-- end_ignore
+SELECT pg_reload_conf();

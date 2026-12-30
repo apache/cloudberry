@@ -1,0 +1,26 @@
+# Tests for a build with external FTS (configure --enable-external-fts), where
+# the gpfts daemon probes the segments.  These are the tests for FTS of
+# isolation2_schedule, plus others that need a failover, but without:
+# - fts_manual_probe, which tests the FTS process of the coordinator
+# - segwalrep/dtm_recovery_on_standby, which uses the old coordinator after it
+#   promotes the standby; that removes the old one from the segment
+#   configuration in etcd, which both share
+test: setup
+
+test: gpdispatch
+test: prepared_xact_deadlock_pg_rewind
+
+test: fts_errors
+test: segwalrep/replication_keeps_crash
+test: segwalrep/commit_blocking
+test: segwalrep/fts_unblock_primary
+test: segwalrep/recoverseg_from_file
+test: segwalrep/mirror_promotion
+test: segwalrep/cancel_commit_pending_replication
+test: segwalrep/twophase_tolerance_with_mirror_promotion
+test: segwalrep/commit_blocking_on_standby
+test: segwalrep/dtx_recovery_wait_lsn
+test: segwalrep/select_throttle
+test: segwalrep/startup_rename_prepared_xlog
+test: fts_session_reset
+test: fts_crash_recovery

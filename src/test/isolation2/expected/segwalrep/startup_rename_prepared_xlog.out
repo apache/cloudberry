@@ -91,6 +91,14 @@ GP_IGNORE:-- end_ignore
 ---------------------------
  t                         
 (1 row)
+!\retcode gpfts -A -D;
+-- start_ignore
+
+-- end_ignore
+(exited with code 0)
+-- Cloudberry: with external FTS, a session that has gangs learns of a failover
+-- only from an error, so continue in a new one.
+1q: ... <quitting>
 1: select role, preferred_role from gp_segment_configuration where content = 0 order by role;
  role | preferred_role 
 ------+----------------
@@ -140,6 +148,7 @@ INSERT 2
 -- recovery the nodes
 !\retcode gprecoverseg -a;
 (exited with code 0)
+1q: ... <quitting>
 1: select wait_until_segment_synchronized(0);
  wait_until_segment_synchronized 
 ---------------------------------
@@ -148,6 +157,7 @@ INSERT 2
 
 !\retcode gprecoverseg -ar;
 (exited with code 0)
+1q: ... <quitting>
 1: select wait_until_segment_synchronized(0);
  wait_until_segment_synchronized 
 ---------------------------------

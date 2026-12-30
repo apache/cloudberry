@@ -55,6 +55,7 @@ Feature: gpstop behave tests
          And verify no postgres process is running on all hosts
 
     @demo_cluster
+    @internal_fts
     Scenario: gpstop succeeds even if the standby host is unreachable
         Given the database is running
           And the catalog has a standby coordinator entry

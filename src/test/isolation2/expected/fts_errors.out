@@ -199,6 +199,11 @@ select gp_request_fts_probe_scan();
 ---------------------------
  t                         
 (1 row)
+!\retcode gpfts -A -D;
+-- start_ignore
+
+-- end_ignore
+(exited with code 0)
 select wait_until_segments_are_down(2);
  wait_until_segments_are_down 
 ------------------------------
