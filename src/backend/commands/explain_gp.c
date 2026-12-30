@@ -1757,7 +1757,7 @@ cdbexplain_showExecStats(struct PlanState *planstate, ExplainState *es)
 								 ns->segindex0 + i,
 								 startbuf,
 								 totalbuf,
-								 nsi->ntuples);
+								 nsi->ntuples / nsi->nloops);
 			}
 			else
 			{
@@ -1770,7 +1770,7 @@ cdbexplain_showExecStats(struct PlanState *planstate, ExplainState *es)
 				ExplainPropertyInteger("Segment index", NULL, ns->segindex0 + i, es);
 				ExplainPropertyText("Time To First Result", startbuf, es);
 				ExplainPropertyText("Time To Total Result", totalbuf, es);
-				ExplainPropertyFloat("Tuples", NULL, nsi->ntuples, 1, es);
+				ExplainPropertyFloat("Tuples", NULL, nsi->ntuples / nsi->nloops, 1, es);
 				ExplainCloseGroup("Segment", NULL, false, es);
 			}
 		}
