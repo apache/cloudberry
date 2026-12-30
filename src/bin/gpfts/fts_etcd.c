@@ -23,7 +23,12 @@ initETCD(char *etcd_endpoints, const char *etcd_namespace, const char *etcd_acco
     fts_dump_file_key = (char *)palloc0(sizeof(char)*GP_ETCD_KEY_LEN);
     isEtcdKeyConfigured = generateGPSegConfigKey(fts_dump_file_key, etcd_namespace, etcd_account_id,
                                                   etcd_cluster_id, etcd_endpoints, petcd_endpoints, &fts_etcd_endpoints_num);
-    Assert((isEtcdKeyConfigured) != false && (fts_dump_file_key[0] != '\0'));
+    if (!isEtcdKeyConfigured)
+    {
+        cbdb_log_error("Invalid etcd settings, at most %d endpoints are supported.", GP_ETCD_ENDPOINTS_NUM);
+        return false;
+    }
+    Assert(fts_dump_file_key[0] != '\0');
     fts_standby_promote_ready_key = (char *)palloc0(sizeof(char)*GP_ETCD_KEY_LEN);
     generateGPFtsPromoteReadyKey(fts_standby_promote_ready_key, etcd_namespace, etcd_account_id, etcd_cluster_id);
     Assert(fts_standby_promote_ready_key[0] != '\0');

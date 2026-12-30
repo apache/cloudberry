@@ -37,6 +37,8 @@
 #define FTS_ETCD_HA_HOSTNAME_KEY "fts_ha_hostname"
 #define FTS_HOSTNAME_LEN 128
 #define FTS_ETCD_PATH_KEY_LEN 256
+/* Cloudberry: gp_etcd_endpoints can list many hosts on one line. */
+#define FTS_ETCD_CONF_LINE_LEN 8192
 #define FTS_ETCD_LOCK_RETRY_WAIT 10
 #define FTS_ETCD_LEASE_PROBE 8
 #define FTS_DNS_WAIT_TIMEOUT 60

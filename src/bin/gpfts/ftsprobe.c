@@ -1227,10 +1227,10 @@ bool dumpFtsToETCD(fts_context *context)
 	}
 
 
-	if (index != line_number || next_index > line_length)
+	if (index != line_number || next_index > line_length * line_number)
 	{
-		cbdb_log_error("The index can't match the cdb counts, [index=%d, counts=%d, line_length=%d]", 
-			index, line_number, line_length);
+		cbdb_log_error("The index can't match the cdb counts, [index=%d, counts=%d, length=%d]",
+			index, line_number, next_index);
 		goto error;
 	}
 

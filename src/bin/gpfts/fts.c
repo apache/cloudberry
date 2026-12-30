@@ -327,7 +327,7 @@ static bool
 readGpEtcdConfigFromCbdbFile(char *confFileName)
 {
 	FILE	*fd = NULL;
-	char	buf[128];
+	char	buf[FTS_ETCD_CONF_LINE_LEN];
 	bool ret = false;
 	char *fileName = NULL;
 
@@ -347,8 +347,8 @@ readGpEtcdConfigFromCbdbFile(char *confFileName)
 
 	while (fgets(buf, sizeof(buf), fd))
 	{
-		char key[FTS_HOSTNAME_LEN];
-		char value[FTS_HOSTNAME_LEN];
+		char key[FTS_ETCD_CONF_LINE_LEN];
+		char value[FTS_ETCD_CONF_LINE_LEN];
 		char *value_ptr = NULL;
 
 		if (buf[0] == '\0' || buf[0] == '\n')
@@ -398,7 +398,8 @@ readGpEtcdConfigFromCbdbFile(char *confFileName)
 
 	ret = true;
 error_handle:
-	if (fileName)
+	/* Cloudberry: the caller frees confFileName. */
+	if (fileName && fileName != confFileName)
 		pfree(fileName);
 	if (fd)
 		fclose(fd);

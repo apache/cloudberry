@@ -2421,8 +2421,7 @@ readGpSegConfig(char * buff, int *total_dbs)
 			array_size = array_size * 2;
 			configs = (GpSegConfigEntry *)
 				repalloc(configs, sizeof(GpSegConfigEntry) * array_size);
-			size_t expand_size = (sizeof(GpSegConfigEntry) * array_size / 2);
-			memset(configs + expand_size, 0, expand_size);
+			memset(configs + idx, 0, sizeof(GpSegConfigEntry) * (array_size - idx));
 		}
 
 		ptr = strtok(NULL, "\n");
