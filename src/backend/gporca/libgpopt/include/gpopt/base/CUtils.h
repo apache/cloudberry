@@ -984,8 +984,7 @@ public:
 	// order of its input, e.g. string_agg()
 	static BOOL FOrderSensitiveAgg(IMDId *agg_mdid);
 
-	// return true if given expression contains an ordered aggregate function
-	// that should be split to an internal gp_percentile aggregate
+	// return true if given expression contains ordered aggregate function
 	static BOOL FHasOrderedAggToSplit(CExpression *pexpr);
 
 	// return true if the given expression is a cross join
