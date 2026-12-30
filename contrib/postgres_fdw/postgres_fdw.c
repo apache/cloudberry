@@ -6769,6 +6769,17 @@ add_foreign_grouping_paths(PlannerInfo *root, RelOptInfo *input_rel,
 		!root->hasHavingQual)
 		return;
 
+	/*
+	 * If the scan runs on all segments, each segment would send the whole
+	 * aggregate to the remote server and return a complete result, with
+	 * nothing on top to combine them.  Aggregate locally instead.  Tables
+	 * with a list of servers are fine: there we are called for the first
+	 * stage of a two-stage aggregate.
+	 */
+	if (grouped_rel->exec_location == FTEXECLOCATION_ALL_SEGMENTS &&
+		grouped_rel->segSeverids == NIL)
+		return;
+
 	Assert(extra->patype == PARTITIONWISE_AGGREGATE_NONE ||
 		   extra->patype == PARTITIONWISE_AGGREGATE_FULL);
 
