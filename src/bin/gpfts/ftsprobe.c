@@ -365,6 +365,22 @@ pruneRecoveryProgress(fts_context *context)
 }
 
 /*
+ * Cloudberry: forget all recorded progress.  Without the FTS lock, gpfts does
+ * not watch the segments, so what it recorded before is out of date.
+ */
+void
+FtsResetRecoveryProgress(void)
+{
+	while (recoveryProgress != NULL)
+	{
+		RecoveryProgress *progress = recoveryProgress;
+
+		recoveryProgress = progress->next;
+		pfree(progress);
+	}
+}
+
+/*
  * Check if the primary segment is restarting normally by examing the PQ error message.
  * It could be that they are in RESET (waiting for the children to exit) or making 
  * progress in RECOVERY. Note there is no good source of RESET progress indications 
@@ -761,6 +777,13 @@ ftsSend(fts_context *context)
 					message_type = FTS_MSG_PROMOTE;
 				}
 
+				/*
+				 * Cloudberry: the lock may have expired since the round
+				 * checked it.  If so, the round ends before the next pass.
+				 */
+				if (fts_info->state != FTS_PROBE_SEGMENT && !holdsFTSLock())
+					break;
+
 				snprintf(message, FTS_MSG_MAX_LEN, FTS_MSG_FORMAT,
 						 message_type,
 						 PRIMARY_CONFIG(fts_info)->dbid,
@@ -1146,6 +1169,13 @@ bool writeIntoBackend(fts_context *context, char * buff)
 			cbdb_log_error("fail to update segment, %s", PQerrorMessage(db_conn));
 			goto finish;
 		}
+	}
+
+	/* Connecting can take long. */
+	if (!holdsFTSLock())
+	{
+		cbdb_log_error("fail to update segment, the FTS lock expired.");
+		goto finish;
 	}
 
 	res = PQexec(db_conn, rewrite_sql);
@@ -1648,7 +1678,8 @@ FtsWalRepMessageSegments(CdbComponentDatabases *cdbs, fts_config * context_confi
 
 	int i = 0;
 
-	while (!allDone(&context) && FtsIsActive())
+	/* Cloudberry: without the FTS lock, leave the segments to another gpfts. */
+	while (!allDone(&context) && FtsIsActive() && holdsFTSLock())
 	{
 		ftsConnect(&context);
 		ftsPoll(&context);

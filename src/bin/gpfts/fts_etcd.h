@@ -19,7 +19,9 @@ extern int readFTSDumpFromETCD(char ** value);
 extern int writeFTSDumpFromETCD(char * value);
 extern int delFTSInfoFromETCD(void);
 extern int readStandbyPromoteReadyFromETCD(char ** value);
-extern int renewFTSLeaseFromETCD(long long lease, int timeout);
+extern int renewFTSLeaseFromETCD(long long lease, int lease_timeout);
+extern void requireFTSLock(void);
+extern bool holdsFTSLock(void);
 extern bool getFTSLockFromETCD(const char *key, char **lock, long long *lease, int lease_timeout, char *hostnamem, char *hostnamekey);
 #endif
 #endif

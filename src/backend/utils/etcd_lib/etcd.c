@@ -52,6 +52,7 @@
 #define ETCD_JSON_V3_MOD_REVISION       "mod_revision"
 #define ETCD_JSON_V3_LEASE_ID           "ID"
 #define ETCD_JSON_V3_LEASE_TTL          "TTL"
+#define ETCD_JSON_V3_RESULT             "result"
 #define ETCD_JSON_V3_MEMBER_ID           "member_id"
 #define ETCD_JSON_V3_LEADER          "leader"
 
@@ -88,6 +89,9 @@ typedef enum {
 static etcdlib_t *g_etcdlib = NULL;
 static etcdlib_t *etcdlib_endpoints_handler[MAX_ETCD_ENDPOINTS] = {0};
 static int etcdlib_endpoints_num = 0;
+
+/* Cloudberry: if set, a write is sent again after a failover only if this allows it. */
+bool (*etcdlib_allow_write_retry) (void) = NULL;
 
 static bool etcd_failover(etcdlib_t **etcdlib);
 static etcdlib_t *etcdlib_create_internal(const char* server, int port, int flags);
@@ -841,7 +845,8 @@ int
 etcdlib_set(etcdlib_t *etcdlib, const char *key, const char *value, long long ttl, bool prevExist) {
     int ret = etcdlib_set_internal(etcdlib, key, value, ttl, prevExist);
     if (ret == ETCDLIB_RC_TIMEOUT || ret == ETCDLIB_RC_ERROR) {
-        if (etcdlib_endpoints_num > 1 && etcd_failover(&etcdlib))
+        if (etcdlib_endpoints_num > 1 && etcd_failover(&etcdlib) &&
+            (etcdlib_allow_write_retry == NULL || etcdlib_allow_write_retry()))
             ret = etcdlib_set_internal(etcdlib, key, value, ttl, prevExist);
     }
     return ret;
@@ -1302,6 +1307,8 @@ etcdlib_renew_lease_internal(etcdlib_t *etcdlib, long long lease) {
 
     json_error_t error;
     json_t *js_root = NULL;
+    json_t *js_node = NULL;
+    json_t *js_ttl = NULL;
     char *request = NULL;
 
     NO_SUPPORT_IN_V2(etcdlib);
@@ -1318,7 +1325,23 @@ etcdlib_renew_lease_internal(etcdlib_t *etcdlib, long long lease) {
             retVal = ETCDLIB_JSON_DECODE_ERROR;
             goto ret;
         }
-        
+
+        js_node = json_object_get(js_root, ETCD_JSON_V3_RESULT);
+        if (!js_node) {
+            retVal = ETCDLIB_JSON_STRUCT_ERROR;
+            goto ret;
+        }
+
+        /*
+         * Cloudberry: for a lease that expired, etcd answers without an error
+         * but leaves out the TTL.
+         */
+        js_ttl = json_object_get(js_node, ETCD_JSON_V3_LEASE_TTL);
+        if (!js_ttl || !json_string_value(js_ttl) || atoll(json_string_value(js_ttl)) <= 0) {
+            retVal = ETCDLIB_RC_LEASE_EXPIRED;
+            goto ret;
+        }
+
         retVal = ETCDLIB_RC_OK;
     } else if (res == CURLE_OPERATION_TIMEDOUT) {
         retVal = ETCDLIB_RC_TIMEOUT;

@@ -41,6 +41,7 @@
 #define ETCDLIB_JSON_DECODE_ERROR        3
 #define ETCDLIB_JSON_STRUCT_ERROR        4
 #define ETCDLIB_RC_REQUEST_FAILED        5
+#define ETCDLIB_RC_LEASE_EXPIRED         6
 
 struct etcdlib_struct {
     char *host;
@@ -156,6 +157,8 @@ extern int etcdlib_unlock(etcdlib_t *etcdlib, const char *lock_key);
 extern int etcdlib_renew_lease(etcdlib_t *etcdlib, long long lease);
 
 extern int etcdlib_get_leader(etcdlib_t *etcdlib, bool *isLeader);
+
+extern bool (*etcdlib_allow_write_retry) (void);
 
 extern bool test_etcd_failover(etcdlib_t **etcdlib);
 

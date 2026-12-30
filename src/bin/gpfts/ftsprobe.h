@@ -24,6 +24,7 @@ typedef struct
 	fts_config *config;
 } fts_context;
 
+extern void FtsResetRecoveryProgress(void);
 extern bool FtsWalRepMessageSegments(CdbComponentDatabases *context, fts_config *context_config);
 
 CdbComponentDatabaseInfo * getActiveMaster(fts_context *context);
