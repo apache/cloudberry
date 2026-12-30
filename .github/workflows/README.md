@@ -42,6 +42,7 @@ This directory contains GitHub Actions workflows for Apache Cloudberry CI/CD.
 | `sqlancer-cloudberry.yml` | Fuzzing with SQLancer on a debug build | Push, PR, Manual |
 | `tpcds-benchmark.yml` | TPC-DS on the 3 newest releases, REL_2_STABLE and main, on one runner; report in the job summary | Weekly, Manual |
 | `gporca-unit-tests.yml` | GPORCA's own CMake unit and minidump tests on every build image (Debug and RelWithDebInfo) | PR touching `src/backend/gporca`, Manual |
+| `external-fts-cloudberry.yml` | Build with `--enable-external-fts` and test failover on a demo cluster and on a cluster of four containers, with the segment configuration in etcd | PR touching the FTS code, Manual |
 | `docker-cbdb-build-containers.yml` | Build Docker images for CI | Manual |
 | `docker-cbdb-test-containers.yml` | Build test Docker images | Manual |
 

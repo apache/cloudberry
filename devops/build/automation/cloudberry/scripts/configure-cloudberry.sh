@@ -72,6 +72,13 @@
 #                 When true, add option:
 #                   --with-llvm
 #
+#   ENABLE_EXTERNAL_FTS - Use the external FTS daemon, gpfts, instead of
+#                         the built-in FTS (true/false, defaults to
+#                         false). Needs jansson, and etcd to run a cluster.
+#
+#                 When true, replace --disable-external-fts with:
+#                   --enable-external-fts
+#
 # Prerequisites:
 #   - System dependencies must be installed:
 #     * xerces-c development files
@@ -172,10 +179,15 @@ if [ "${ENABLE_LLVM:-false}" = "true" ]; then
     CONFIGURE_LLVM_OPTS="--with-llvm"
 fi
 
+CONFIGURE_EXTERNAL_FTS_OPTS="--disable-external-fts"
+if [ "${ENABLE_EXTERNAL_FTS:-false}" = "true" ]; then
+    CONFIGURE_EXTERNAL_FTS_OPTS="--enable-external-fts"
+fi
+
 # Configure build
 log_section "Configure"
 execute_cmd ./configure --prefix=${BUILD_DESTINATION} \
-            --disable-external-fts \
+            ${CONFIGURE_EXTERNAL_FTS_OPTS} \
             --enable-gpcloud \
             --enable-ic-proxy \
             --enable-orafce \
