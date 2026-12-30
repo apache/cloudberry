@@ -1777,7 +1777,7 @@ cdbexplain_showExecStats(struct PlanState *planstate, ExplainState *es)
 				appendStringInfo(es->str, "_%.0f", nsi->ntuples / nsi->nloops);
 			else
 			{
-				ExplainPropertyFloat("Tuples", NULL, nsi->ntuples / nsi->nloops, 1, es);
+				ExplainPropertyFloat("Tuples", NULL, nsi->ntuples / nsi->nloops, 0, es);
 				ExplainCloseGroup("Segment", NULL, false, es);
 			}
 		}
