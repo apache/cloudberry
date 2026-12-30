@@ -1198,3 +1198,24 @@ execute checkattributeencoding('t_addcol_p2');
       3 |       1 | {0,100}     | 
 (1 row)
 
+--
+-- rows inserted while the table had no columns
+--
+create table t_addcol_nocols() using ao_row distributed randomly;
+insert into t_addcol_nocols select from generate_series(1,10);
+select count(*) from t_addcol_nocols;
+ count 
+-------
+    10
+(1 row)
+
+alter table t_addcol_nocols add column a int default 5;
+insert into t_addcol_nocols values (7);
+-- the old rows have the default value
+select a, count(*) from t_addcol_nocols group by a order by a;
+ a | count 
+---+-------
+ 5 |    10
+ 7 |     1
+(2 rows)
+

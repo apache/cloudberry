@@ -679,4 +679,13 @@ execute checkattributeencoding('t_addcol');
 execute checkattributeencoding('t_addcol_p1');
 execute checkattributeencoding('t_addcol_p2');
 
-
+--
+-- rows inserted while the table had no columns
+--
+create table t_addcol_nocols() using ao_row distributed randomly;
+insert into t_addcol_nocols select from generate_series(1,10);
+select count(*) from t_addcol_nocols;
+alter table t_addcol_nocols add column a int default 5;
+insert into t_addcol_nocols values (7);
+-- the old rows have the default value
+select a, count(*) from t_addcol_nocols group by a order by a;
