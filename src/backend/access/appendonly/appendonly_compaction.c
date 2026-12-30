@@ -778,18 +778,15 @@ AppendOptimizedTruncateToEOF(Relation aorel, AOVacuumRelStats *vacrelstats)
 		}
 		else
 		{
-			AOCSFileSegInfo 	*aocs_seginfo;
-
 			Datum		d = fastgetattr(tuple,
 										Anum_pg_aocs_vpinfo,
 										pg_aoseg_dsc, &isNull);
+			AOCSVPInfo *vpinfo = (AOCSVPInfo *) PG_DETOAST_DATUM(d);
 
-			aocs_seginfo = (AOCSFileSegInfo *) palloc0(aocsfileseginfo_size(RelationGetNumberOfAttributes(aorel)));			
-			deformAOCSVPInfo(aorel, (struct varlena *) DatumGetPointer(d), aocs_seginfo);
+			AOCSSegmentFileTruncateToEOF(aorel, segno, vpinfo, vacrelstats);
 
-			AOCSSegmentFileTruncateToEOF(aorel, segno, &aocs_seginfo->vpinfo, vacrelstats);
-
-			pfree(aocs_seginfo);
+			if (DatumGetPointer(d) != (Pointer) vpinfo)
+				pfree(vpinfo);
 		}
 	}
 	systable_endscan(aoscan);
