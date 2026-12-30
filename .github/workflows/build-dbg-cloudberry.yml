@@ -370,8 +370,6 @@ jobs:
           chmod 777 "${LOGS_DIR}"
 
           df -kh /
-          rm -rf /__t/*
-          df -kh /
 
           df -h | tee -a "${LOGS_DIR}/details/disk-usage.log"
           free -h | tee -a "${LOGS_DIR}/details/memory-usage.log"
@@ -622,8 +620,6 @@ jobs:
           chmod 777 "${LOGS_DIR}"
 
           df -kh /
-          rm -rf /__t/*
-          df -kh /
 
           df -h | tee -a "${LOGS_DIR}/details/disk-usage.log"
           free -h | tee -a "${LOGS_DIR}/details/memory-usage.log"
@@ -813,8 +809,6 @@ jobs:
           chmod -R 755 .
           chmod 777 "${LOGS_DIR}"
 
-          df -kh /
-          rm -rf /__t/*
           df -kh /
 
           df -h | tee -a "${LOGS_DIR}/details/disk-usage.log"
