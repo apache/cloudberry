@@ -11871,7 +11871,7 @@
 
 
 # contrib/adminpack functions, brought to core in GPDB.
-# the new version functions which using the GRANT system to control access instead of having hard-coded superuser checks
+# EXECUTE is granted to PUBLIC, the C functions check the privileges themselves.
 { oid => 6045, descr => 'Read text from a file',
    proname => 'pg_file_read', provolatile => 'v', prorettype => 'text', proargtypes => 'text int8 int8', prosrc => 'pg_read_file' },
 
