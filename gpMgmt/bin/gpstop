@@ -177,15 +177,14 @@ class GpStop:
                 # Disable Ctrl-C
                 signal.signal(signal.SIGINT, signal.SIG_IGN)
 
+                self._stop_external_fts()
                 self._stop_coordinator()
             finally:
                 # Reenable Ctrl-C
                 self.cleanup()
                 signal.signal(signal.SIGINT, signal.default_int_handler)
-            if self.is_external_fts:    
-                self._clean_fts()
-                if self.etcd_hosts is not None:
-                    self._clean_etcd()
+            if self.is_external_fts and self.etcd_hosts is not None:
+                self._clean_etcd()
             if self.restart:
                     logger.info("Restarting System...")
                     gp.NewGpStart.local('restarting system', verbose=logging_is_verbose(), coordinatorOnly=self.coordinatoronly,
@@ -216,6 +215,7 @@ class GpStop:
                     signal.signal(signal.SIGINT, signal.SIG_IGN)
 
                     if self.onlyThisHost is None:
+                        self._stop_external_fts()
                         self._stop_coordinator()
                         self._stop_standby()
                     self._stop_segments(segs)
@@ -239,10 +239,8 @@ class GpStop:
                     finally:
                         if self.conn:
                             self.conn.close()
-                if self.is_external_fts:
-                    self._clean_fts()
-                    if self.etcd_hosts is not None:
-                        self._clean_etcd()
+                if self.is_external_fts and self.onlyThisHost is None and self.etcd_hosts is not None:
+                    self._clean_etcd()
 
                 if self.restart:
                     logger.info("Restarting System...")
@@ -259,6 +257,13 @@ class GpStop:
                     return 2
         return 0
     
+    def _stop_external_fts(self):
+        # Cloudberry: stop gpfts before the database.  Otherwise it takes the
+        # shutdown for a failure, and can store a failover of all primaries.
+        # Then the next gpstart hangs.
+        if self.is_external_fts:
+            self._clean_fts()
+
     def _clean_fts(self):
         if not os.path.exists(self.fts_hosts):
             raise gp.GpError("FTS host file %s does not exist." % self.fts_hosts)

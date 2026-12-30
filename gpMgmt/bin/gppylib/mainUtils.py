@@ -513,6 +513,8 @@ def read_hosts(filename):
 def start_etcd(etcd, etcd_home_num, etcd_host_list):
     gphome = os.environ.get("GPHOME")
     etcd_ip = resolve_hostname(etcd)
+    if not etcd_ip:
+        raise Exception("The etcd host %s has no IPv4 address." % etcd)
     etcd_start_cmd=f"if [[ `uname -i` = aarch64 ]]; then export ETCD_UNSUPPORTED_ARCH=arm64; fi; nohup {gphome}/bin/etcd --name etcd-{etcd_home_num} --listen-client-urls http://{etcd_ip}:2379,http://127.0.0.1:2379 --advertise-client-urls http://{etcd_ip}:2379 --listen-peer-urls http://{etcd_ip}:2380 --initial-advertise-peer-urls http://{etcd_ip}:2380 --initial-cluster-token etcd-cluster-1 --initial-cluster {etcd_host_list} --initial-cluster-state new --enable-pprof &"
     cmd = f"gpssh -h {etcd} -e \"{etcd_start_cmd}\""
     subprocess.check_output(cmd, shell=True).decode()
@@ -537,7 +539,10 @@ def kill_etcd(etcd):
     subprocess.call(process_cmd, shell=True)
 
 def resolve_hostname(hostname):
-    cmd = "getent hosts %s | awk '{ print $1 }'" % hostname
+    # Cloudberry: "getent hosts" can print ::1 for the name of this host, even
+    # if /etc/hosts has another address.  Only IPv4 works, because the callers
+    # and gp_etcd_endpoints do not put brackets around an address.
+    cmd = "getent ahostsv4 %s | awk 'NR == 1 { print $1 }'" % hostname
     return subprocess.check_output(cmd, shell=True).decode().strip() 
 
 def start_single_etcd(etcd):

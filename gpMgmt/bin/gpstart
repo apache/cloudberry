@@ -100,7 +100,7 @@ class GpStart:
         fts_host_machine_list = read_hosts(self.fts_hosts)
 
         etcd_config_tmp_file = "/tmp/cbdb_etcd.conf"
-        coordinator_data_directory = os.environ.get("COORDINATOR_DATA_DIRECTORY")
+        coordinator_data_directory = gp.get_coordinatordatadir()
         copy_etcd_config_file_cmd = f"gpsync -f {self.fts_hosts} {coordinator_data_directory + '/config' + '/cbdb_etcd.conf'} =:{etcd_config_tmp_file}"
         subprocess.check_output(copy_etcd_config_file_cmd, shell=True)
         logger.info("Begin to start all FTS process.")
@@ -256,7 +256,7 @@ class GpStart:
             
         if self.etcd_hosts is None:
             logger.info("checking etcd hosts...")
-            coordinator_datadir = os.environ.get("COORDINATOR_DATA_DIRECTORY")
+            coordinator_datadir = gp.get_coordinatordatadir()
             etcd_host_machine_list = read_hosts(coordinator_datadir + "/config/etcd_host")
             for etcd in etcd_host_machine_list:
                 if not check_etcd(etcd):
