@@ -426,23 +426,31 @@ get_insert_descriptor(const Relation relation)
 	* AppendOnlyBlockDirectory_InsertPlaceholder() for details.
 	*
 	* Note: For AOCO tables, we need to only insert a placeholder block
-	* directory row for the column that uniqueness checks consult, as
-	* determined by aocs_unique_check_col().
-	* (See AppendOnlyBlockDirectory_CoversTuple())
+	* directory row for the 1st non-dropped column. This is because
+	* during a uniqueness check, only the first non-dropped column's block
+	* directory entry is consulted. (See AppendOnlyBlockDirectory_CoversTuple())
 	*/
 	if (relationHasUniqueIndex(relation) && !state->insertDesc->placeholderInserted)
 	{
-		int 				uniqueCheckCol;
+		int 				firstNonDroppedColumn = -1;
 		int64 				firstRowNum;
 		DatumStreamWrite 	*dsw;
 		BufferedAppend 		*bufferedAppend;
 		int64 				fileOffset;
 		AOCSInsertDesc 		insertDesc;
 
-		uniqueCheckCol = aocs_unique_check_col(relation);
+
+		for(int i = 0; i < relation->rd_att->natts; i++)
+		{
+			if (!relation->rd_att->attrs[i].attisdropped) {
+				firstNonDroppedColumn = i;
+				break;
+			}
+		}
+		Assert(firstNonDroppedColumn != -1);
 
 		insertDesc = state->insertDesc;
-		dsw = insertDesc->ds[uniqueCheckCol];
+		dsw = insertDesc->ds[firstNonDroppedColumn];
 		firstRowNum = dsw->blockFirstRowNum;
 		bufferedAppend = &dsw->ao_write.bufferedAppend;
 		fileOffset = BufferedAppendNextBufferPosition(bufferedAppend);
@@ -450,7 +458,7 @@ get_insert_descriptor(const Relation relation)
 		AppendOnlyBlockDirectory_InsertPlaceholder(&insertDesc->blockDirectory,
 												firstRowNum,
 												fileOffset,
-												uniqueCheckCol);
+												firstNonDroppedColumn);
 		insertDesc->placeholderInserted = true;
 	}
 	MemoryContextSwitchTo(oldcxt);
