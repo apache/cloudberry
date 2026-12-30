@@ -10,7 +10,17 @@
 -- More details please refer to FTSGetReplicationDisconnectTime.
 
 -- modify fts gucs to speed up the test.
-1: select pg_reload_conf();
+-- start_ignore
+-- Cloudberry: external FTS does not have this GUC.
+1: alter system set gp_fts_probe_interval to 10;
+-- end_ignore
+1: alter system set gp_fts_replication_attempt_count to 3;
+-- Cloudberry: the grace period also starts when the primary does, and an
+-- earlier test may have just restarted it. Keep it above the 5 seconds between
+-- two attempts, so that only the attempt count can mark the mirror down.
+1: alter system set gp_fts_mark_mirror_down_grace_period to 10;
+-- Cloudberry: the primary uses these two, so reload the segments too.
+1: select gp_segment_id, pg_reload_conf() from gp_id union select gp_segment_id, pg_reload_conf() from gp_dist_random('gp_id');
 
 SELECT role, preferred_role, content, status FROM gp_segment_configuration;
 
@@ -52,4 +62,9 @@ SELECT role, preferred_role, content, status FROM gp_segment_configuration;
 
 drop table mirror_block_t1;
 
-1: select pg_reload_conf();
+-- start_ignore
+1: alter system reset gp_fts_probe_interval;
+-- end_ignore
+1: alter system reset gp_fts_replication_attempt_count;
+1: alter system reset gp_fts_mark_mirror_down_grace_period;
+1: select gp_segment_id, pg_reload_conf() from gp_id union select gp_segment_id, pg_reload_conf() from gp_dist_random('gp_id');
