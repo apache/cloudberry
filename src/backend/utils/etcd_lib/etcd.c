@@ -25,7 +25,6 @@
 #include <string.h>
 #include <curl/curl.h>
 #include <jansson.h>
-#include <pthread.h>
 #include <stdint.h>
 
 #include "utils/etcd.h"
@@ -67,10 +66,8 @@
 #define ETCD_V34_URL_PREFIX "v3"
 #define DEFAULT_ETCD_URL_PREFIX ETCD_V33_URL_PREFIX
 
-#define MAX_GLOBAL_HOSTNAME 128
 #define MAX_ETCD_ENDPOINTS 32
-#define MAX_ETCD_FAILOVER_RETRY 60
-#define MAX_ETCD_FAILOVER_LOCK_TIMEOUT 10
+#define MAX_ETCD_FAILOVER_SECONDS 60
 
 #define NO_SUPPORT_IN_V2(ectd) \
     do { \
@@ -91,9 +88,6 @@ typedef enum {
 static etcdlib_t *g_etcdlib = NULL;
 static etcdlib_t *etcdlib_endpoints_handler[MAX_ETCD_ENDPOINTS] = {0};
 static int etcdlib_endpoints_num = 0;
-static char current_etcd_host[MAX_GLOBAL_HOSTNAME];
-static pthread_mutex_t etcd_failover_lock = PTHREAD_MUTEX_INITIALIZER;
-static bool etcd_failover_running = false;
 
 static bool etcd_failover(etcdlib_t **etcdlib);
 static etcdlib_t *etcdlib_create_internal(const char* server, int port, int flags);
@@ -241,6 +235,19 @@ performRequest(CURL **curl, char *url, request_t request, void *reqData, void *r
         *curl = NULL;
     }
 
+    /*
+     * Cloudberry: a member that lost contact with the rest of the etcd cluster
+     * still answers, with an error like 503.  Report it as a failure, so that
+     * the caller tries another endpoint.
+     */
+    if (res == CURLE_OK) {
+        long status = 0;
+
+        curl_easy_getinfo(*curl, CURLINFO_RESPONSE_CODE, &status);
+        if (status >= 500)
+            res = CURLE_HTTP_RETURNED_ERROR;
+    }
+
     return res;
 }
 
@@ -254,42 +261,54 @@ static size_t WriteMemoryCallback(void *contents, size_t size, size_t nmemb, voi
  * External function definition
  */
 
+/*
+ * Cloudberry: replace the endpoint that failed by the current leader.  This
+ * swaps the contents of the two handlers, so that the caller's pointer, which
+ * later requests use too, refers to the leader from now on.
+ *
+ * Callers with more than one thread must serialize all requests, because the
+ * handlers are not safe to share.
+ */
 static bool
 etcd_failover(etcdlib_t **etcdlib) {
-    bool isEletedLeader = false;
-    bool res = false;
-    int retry_count = 0;
-    struct timespec time_out;
-    clock_gettime(CLOCK_REALTIME, &time_out);
-    time_out.tv_sec += MAX_ETCD_FAILOVER_LOCK_TIMEOUT;
+    /* Where to go on after giving up, so that the last ones get a turn too. */
+    static int next = 0;
+    struct timespec start, now;
+    bool first_pass = true;
 
-    /* etcd_failover_running flag ensures that there is only one failover request running at the same time.*/
-    if (etcd_failover_running) {
-        return true;
-    }
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    do {
+        for (int n = 0; n < etcdlib_endpoints_num; n++) {
+            int i = (next + n) % etcdlib_endpoints_num;
+            etcdlib_t *handler = etcdlib_endpoints_handler[i];
+            etcdlib_t failed = **etcdlib;
+            bool isLeader = false;
 
-    while (isEletedLeader == false && retry_count <= MAX_ETCD_FAILOVER_RETRY) {
-        for (int i = 0; i < etcdlib_endpoints_num; i++) {
-            if (strcmp(etcdlib_endpoints_handler[i]->host, current_etcd_host) == 0)
+            /* Later, the endpoint that failed may have come back. */
+            if (handler == *etcdlib && first_pass)
                 continue;
-            pthread_mutex_timedlock(&etcd_failover_lock, &time_out);
-            etcd_failover_running = true;
-            if (etcdlib_get_leader(etcdlib_endpoints_handler[i], &isEletedLeader) != ETCDLIB_RC_OK)
-                continue;
-            etcd_failover_running = false;
-            pthread_mutex_unlock(&etcd_failover_lock);
-            if (isEletedLeader) {
-                printf("failoverHostLeaderFromETCD failover etcd connection to new leader: %s:%d\n", 
-                      etcdlib_endpoints_handler[i]->host, etcdlib_endpoints_handler[i]->port);
-                *etcdlib = etcdlib_endpoints_handler[i];
-                res = true;
-                break;
+            /* Each of them can take DEFAULT_CURL_TIMEOUT. */
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            if (now.tv_sec - start.tv_sec >= MAX_ETCD_FAILOVER_SECONDS) {
+                next = i;
+                return false;
             }
+            if (etcdlib_get_leader(handler, &isLeader) != ETCDLIB_RC_OK || !isLeader)
+                continue;
+
+            fprintf(stderr, "failoverHostLeaderFromETCD failover etcd connection to new leader: %s:%d\n",
+                    handler->host, handler->port);
+            if (handler != *etcdlib) {
+                **etcdlib = *handler;
+                *handler = failed;
+            }
+            return true;
         }
+        first_pass = false;
         sleep(1);
-        retry_count ++;
-    }
-    return res;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+    } while (now.tv_sec - start.tv_sec < MAX_ETCD_FAILOVER_SECONDS);
+    return false;
 }
 
 /**
@@ -322,7 +341,6 @@ etcdlib_t *
 etcdlib_create(etcdlib_endpoint_t *etcd_endpoints, int etcd_endpoints_num, int flags) {
     etcdlib_endpoints_num = etcd_endpoints_num;
     etcdlib_endpoint_t *petcd_endpoints = etcd_endpoints;
-    strncpy(current_etcd_host, petcd_endpoints->etcd_host, MAX_GLOBAL_HOSTNAME);
     for (int i = 0; i < etcd_endpoints_num; i++, petcd_endpoints++) {
         etcdlib_endpoints_handler[i] = etcdlib_create_internal(petcd_endpoints->etcd_host, petcd_endpoints->etcd_port, flags);
     }
@@ -1496,8 +1514,8 @@ etcdlib_get_leader(etcdlib_t *etcdlib, bool *isLeader) {
     struct MemoryStruct reply;
     int retVal = ETCDLIB_RC_ERROR;
     char * url = NULL;
-    long member = 0;
-    long leader = 0;
+    unsigned long long member = 0;
+    unsigned long long leader = 0;
     int res;
 
     json_error_t error;
@@ -1533,8 +1551,8 @@ etcdlib_get_leader(etcdlib_t *etcdlib, bool *isLeader) {
             goto ret;
         }
 
-        member = atoll(pstrdup(json_string_value(memberId)));
-        leader = atoll(pstrdup(json_string_value(leaderId)));
+        member = strtoull(json_string_value(memberId), NULL, 10);
+        leader = strtoull(json_string_value(leaderId), NULL, 10);
         if (!member || !leader) {
             retVal = ETCDLIB_JSON_STRUCT_ERROR;
             goto ret;
