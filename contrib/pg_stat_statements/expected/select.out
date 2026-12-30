@@ -213,11 +213,15 @@ SELECT * FROM pgss_a JOIN pgss_b ON pgss_b.a_id = pgss_a.id FOR KEY SHARE;
 
 -- test wait policies
 SELECT * FROM pgss_a JOIN pgss_b ON pgss_b.a_id = pgss_a.id FOR UPDATE NOWAIT;
+WARNING:  Upgrade the lockmode to ExclusiveLock on table(pgss_a) and ignore the wait policy.
+WARNING:  Upgrade the lockmode to ExclusiveLock on table(pgss_b) and ignore the wait policy.
  id | id | a_id 
 ----+----+------
 (0 rows)
 
 SELECT * FROM pgss_a JOIN pgss_b ON pgss_b.a_id = pgss_a.id FOR UPDATE SKIP LOCKED;
+WARNING:  Upgrade the lockmode to ExclusiveLock on table(pgss_a) and ignore the wait policy.
+WARNING:  Upgrade the lockmode to ExclusiveLock on table(pgss_b) and ignore the wait policy.
  id | id | a_id 
 ----+----+------
 (0 rows)

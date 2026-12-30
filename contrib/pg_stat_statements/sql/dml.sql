@@ -84,12 +84,22 @@ WITH sizes AS (
   SELECT
     pg_relation_size('pgss_extend_tab') / current_setting('block_size')::int8 AS rel_size,
     pg_relation_size('pgss_extend_temp_tab') / current_setting('block_size')::int8 AS temp_rel_size
+),
+-- Cloudberry: temporary tables use shared buffers, not local buffers (see
+-- RelationUsesLocalBuffers()), so their writes count as shared blocks.
+-- Check the two INSERTs apart.
+blks AS (
+  SELECT
+    query LIKE '%pgss_extend_temp_tab%' AS is_temp,
+    shared_blks_written AS written,
+    shared_blks_dirtied AS dirtied
+  FROM pg_stat_statements WHERE query LIKE 'INSERT INTO pgss_extend%'
 )
 SELECT
-    SUM(local_blks_written) >= (SELECT temp_rel_size FROM sizes) AS temp_written_ok,
-    SUM(local_blks_dirtied) >= (SELECT temp_rel_size FROM sizes) AS temp_dirtied_ok,
-    SUM(shared_blks_written) >= (SELECT rel_size FROM sizes) AS written_ok,
-    SUM(shared_blks_dirtied) >= (SELECT rel_size FROM sizes) AS dirtied_ok
-FROM pg_stat_statements;
+    SUM(written) FILTER (WHERE is_temp) >= (SELECT temp_rel_size FROM sizes) AS temp_written_ok,
+    SUM(dirtied) FILTER (WHERE is_temp) >= (SELECT temp_rel_size FROM sizes) AS temp_dirtied_ok,
+    SUM(written) FILTER (WHERE NOT is_temp) >= (SELECT rel_size FROM sizes) AS written_ok,
+    SUM(dirtied) FILTER (WHERE NOT is_temp) >= (SELECT rel_size FROM sizes) AS dirtied_ok
+FROM blks;
 
 SELECT pg_stat_statements_reset();

@@ -932,12 +932,6 @@ standard_ExecutorRun(QueryDesc *queryDesc,
 	}
 
 	/*
-	 * Update es_total_processed to keep track of the number of tuples
-	 * processed across multiple ExecutorRun() calls.
-	 */
-	estate->es_total_processed += estate->es_processed;
-
-	/*
 	 * Need a try/catch block here so that if an ereport is called from
 	 * within ExecutePlan, we can clean up by calling CdbCheckDispatchResult.
 	 * This cleans up the asynchronous commands running through the threads launched from
@@ -1127,6 +1121,26 @@ standard_ExecutorRun(QueryDesc *queryDesc,
 		dest->rShutdown(dest);
 	if (es_processed)
 		estate->es_processed = es_processed;
+
+	/*
+	 * Cloudberry: every segment reports the rows it changed in a replicated
+	 * table.  Adjust the count here, before es_total_processed and the
+	 * instrumentation take it, and not later in ExecEndPlan(), which runs
+	 * after pg_stat_statements' ExecutorEnd hook has read them.  A SELECT
+	 * with a data-modifying CTE counts its own result rows, so leave it.
+	 */
+	if (operation != CMD_SELECT)
+		AdjustReplicatedTableCounts(estate);
+
+	/*
+	 * Update es_total_processed to keep track of the number of tuples
+	 * processed across multiple ExecutorRun() calls.
+	 *
+	 * Cloudberry: do it here, after the plan has run and the QD has taken
+	 * the segments' row counts, not before es_processed is set.
+	 */
+	estate->es_total_processed += estate->es_processed;
+
 	if (queryDesc->totaltime)
 		InstrStopNode(queryDesc->totaltime, estate->es_processed);
 
@@ -2729,9 +2743,6 @@ ExecEndPlan(PlanState *planstate, EState *estate)
 	 * away anyway.
 	 */
 	ExecResetTupleTable(estate->es_tupleTable, false);
-
-	/* Adjust INSERT/UPDATE/DELETE count for replicated table ON QD */
-	AdjustReplicatedTableCounts(estate);
 
 	/*
 	 * Close any Relations that have been opened for range table entries or
