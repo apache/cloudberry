@@ -61,31 +61,22 @@ bool			gp_statistics_use_fkeys = false;
  * and the array can be used to distinguish real NULLs from values that were
  * too large to be included in the sample.
  *
- * So overall, this returns a result set like this:
+ * The summary row also carries stadistinct_array and ndv_sample_usable.
+ * These arrays use physical attribute positions, including dropped columns.
+ * The latter flags local NDV estimates supported by repeats or full sample
+ * coverage; ordinary leaf ANALYZE still uses every NDV estimate.  Merged root
+ * statistics only reuse estimates supported by every nonempty segment.
  *
- * postgres=# select * from pg_catalog.gp_acquire_sample_rows('foo'::regclass, 400, 'f') as (
- *     -- special columns
- *     totalrows pg_catalog.float8,
- *     totaldeadrows pg_catalog.float8,
- *     oversized_cols_length pg_catalog._float8,
- *     -- columns matching the table
- *     id int4,
- *     t text
- *  );
- *  totalrows | totaldeadrows | oversized_cols_length | id  |    t
- * -----------+---------------+-----------------------+-----+---------
- *            |               |                       |   1 | foo
- *            |               |                       |   2 | bar
- *            |               | {0,3004}              |  50 |
- *            |               |                       | 100 | foo 100
- *          2 |             0 |                       |     | 
- *          1 |             0 |                       |     | 
- *          1 |             0 |                       |     | 
- * (7 rows)
+ * For a table foo(id int4, t text), the result has these columns:
  *
- * The first four rows form the actual sample. One of the columns contained
- * an oversized array datum. The function is marked as EXECUTE ON SEGMENTS in
- * the catalog so you get one summary row *for each segment*.
+ *     totalrows float8, totaldeadrows float8,
+ *     oversized_cols_length float8[], stadistinct_array float8[],
+ *     ndv_sample_usable bool[], id int4, t text
+ *
+ * The function is marked as EXECUTE ON SEGMENTS in the catalog, so there is
+ * one summary row for each segment.  The two summary arrays are NULL in the
+ * actual sample rows.
+
  */
 Datum
 gp_acquire_sample_rows(PG_FUNCTION_ARGS)
@@ -133,6 +124,7 @@ gp_acquire_sample_rows(PG_FUNCTION_ARGS)
 
 		/* will be init in `analyze_rel` */
 		ctx->stadistincts = (Datum *) palloc0(relDesc->natts * sizeof(Datum));
+		ctx->ndv_sample_usable = palloc0(relDesc->natts * sizeof(Datum));
 
 		MemSet(&params, 0, sizeof(VacuumParams));
 		params.options |= VACOPT_ANALYZE;
@@ -187,11 +179,18 @@ gp_acquire_sample_rows(PG_FUNCTION_ARGS)
 						   FLOAT8ARRAYOID,
 						   -1,
 						   0);
-		/* stadistinct for each live column */
+		/* Per-attribute summaries retain dropped-column positions. */
 		TupleDescInitEntry(outDesc,
 						   4,
 						   "stadistinct_array",
 						   FLOAT8ARRAYOID,
+						   -1,
+						   0);
+
+		TupleDescInitEntry(outDesc,
+						   5,
+						   "ndv_sample_usable",
+						   BOOLARRAYOID,
 						   -1,
 						   0);
 
@@ -313,6 +312,8 @@ gp_acquire_sample_rows(PG_FUNCTION_ARGS)
 
 		outvalues[3] = (Datum) 0;
 		outnulls[3] = true;
+		outvalues[4] = (Datum) 0;
+		outnulls[4] = true;
 
 		res = heap_form_tuple(outDesc, outvalues, outnulls);
 
@@ -338,6 +339,10 @@ gp_acquire_sample_rows(PG_FUNCTION_ARGS)
 		outvalues[3] = PointerGetDatum(construct_array(ctx->stadistincts, relDesc->natts,
 														FLOAT8OID, 8, true, 'd'));
 		outnulls[3] = false;
+		outvalues[4] = PointerGetDatum(construct_array(ctx->ndv_sample_usable,
+														relDesc->natts, BOOLOID,
+														1, true, TYPALIGN_CHAR));
+		outnulls[4] = false;
 
 		for (outattno = NUM_SAMPLE_FIXED_COLS + 1; outattno <= outDesc->natts; outattno++)
 		{

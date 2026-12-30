@@ -150,6 +150,9 @@
  */
 #define GP_HLL_ERROR_MARGIN  0.003
 
+/* A narrower range cannot justify refining the NDV_BY_SEGMENTS estimate. */
+#define NDV_BOUNDS_RELATIVE_TOLERANCE 0.01
+
 /* Per-index data for ANALYZE */
 typedef struct AnlIndexData
 {
@@ -158,16 +161,6 @@ typedef struct AnlIndexData
 	VacAttrStats **vacattrstats;	/* index attrs to analyze */
 	int			attr_cnt;
 } AnlIndexData;
-
-/* Extra state for columns whose root statistics are merged from leaves. */
-typedef struct MergeAnalyzeData
-{
-	/* Keep the standard type information first for extended statistics. */
-	StdAnalyzeData std;
-	double		ndvbs_lower;
-	double		ndvbs_upper;
-} MergeAnalyzeData;
-
 
 /* Default statistics target (GUC parameter) */
 int			default_statistics_target = 100;
@@ -179,6 +172,8 @@ static BufferAccessStrategy vac_strategy;
 Bitmapset	**acquire_func_colLargeRowIndexes;
 double		 *acquire_func_colLargeRowLength;
 double		 *acquire_func_colNDVBySeg;
+static bool *acquire_func_colNDVSampleUsable;
+static bool *acquire_func_sampleAllLeaves;
 
 static void do_analyze_rel(Relation onerel,
 						   VacuumParams *params, List *va_cols,
@@ -219,9 +214,6 @@ static void analyze_rel_internal(Oid relid, RangeVar *relation,
 								 bool in_outer_xact, BufferAccessStrategy bstrategy,
 								 gp_acquire_sample_rows_context *ctx);
 static void acquire_hll_by_query(Relation onerel, int nattrs, VacAttrStats **attrstats, int elevel);
-static void sample_merged_ndv_by_segments(Relation onerel, int attr_cnt,
-										VacAttrStats **attrstats,
-										int elevel, bool sampled, double *colndv);
 static void merge_leaf_stats(VacAttrStatsP stats,
 								AnalyzeAttrFetchFunc fetchfunc,
 								int samplerows, double totalrows);
@@ -517,7 +509,9 @@ do_analyze_rel(Relation onerel, VacuumParams *params,
 	Bitmapset **colLargeRowIndexes;
 	double     *colLargeRowLength;
 	double     *colNDVBySeg;
+	bool	   *colNDVSampleUsable;
 	bool		sample_needed;
+	bool		sample_all_leaves = true;
 
 	int64		AnalyzePageHit = VacuumPageHit;
 	int64		AnalyzePageMiss = VacuumPageMiss;
@@ -759,6 +753,8 @@ do_analyze_rel(Relation onerel, VacuumParams *params,
 	colLargeRowIndexes = (Bitmapset **) palloc0(sizeof(Bitmapset *) * max_natts);
 	colLargeRowLength = (double *)palloc0(sizeof(double) * max_natts);
 	colNDVBySeg = (double *)palloc0(sizeof(double) * max_natts);
+	colNDVSampleUsable = palloc(max_natts * sizeof(bool));
+	memset(colNDVSampleUsable, true, max_natts * sizeof(bool));
 
 	if ((params->options & VACOPT_FULLSCAN) != 0)
 	{
@@ -822,6 +818,8 @@ do_analyze_rel(Relation onerel, VacuumParams *params,
 		acquire_func_colLargeRowIndexes = colLargeRowIndexes;
 		acquire_func_colLargeRowLength = colLargeRowLength;
 		acquire_func_colNDVBySeg = colNDVBySeg;
+		acquire_func_colNDVSampleUsable = colNDVSampleUsable;
+		acquire_func_sampleAllLeaves = &sample_all_leaves;
 		pgstat_progress_update_param(PROGRESS_ANALYZE_PHASE,
 									 inh ? PROGRESS_ANALYZE_PHASE_ACQUIRE_SAMPLE_ROWS_INH :
 									 PROGRESS_ANALYZE_PHASE_ACQUIRE_SAMPLE_ROWS);
@@ -836,6 +834,8 @@ do_analyze_rel(Relation onerel, VacuumParams *params,
 		acquire_func_colLargeRowIndexes = NULL;
 		acquire_func_colLargeRowLength = NULL;
 		acquire_func_colNDVBySeg = NULL;
+		acquire_func_colNDVSampleUsable = NULL;
+		acquire_func_sampleAllLeaves = NULL;
 		if (ctx)
 			MemoryContextSwitchTo(anl_context);
 	}
@@ -871,6 +871,10 @@ do_analyze_rel(Relation onerel, VacuumParams *params,
 		ctx->num_sample_rows = numrows;
 		ctx->totalrows = totalrows;
 		ctx->totaldeadrows = totaldeadrows;
+		/* Empty QEs need no extrapolation, unless the sampler skipped leaves. */
+		for (i = 0; i < onerel->rd_att->natts; i++)
+			ctx->ndv_sample_usable[i] =
+				BoolGetDatum(sample_all_leaves && totalrows == 0);
 	}
 
 	/*
@@ -880,9 +884,9 @@ do_analyze_rel(Relation onerel, VacuumParams *params,
 	 * structure is allocated in anl_context.
 	 *
 	 * When root partition statistics can be merged from the leaves, compute
-	 * them even without sample rows.  NDV_BY_SEGMENTS may still require an
-	 * inherited sample after the merge to resolve ambiguous cross-partition
-	 * segment overlap; reuse an existing sample when possible.
+	 * them even without sample rows.  NDV_BY_SEGMENTS uses leaf colocation
+	 * and frequencies unless another statistic already requires a usable
+	 * inherited sample.  Never acquire a sample just to refine this slot.
 	 */
 	if (numrows > 0 || !sample_needed)
 	{
@@ -929,6 +933,8 @@ do_analyze_rel(Relation onerel, VacuumParams *params,
 			if (Gp_role == GP_ROLE_DISPATCH && GpPolicyIsPartitioned(onerel->rd_cdbpolicy))
 			{
 				stats->stadistinctbyseg = colNDVBySeg[stats->attr->attnum - 1];
+				stats->ndv_sample_usable = sample_needed &&
+					colNDVSampleUsable[stats->attr->attnum - 1];
 			}
 
 			stats->tupDesc = onerel->rd_att;
@@ -1053,14 +1059,15 @@ do_analyze_rel(Relation onerel, VacuumParams *params,
 			if (Gp_role == GP_ROLE_EXECUTE) {
 				Assert(ctx->stadistincts);
 				ctx->stadistincts[stats->attr->attnum - 1] = Float8GetDatum(stats->stadistinct);
+				ctx->ndv_sample_usable[stats->attr->attnum - 1] =
+					BoolGetDatum(sample_all_leaves && stats->stats_valid &&
+								 stats->ndv_sample_usable &&
+								 !OidIsValid(stats->attrtype->typanalyze));
 			}
 
 			MemoryContextResetAndDeleteChildren(col_context);
 		}
 
-		/* Resolve segment overlap that cannot be inferred from leaf summaries. */
-		sample_merged_ndv_by_segments(onerel, attr_cnt, vacattrstats,
-										 elevel, sample_needed, colNDVBySeg);
 
 		/*
 		 * Datums exceeding WIDTH_THRESHOLD are masked as NULL in the sample, and
@@ -2145,6 +2152,8 @@ acquire_inherited_sample_rows(Relation onerel, int elevel,
 
 			if (!ok)
 			{
+				if (acquire_func_sampleAllLeaves)
+					*acquire_func_sampleAllLeaves = false;
 				/* ignore, but release the lock on it */
 				Assert(childrel != onerel);
 				table_close(childrel, AccessShareLock);
@@ -2271,6 +2280,8 @@ acquire_inherited_sample_rows(Relation onerel, int elevel,
 				*totalrows += trows;
 				*totaldeadrows += tdrows;
 			}
+			else if (acquire_func_sampleAllLeaves)
+				*acquire_func_sampleAllLeaves = false;
 		}
 
 		/*
@@ -2755,6 +2766,7 @@ process_sample_rows(Tuplestorestate *sampleStore,
 	Bitmapset **colLargeRowIndexes = acquire_func_colLargeRowIndexes;
 	double     *colLargeRowLength = acquire_func_colLargeRowLength;
 	double     *colNDVBySeg = acquire_func_colNDVBySeg;
+	bool	   *colNDVSampleUsable = acquire_func_colNDVSampleUsable;
 	TupleDesc	relDesc = RelationGetDescr(onerel);
 	TupleDesc	funcTupleDesc;
 	TupleDesc	sampleTupleDesc;
@@ -2801,6 +2813,7 @@ process_sample_rows(Tuplestorestate *sampleStore,
 	TupleDescInitEntry(funcTupleDesc, (AttrNumber) 2, "", FLOAT8OID, -1, 0);
 	TupleDescInitEntry(funcTupleDesc, (AttrNumber) 3, "", FLOAT8ARRAYOID, -1, 0);
 	TupleDescInitEntry(funcTupleDesc, (AttrNumber) 4, "", FLOAT8ARRAYOID, -1, 0);
+	TupleDescInitEntry(funcTupleDesc, (AttrNumber) 5, "", BOOLARRAYOID, -1, 0);
 	
 	for (i = 0; i < relDesc->natts; i++)
 	{
@@ -2939,6 +2952,19 @@ process_sample_rows(Tuplestorestate *sampleStore,
 						colNDVBySeg[i] += DatumGetFloat8(colndv[i]);
 					}
 				}
+				pfree(colndv);
+				pfree(nulls);
+
+				/* Empty QEs report true; a skipped leaf makes the sample unusable. */
+				Assert(!funcRetNulls[4]);
+				arrayVal = DatumGetArrayTypeP(funcRetValues[4]);
+				deconstruct_array(arrayVal, BOOLOID, 1, true, TYPALIGN_CHAR,
+								  &colndv, &nulls, &numelems);
+				Assert(numelems == relDesc->natts);
+				for (i = 0; i < numelems; i++)
+					colNDVSampleUsable[i] &= !nulls[i] && DatumGetBool(colndv[i]);
+				pfree(colndv);
+				pfree(nulls);
 			}
 			else
 			{
@@ -3129,317 +3155,6 @@ acquire_sample_rows_dispatcher(Relation onerel, bool inh, int elevel,
 	MemoryContextDelete(sampleContext);
 
 	return sampleTuples;
-}
-
-/*
- * Estimate local inherited NDV for the requested attributes only.  Unlike
- * gp_acquire_sample_rows(), this helper neither sends sample tuples to the QD
- * nor updates local catalog statistics.  The standard type analyzers supply
- * the same NDV estimator used by ordinary ANALYZE; their other results are
- * transient.  Keep the sample on the QE and return one float8 array per QE,
- * in the same order as the requested attribute numbers.
- */
-Datum
-gp_acquire_ndv_by_segments(PG_FUNCTION_ARGS)
-{
-	Oid			relid = PG_GETARG_OID(0);
-	int			targrows = PG_GETARG_INT32(1);
-	ArrayType  *attnums = PG_GETARG_ARRAYTYPE_P(2);
-	Datum	   *attributes;
-	int			nattributes;
-	Datum	   *ndvs;
-	Relation	onerel;
-	Bitmapset  *seen = NULL;
-	MemoryContext caller_context = CurrentMemoryContext;
-	MemoryContext sample_context;
-	MemoryContext saved_anl_context = anl_context;
-	BufferAccessStrategy saved_strategy = vac_strategy;
-	BufferAccessStrategy strategy;
-	Oid			save_userid;
-	int			save_sec_context;
-	int			save_nestlevel;
-
-	if (Gp_role != GP_ROLE_EXECUTE)
-		ereport(ERROR,
-				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-				 errmsg("local NDV sampling must run on a segment")));
-	if (targrows < 1)
-		ereport(ERROR,
-				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
-				 errmsg("sample size must be greater than zero")));
-	if (ARR_NDIM(attnums) != 1 || ARR_HASNULL(attnums))
-		ereport(ERROR,
-				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
-				 errmsg("attribute numbers must be a nonempty one-dimensional array without nulls")));
-	deconstruct_array(attnums, INT2OID, sizeof(int16), true, TYPALIGN_SHORT,
-					  &attributes, NULL, &nattributes);
-
-	onerel = table_open(relid, AccessShareLock);
-	if (!object_ownercheck(RelationRelationId, relid, GetUserId()))
-		aclcheck_error(ACLCHECK_NOT_OWNER, OBJECT_TABLE,
-					   RelationGetRelationName(onerel));
-	if (onerel->rd_rel->relkind != RELKIND_PARTITIONED_TABLE)
-		ereport(ERROR,
-				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
-				 errmsg("relation \"%s\" is not a partitioned table",
-						RelationGetRelationName(onerel))));
-
-	for (int i = 0; i < nattributes; i++)
-	{
-		AttrNumber attnum = DatumGetInt16(attributes[i]);
-
-		if (attnum <= 0 || attnum > onerel->rd_att->natts ||
-			TupleDescAttr(onerel->rd_att, attnum - 1)->attisdropped)
-			ereport(ERROR,
-					(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
-					 errmsg("invalid attribute number %d", attnum)));
-		if (bms_is_member(attnum, seen))
-			ereport(ERROR,
-					(errcode(ERRCODE_DUPLICATE_COLUMN),
-					 errmsg("attribute number %d appears more than once", attnum)));
-		seen = bms_add_member(seen, attnum);
-	}
-	bms_free(seen);
-	ndvs = palloc(nattributes * sizeof(Datum));
-	sample_context = AllocSetContextCreate(caller_context, "Analyze local NDV",
-										  ALLOCSET_DEFAULT_SIZES);
-	strategy = GetAccessStrategy(BAS_VACUUM);
-	GetUserIdAndSecContext(&save_userid, &save_sec_context);
-	SetUserIdAndSecContext(onerel->rd_rel->relowner,
-						  save_sec_context | SECURITY_RESTRICTED_OPERATION);
-	save_nestlevel = NewGUCNestLevel();
-
-	PG_TRY();
-	{
-		HeapTuple  *rows;
-		int			numrows;
-		double		totalrows;
-		double		deadrows;
-		MemoryContext col_context;
-
-		MemoryContextSwitchTo(sample_context);
-		vac_strategy = strategy;
-		rows = palloc(targrows * sizeof(HeapTuple));
-		pgstat_progress_start_command(PROGRESS_COMMAND_ANALYZE, relid);
-		pgstat_progress_update_param(PROGRESS_ANALYZE_PHASE,
-									 PROGRESS_ANALYZE_PHASE_ACQUIRE_SAMPLE_ROWS_INH);
-		numrows = acquire_inherited_sample_rows(onerel, DEBUG2, rows, targrows,
-												&totalrows, &deadrows);
-		col_context = AllocSetContextCreate(sample_context, "Analyze NDV column",
-											   ALLOCSET_DEFAULT_SIZES);
-		pgstat_progress_update_param(PROGRESS_ANALYZE_PHASE,
-									 PROGRESS_ANALYZE_PHASE_COMPUTE_STATS);
-
-		for (int i = 0; i < nattributes; i++)
-		{
-			double		ndv = 0;
-
-			CHECK_FOR_INTERRUPTS();
-			MemoryContextSwitchTo(col_context);
-			anl_context = col_context;
-			if (numrows > 0)
-			{
-				VacAttrStats *stats;
-
-				stats = examine_attribute(onerel, DatumGetInt16(attributes[i]),
-										  NULL, DEBUG2);
-				if (stats != NULL)
-				{
-					AttributeOpts *aopt;
-
-					stats->tupDesc = onerel->rd_att;
-					stats->rows = rows;
-					stats->compute_stats(stats, std_fetch_func, numrows, totalrows);
-					/* Match the inherited NDV override in do_analyze_rel(). */
-					aopt = get_attribute_options(relid, stats->attr->attnum);
-					if (aopt != NULL && aopt->n_distinct_inherited != 0.0)
-						stats->stadistinct = aopt->n_distinct_inherited;
-					if (stats->stats_valid)
-						ndv = stats->stadistinct < 0 ?
-							-stats->stadistinct * totalrows : stats->stadistinct;
-				}
-			}
-			/* Allocate pass-by-reference float8 Datums outside col_context. */
-			MemoryContextSwitchTo(caller_context);
-			ndvs[i] = Float8GetDatum(isfinite(ndv) && ndv > 0 ? ndv : 0);
-			MemoryContextReset(col_context);
-		}
-	}
-	PG_FINALLY();
-	{
-		MemoryContextSwitchTo(caller_context);
-		anl_context = saved_anl_context;
-		vac_strategy = saved_strategy;
-		pgstat_progress_end_command();
-		AtEOXact_GUC(false, save_nestlevel);
-		SetUserIdAndSecContext(save_userid, save_sec_context);
-		FreeAccessStrategy(strategy);
-		MemoryContextDelete(sample_context);
-	}
-	PG_END_TRY();
-	table_close(onerel, AccessShareLock);
-
-	PG_RETURN_ARRAYTYPE_P(construct_array(ndvs, nattributes, FLOAT8OID,
-										 sizeof(float8), FLOAT8PASSBYVAL,
-										 TYPALIGN_DOUBLE));
-}
-
-/* Collect local NDV summaries through command dispatch, without sample tuples. */
-static void
-acquire_merged_ndv_by_segments(Relation onerel, List *attnums, int targrows,
-							   int elevel, double *colndv)
-{
-	StringInfoData query;
-	ListCell   *lc;
-	CdbPgResults results = {NULL, 0};
-	bool		first = true;
-	int			nattributes = list_length(attnums);
-	int			numsegments = onerel->rd_cdbpolicy->numsegments;
-
-	if (numsegments <= 0)
-		numsegments = getgpsegmentCount();
-	initStringInfo(&query);
-	appendStringInfo(&query,
-					 "SELECT pg_catalog.gp_acquire_ndv_by_segments(%u, %d, ARRAY[",
-					 RelationGetRelid(onerel), Max(1, targrows / numsegments));
-	foreach(lc, attnums)
-	{
-		appendStringInfo(&query, "%s%d", first ? "" : ",", lfirst_int(lc));
-		first = false;
-	}
-	appendStringInfoString(&query, "]::int2[])");
-	elog(elevel, "Executing SQL: %s", query.data);
-
-	PG_TRY();
-	{
-		CdbDispatchCommand(query.data, DF_WITH_SNAPSHOT, &results);
-		for (int seg = 0; seg < results.numResults; seg++)
-		{
-			PGresult   *result = results.pg_results[seg];
-			ArrayType  *ndvs;
-			Datum	   *values;
-			bool	   *nulls;
-			int			nvalues;
-			int			i = 0;
-
-			if (PQresultStatus(result) != PGRES_TUPLES_OK ||
-				PQntuples(result) != 1 || PQnfields(result) != 1 ||
-				PQgetisnull(result, 0, 0))
-				elog(ERROR, "invalid local NDV sampling result");
-			ndvs = DatumGetArrayTypeP(OidInputFunctionCall(F_ARRAY_IN,
-				PQgetvalue(result, 0, 0), FLOAT8OID, -1));
-			deconstruct_array(ndvs, FLOAT8OID, sizeof(float8), FLOAT8PASSBYVAL,
-							  TYPALIGN_DOUBLE, &values, &nulls, &nvalues);
-			if (nvalues != nattributes)
-				elog(ERROR, "unexpected number of local NDV estimates");
-			foreach(lc, attnums)
-			{
-				double		ndv = nulls[i] ? -1 : DatumGetFloat8(values[i]);
-
-				if (!isfinite(ndv) || ndv < 0)
-					elog(ERROR, "invalid local NDV estimate");
-				colndv[lfirst_int(lc) - 1] += ndv;
-				i++;
-			}
-			pfree(values);
-			pfree(nulls);
-			pfree(ndvs);
-		}
-	}
-	PG_FINALLY();
-	{
-		cdbdisp_clearCdbPgResults(&results);
-	}
-	PG_END_TRY();
-	pfree(query.data);
-}
-
-/*
- * Leaf NDV summaries do not identify the segments holding a value in different
- * partitions.  When they leave a range of possible root NDV_BY_SEGMENTS, use
- * the existing inherited sampler: each QE estimates NDV across its partitions
- * and the dispatcher sums those estimates.  This handles both correlated
- * columns and sparse leaves without assuming stable cross-partition placement.
- *
- * Reuse a sample already needed for another column or extended statistics.
- * Otherwise request local NDV summaries for just the ambiguous columns, with
- * one inherited sample per QE and no sample tuples transferred to the QD.
- * Retain the merged NDV, MCV and histogram statistics.  A column with no sampled
- * non-null values keeps its bounded frequency estimate rather than being
- * declared colocated.
- */
-static void
-sample_merged_ndv_by_segments(Relation onerel, int attr_cnt,
-								 VacAttrStats **attrstats,
-								 int elevel, bool sampled, double *colndv)
-{
-	List	   *attnums = NIL;
-	int			targrows = 100;
-
-	if (Gp_role != GP_ROLE_DISPATCH ||
-		!GpPolicyIsPartitioned(onerel->rd_cdbpolicy))
-		return;
-
-	for (int i = 0; i < attr_cnt; i++)
-	{
-		VacAttrStats *stats = attrstats[i];
-		MergeAnalyzeData *merged;
-
-		if (stats->compute_stats != merge_leaf_stats || !stats->stats_valid)
-			continue;
-		merged = (MergeAnalyzeData *) stats->extra_data;
-		if (merged->ndvbs_lower < merged->ndvbs_upper)
-		{
-			attnums = lappend_int(attnums, stats->attr->attnum);
-			targrows = Max(targrows, stats->minrows);
-		}
-	}
-	if (attnums == NIL)
-		return;
-
-	if (!sampled)
-	{
-		colndv = palloc0(onerel->rd_att->natts * sizeof(double));
-		pgstat_progress_update_param(PROGRESS_ANALYZE_PHASE,
-									 PROGRESS_ANALYZE_PHASE_ACQUIRE_SAMPLE_ROWS_INH);
-		acquire_merged_ndv_by_segments(onerel, attnums, targrows, elevel, colndv);
-		pgstat_progress_update_param(PROGRESS_ANALYZE_PHASE,
-									 PROGRESS_ANALYZE_PHASE_COMPUTE_STATS);
-	}
-
-	for (int i = 0; i < attr_cnt; i++)
-	{
-		VacAttrStats *stats = attrstats[i];
-		MergeAnalyzeData *merged;
-		double		estimate;
-
-		if (stats->compute_stats != merge_leaf_stats || !stats->stats_valid)
-			continue;
-		merged = (MergeAnalyzeData *) stats->extra_data;
-		if (merged->ndvbs_lower >= merged->ndvbs_upper)
-			continue;
-		estimate = colndv[stats->attr->attnum - 1];
-		if (!isfinite(estimate) || estimate <= 0)
-			continue;
-
-		for (int slot = 0; slot < STATISTIC_NUM_SLOTS; slot++)
-		{
-			if (stats->stakind[slot] == STATISTIC_KIND_NDV_BY_SEGMENTS)
-			{
-				MemoryContext old_context;
-
-				old_context = MemoryContextSwitchTo(stats->anl_context);
-				stats->stavalues[slot][0] = Float8GetDatum(
-					Min(merged->ndvbs_upper, Max(merged->ndvbs_lower, estimate)));
-				MemoryContextSwitchTo(old_context);
-				break;
-			}
-		}
-	}
-
-	list_free(attnums);
-	if (!sampled)
-		pfree(colndv);
 }
 
 /*
@@ -3732,11 +3447,6 @@ std_typanalyze(VacAttrStats *stats)
 		leaf_parts_analyzed(stats->attr->attrelid, InvalidOid, va_cols, stats->elevel) &&
 		op_hashjoinable(eqopr, stats->attrtypid))
 	{
-		MergeAnalyzeData *merged = palloc0(sizeof(MergeAnalyzeData));
-
-		merged->std = *mystats;
-		pfree(mystats);
-		stats->extra_data = merged;
 		stats->merge_stats = true;
 		stats->compute_stats = merge_leaf_stats;
 		stats->minrows = 300 * attr->attstattarget;
@@ -4441,6 +4151,17 @@ compute_scalar_stats(VacAttrStatsP stats,
 		((GpHLLCounter) (stats->stahll))->ndistinct = ndistinct;
 		((GpHLLCounter) (stats->stahll))->samplerows = samplerows;
 
+		/*
+		 * For reuse at a merged root, require at least 32 repeated values
+		 * (or every value repeated for small domains), and at most 90%
+		 * singleton observations.  This conservative heuristic avoids using
+		 * a nearly unique sample as evidence about cross-partition overlap.
+		 * A complete sample is accepted separately below, even for singletons.
+		 */
+		stats->ndv_sample_usable = toowide_cnt == 0 && stats->widerow_num == 0 &&
+			nmultiple >= Min(32, ndistinct) &&
+			ndistinct - nmultiple <= 0.9 * nonnull_cnt;
+
 		if (nmultiple == 0)
 		{
 			/*
@@ -4845,6 +4566,11 @@ compute_scalar_stats(VacAttrStatsP stats,
 			stats->stawidth = stats->attrtype->typlen;
 		stats->stadistinct = 0.0;		/* "unknown" */
 	}
+
+	/* Full coverage needs no extrapolation, including an all-null segment. */
+	if (samplerows >= totalrows && totalrows > 0 &&
+		toowide_cnt == 0 && stats->widerow_num == 0)
+		stats->ndv_sample_usable = true;
 
 	/* We don't need to bother cleaning up any of our temporary palloc's */
 }
@@ -5347,7 +5073,6 @@ merge_leaf_stats(VacAttrStatsP stats,
 	/* Match compute_scalar_stats(): custom typanalyze routines own their slots. */
 	if (!OidIsValid(stats->attrtype->typanalyze))
 	{
-		MergeAnalyzeData *merged = (MergeAnalyzeData *) stats->extra_data;
 		GpPolicy   *policy = GpPolicyFetch(stats->attr->attrelid);
 		int			numsegments = GpPolicyIsPartitioned(policy) ?
 			(policy->numsegments > 0 ? policy->numsegments : getgpsegmentCount()) : 1;
@@ -5358,6 +5083,8 @@ merge_leaf_stats(VacAttrStatsP stats,
 		double		leaf_sum;
 		double		leaf_max;
 		double		leaf_ndistinct_sum;
+		double		ndvbs_lower;
+		double		ndvbs_upper;
 		double		estimate = 0.0;
 		bool		valid;
 		Datum	   *ndvbs;
@@ -5372,18 +5099,18 @@ merge_leaf_stats(VacAttrStatsP stats,
 		 * sum is an upper bound.  Missing leaf slots must not cap the root
 		 * using a partial sum.  Empty and all-null leaves contribute zero.
 		 */
-		merged->ndvbs_lower = Max(root_ndistinct, valid ? leaf_max : 0);
-		merged->ndvbs_upper = root_ndistinct > 0 ?
+		ndvbs_lower = Max(root_ndistinct, valid ? leaf_max : 0);
+		ndvbs_upper = root_ndistinct > 0 ?
 			Min(nonnull_rows, root_ndistinct * numsegments) : nonnull_rows;
 		if (valid)
-			merged->ndvbs_upper = Min(merged->ndvbs_upper, leaf_sum);
+			ndvbs_upper = Min(ndvbs_upper, leaf_sum);
 
 		/* Inconsistent leaf estimates cannot establish the root's overlap. */
-		if (merged->ndvbs_lower > merged->ndvbs_upper)
+		if (ndvbs_lower > ndvbs_upper)
 		{
 			valid = false;
-			merged->ndvbs_lower = root_ndistinct;
-			merged->ndvbs_upper = root_ndistinct > 0 ?
+			ndvbs_lower = root_ndistinct;
+			ndvbs_upper = root_ndistinct > 0 ?
 				Min(nonnull_rows, root_ndistinct * numsegments) : nonnull_rows;
 		}
 
@@ -5392,63 +5119,63 @@ merge_leaf_stats(VacAttrStatsP stats,
 			 policy->attrs[0] == stats->attr->attnum))
 		{
 			/* Equal values of the sole hash distribution key are colocated. */
-			merged->ndvbs_upper = Min(merged->ndvbs_upper, root_ndistinct);
+			ndvbs_upper = Min(ndvbs_upper, root_ndistinct);
 		}
 		else if (valid && root_ndistinct >= leaf_ndistinct_sum)
 		{
 			/* Disjoint leaf values also imply disjoint (segment, value) pairs. */
-			merged->ndvbs_lower = merged->ndvbs_upper;
+			ndvbs_lower = ndvbs_upper;
 		}
 
 		/* Prefer the upper bound if separately estimated bounds cross. */
-		merged->ndvbs_lower = Min(merged->ndvbs_lower, merged->ndvbs_upper);
+		ndvbs_lower = Min(ndvbs_lower, ndvbs_upper);
 
-		/*
-		 * Keep an independent-placement estimate as a fallback if the root
-		 * sample contains no non-null values.  Otherwise unresolved bounds
-		 * request sample_merged_ndv_by_segments() after all columns are merged.
-		 * A leaf colocation ratio cannot distinguish a key copy from values
-		 * whose segment changes between partitions.  Nor does a singleton in
-		 * each leaf provide evidence of colocation across leaves.
-		 *
-		 * Under independent placement k occurrences occupy
-		 * S * (1 - (1 - 1/S)^k) segments on average.  Use MCV frequencies and
-		 * a uniform frequency for the remaining non-null distinct values.
-		 */
-		if (merged->ndvbs_lower < merged->ndvbs_upper && root_ndistinct > 0)
+		/* Collapse close bounds before considering sample or leaf evidence. */
+		if (ndvbs_upper - ndvbs_lower <=
+			NDV_BOUNDS_RELATIVE_TOLERANCE * Max(1.0, ndvbs_upper))
+			estimate = ndvbs_upper;
+		else if (stats->ndv_sample_usable &&
+				 isfinite(stats->stadistinctbyseg) && stats->stadistinctbyseg > 0)
 		{
-			double		remaining_rows = nonnull_rows;
-			double		remaining_distinct = root_ndistinct;
-			double		log_absent = log1p(-1.0 / numsegments);
+			/* Another statistic already paid for this inherited sample. */
+			estimate = stats->stadistinctbyseg;
+		}
+		else if (root_ndistinct > 0)
+		{
+			const float4 *mcvfreqs = NULL;
+			int			nmcv = 0;
 
 			for (int slot = 0; slot < slot_idx; slot++)
 			{
-				if (stats->stakind[slot] != STATISTIC_KIND_MCV)
-					continue;
-
-				for (int mcv = 0; mcv < stats->numnumbers[slot] &&
-					 remaining_distinct > 0 && remaining_rows > 0; mcv++)
+				if (stats->stakind[slot] == STATISTIC_KIND_MCV)
 				{
-					double		count = Min(remaining_rows, Max(0.0,
-						totalTuples * stats->stanumbers[slot][mcv]));
-
-					estimate -= numsegments * expm1(count * log_absent);
-					remaining_rows -= count;
-					remaining_distinct -= 1.0;
+					mcvfreqs = stats->stanumbers[slot];
+					nmcv = stats->numnumbers[slot];
+					break;
 				}
-				break;
 			}
+			estimate = estimate_ndv_by_segments(root_ndistinct, totalTuples,
+												stats->stanullfrac, numsegments,
+												mcvfreqs, nmcv);
+			if (!isfinite(estimate))
+				estimate = ndvbs_upper;
+			else if (valid)
+			{
+				double		alpha;
 
-			if (remaining_distinct > 0 && remaining_rows > 0)
-				estimate -= numsegments * remaining_distinct *
-					expm1(remaining_rows / remaining_distinct * log_absent);
+				alpha = estimate_leaf_partition_colocation(numPartitions,
+															  heaptupleStats, relTuples,
+															  numsegments);
+				estimate = root_ndistinct + alpha * (estimate - root_ndistinct);
+			}
 		}
+
 		pfree(policy);
 
 		old_context = MemoryContextSwitchTo(stats->anl_context);
 		ndvbs = (Datum *) palloc(sizeof(Datum));
-		ndvbs[0] = Float8GetDatum(Min(merged->ndvbs_upper,
-									Max(merged->ndvbs_lower, estimate)));
+		ndvbs[0] = Float8GetDatum(Min(ndvbs_upper,
+									Max(ndvbs_lower, estimate)));
 		stats->stakind[slot_idx] = STATISTIC_KIND_NDV_BY_SEGMENTS;
 		stats->staop[slot_idx] = mystats->ltopr;
 		stats->statypid[slot_idx] = FLOAT8OID;

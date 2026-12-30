@@ -960,8 +960,8 @@ reset default_statistics_target;
 drop table ndvbs_sparse;
 
 -- Compare root NDV_BY_SEGMENTS with actual non-null (segment, value) pairs.
--- These fixtures fit in the sample, so no statistical tolerance beyond
--- floating-point roundoff is needed.
+-- These fixtures have exact leaf statistics.  Exact colocation cases allow
+-- only floating-point roundoff; approximate cases set their own tolerance.
 create function ndvbs_value(rel regclass, col name) returns float8
 language sql stable as $$
   select ((case 8 when s.stakind1 then s.stavalues1::text
@@ -973,14 +973,14 @@ language sql stable as $$
     join pg_attribute a on a.attrelid = s.starelid and a.attnum = s.staattnum
    where s.starelid = rel and a.attname = col and s.stainherit
 $$;
-create function ndvbs_matches(rel regclass, col name) returns boolean
+create function ndvbs_matches(rel regclass, col name, tolerance float8 default 0.01) returns boolean
 language plpgsql as $$
 declare
   actual bigint;
 begin
   execute format('select count(distinct (gp_segment_id, %I)) from %s where %I is not null',
                  col, rel, col) into actual;
-  return abs(ndvbs_value(rel, col) - actual) < 0.01;
+  return abs(ndvbs_value(rel, col) - actual) < tolerance;
 end
 $$;
 
@@ -1002,26 +1002,38 @@ insert into ndvbs_colocated
     from generate_series(0, 5) p, generate_series(1, 100) v,
          generate_series(1, 10) k;
 insert into ndvbs_colocated (a, pk) select v, 6 from generate_series(1, 100) v;
+-- Keep a physical page in the empty leaf so leaf_parts_analyzed() recognizes
+-- it as analyzed rather than requesting an inherited sample for missing stats.
+insert into ndvbs_colocated (a, pk) values (1, 7);
+delete from ndvbs_colocated where pk = 7;
 analyze ndvbs_colocated;
-select col, ndvbs_matches('ndvbs_colocated', col::name) as correct
+-- Mixed and skewed domains use an interpolation; allow less than one group
+-- of error while keeping exact checks for the fully colocated columns.
+select col, ndvbs_matches('ndvbs_colocated', col::name,
+                         case when col in ('mixed', 'skewed') then 1 else 0.01 end) as correct
   from (values ('key_copy'), ('derived'), ('many_to_one'), ('mixed'),
                ('skewed'), ('nullable'), ('all_null')) cols(col)
  order by col;
 
--- Summary-only sampling must map requested columns by attnum, including
--- a non-leading column, reversed order, and a dropped-column gap.
+-- A root merge with ready leaf statistics must not acquire sample rows.
+-- start_ignore
+create extension if not exists gp_inject_fault;
+-- end_ignore
+select gp_inject_fault('returned_sample_row', 'error', dbid)
+  from gp_segment_configuration where role = 'p' and content >= 0;
+analyze rootpartition ndvbs_colocated;
+select gp_inject_fault('returned_sample_row', 'reset', dbid)
+  from gp_segment_configuration where role = 'p' and content >= 0;
+
+-- A reused sample must map columns by attnum despite a dropped-column gap
+-- and a column subset requested in reversed order.
 begin;
 alter table ndvbs_colocated drop column derived;
+create statistics ndvbs_subset_sample (dependencies)
+  on nullable, key_copy from ndvbs_colocated;
 analyze rootpartition ndvbs_colocated (nullable, key_copy);
 select ndvbs_matches('ndvbs_colocated', 'nullable') as nullable_subset,
        ndvbs_matches('ndvbs_colocated', 'key_copy') as key_copy_subset;
-rollback;
-
--- Preserve an explicit inherited NDV override on each of the three QEs.
-begin;
-alter table only ndvbs_colocated alter column key_copy set (n_distinct_inherited = 50);
-analyze rootpartition ndvbs_colocated (key_copy);
-select ndvbs_value('ndvbs_colocated', 'key_copy') = 150 as inherited_ndv_override;
 rollback;
 
 -- A sample required for extended statistics should be reused, while the
@@ -1030,6 +1042,14 @@ create statistics ndvbs_dependencies (dependencies)
   on a, key_copy from ndvbs_colocated;
 analyze rootpartition ndvbs_colocated;
 select ndvbs_matches('ndvbs_colocated', 'key_copy') as reused_sample;
+
+-- Preserve an explicit inherited NDV override on each of the three QEs.
+begin;
+alter table only ndvbs_colocated alter column key_copy set (n_distinct_inherited = 50);
+analyze rootpartition ndvbs_colocated (a, key_copy);
+select ndvbs_value('ndvbs_colocated', 'key_copy') = 150 as inherited_ndv_override;
+rollback;
+
 drop statistics ndvbs_dependencies;
 
 -- Removing a leaf slot must not silently use the other leaves' partial sum.
@@ -1043,10 +1063,12 @@ update pg_statistic
        stakind5 = case when stakind5 = 8 then 0 else stakind5 end
  where starelid = 'ndvbs_colocated_1_prt_1'::regclass and staattnum = 3;
 analyze rootpartition ndvbs_colocated;
-select ndvbs_matches('ndvbs_colocated', 'key_copy') as missing_leaf_slot;
+select ndvbs_value('ndvbs_colocated', 'key_copy') between 299.9 and 300
+       as missing_leaf_slot_fallback;
 rollback;
 
--- Invalid numbers and contradictory leaf bounds must also use the root sample.
+-- Invalid numbers and contradictory bounds must not supply colocation evidence.
+-- Without an existing sample, use the bounded frequency estimate.
 begin;
 set local allow_system_table_mods = on;
 do $$
@@ -1065,7 +1087,7 @@ begin
                     where starelid = ''ndvbs_colocated_1_prt_1''::regclass
                       and staattnum = 3', ndvslot, bad);
     analyze rootpartition ndvbs_colocated;
-    if ndvbs_matches('ndvbs_colocated', 'key_copy') is not true then
+    if (ndvbs_value('ndvbs_colocated', 'key_copy') between 299.9 and 300) is not true then
       raise exception 'invalid leaf NDV % was not handled', bad;
     end if;
   end loop;
@@ -1073,13 +1095,14 @@ end
 $$;
 rollback;
 
--- A root sample with no non-null observations must keep the bounded frequency
--- fallback, not interpret zero observations as proof of colocation.  Leave
--- leaf statistics unchanged here to exercise this otherwise rare path.
+-- A ready root sample with no non-null observations must keep the leaf-based
+-- fallback.  Leave leaf statistics unchanged to exercise this rare path.
 begin;
+create statistics ndvbs_no_nonnull (dependencies)
+  on a, key_copy from ndvbs_colocated;
 update ndvbs_colocated set key_copy = null;
 analyze rootpartition ndvbs_colocated;
-select ndvbs_value('ndvbs_colocated', 'key_copy') between 299.9 and 300
+select abs(ndvbs_value('ndvbs_colocated', 'key_copy') - 100) < 0.01
        as no_nonnull_sample_fallback;
 rollback;
 
@@ -1092,8 +1115,15 @@ insert into ndvbs_moving
     from generate_series(0, 5) p, generate_series(1, 100) v,
          generate_series(1, 10) k;
 analyze ndvbs_moving;
-select ndvbs_matches('ndvbs_moving', 'b') as changes_segment,
-       ndvbs_value('ndvbs_moving', 'b') > 100 as spans_segments;
+-- Leaf colocation is a heuristic: it cannot detect movement between leaves.
+select abs(ndvbs_value('ndvbs_moving', 'b') - 100) < 0.01
+       as leaf_colocation_estimate;
+-- An existing inherited sample resolves the ambiguous placement.
+create statistics ndvbs_moving_dependencies (dependencies) on a, b from ndvbs_moving;
+analyze rootpartition ndvbs_moving;
+select ndvbs_matches('ndvbs_moving', 'b') as sampled_changes_segment,
+       ndvbs_value('ndvbs_moving', 'b') > 100 as sampled_spans_segments;
+drop statistics ndvbs_moving_dependencies;
 
 -- With only one occurrence per leaf the colocation coefficient would be 0/0.
 -- Test both a stable key copy and a changing key, in addition to ndvbs_sparse.
@@ -1102,10 +1132,82 @@ create table ndvbs_singletons (a int, pk int, b int) distributed by (a)
 insert into ndvbs_singletons
   select v, p, v from generate_series(0, 2) p, generate_series(1, 100) v;
 analyze ndvbs_singletons;
-select ndvbs_matches('ndvbs_singletons', 'b') as colocated_singletons;
+select abs(ndvbs_value('ndvbs_singletons', 'b') - 100 * 3 * (1 - power(2.0 / 3, 3))) < 0.01
+       as colocated_singletons_frequency;
 update ndvbs_singletons set a = a + 1000 * pk;
 analyze ndvbs_singletons;
-select ndvbs_matches('ndvbs_singletons', 'b') as moving_singletons;
+select abs(ndvbs_value('ndvbs_singletons', 'b') - 100 * 3 * (1 - power(2.0 / 3, 3))) < 0.01
+       as moving_singletons_frequency;
+create statistics ndvbs_singleton_dependencies (dependencies) on a, b from ndvbs_singletons;
+analyze rootpartition ndvbs_singletons;
+select ndvbs_matches('ndvbs_singletons', 'b') as sampled_moving_singletons;
+drop statistics ndvbs_singleton_dependencies;
+
+-- Singleton leaves carry no colocation evidence.  A leaf with repeats can
+-- still establish the correction when the other leaves are uninformative.
+create table ndvbs_informative (a int, pk int, b int) distributed by (a)
+  partition by range (pk) (start (0) end (3) every (1));
+insert into ndvbs_informative
+  select v, p, v from generate_series(1, 100) v, generate_series(0, 2) p,
+                     generate_series(1, 10) k
+   where p = 0 or k = 1;
+analyze ndvbs_informative;
+select ndvbs_matches('ndvbs_informative', 'b') as informative_leaf;
+drop table ndvbs_informative;
+
+-- A stable footprint on two segments need not fit the leaf interpolation.
+-- Pick actual hash keys on two different segments, independent of hash layout.
+create table ndvbs_segment_keys (a int) distributed by (a);
+insert into ndvbs_segment_keys select generate_series(1, 1000);
+create table ndvbs_partial (a int, pk int, b int) distributed by (a)
+  partition by range (pk) (start (0) end (6) every (1));
+insert into ndvbs_partial
+  select a, p, v
+    from (select min(a) as a from ndvbs_segment_keys
+           where gp_segment_id < 2 group by gp_segment_id) keys,
+         generate_series(0, 5) p, generate_series(1, 100) v;
+analyze ndvbs_partial;
+select abs(ndvbs_value('ndvbs_partial', 'b') - 100 * 3 * (1 - power(2.0 / 3, 12))) < 0.01
+       as partial_colocation_frequency;
+create statistics ndvbs_partial_dependencies (dependencies) on a, b from ndvbs_partial;
+analyze rootpartition ndvbs_partial;
+select ndvbs_matches('ndvbs_partial', 'b') as sampled_partial_colocation;
+drop table ndvbs_partial, ndvbs_segment_keys;
+
+-- Sample quality is per column and uses physical attribute positions.
+-- A unique partial sample is uninformative; repeated values and a complete
+-- sample are usable.  All-null observations need complete coverage.
+create table ndvbs_sample_quality (a int, discarded int, b int, all_null int)
+  distributed by (a);
+insert into ndvbs_sample_quality select v, 0, 0, null from generate_series(1, 3000) v;
+alter table ndvbs_sample_quality drop column discarded;
+select bool_and(array_length(usable, 1) = 4 and
+                not usable[1] and usable[3] and not usable[4]) as sample_quality,
+       count(*) as summaries
+  from gp_acquire_sample_rows('ndvbs_sample_quality'::regclass, 50, false)
+    as s(totalrows float8, totaldeadrows float8, wide float8[], ndv float8[],
+         usable bool[], a int, b int, all_null int)
+ where totalrows is not null;
+select bool_and(usable[1] and usable[3] and usable[4]) as complete_sample,
+       count(*) as summaries
+  from gp_acquire_sample_rows('ndvbs_sample_quality'::regclass, 10000, false)
+    as s(totalrows float8, totaldeadrows float8, wide float8[], ndv float8[],
+         usable bool[], a int, b int, all_null int)
+ where totalrows is not null;
+drop table ndvbs_sample_quality;
+
+-- A zero budget for nonempty leaves is not evidence that the QE is empty.
+create table ndvbs_skipped (a int, pk int, b int) distributed by (a)
+  partition by range (pk) (start (0) end (30) every (1));
+insert into ndvbs_skipped
+  select v, p, 0 from generate_series(1, 30) v, generate_series(0, 29) p;
+select bool_and(not usable[1] and not usable[3]) as skipped_leaves_unusable,
+       count(*) as summaries
+  from gp_acquire_sample_rows('ndvbs_skipped'::regclass, 1, true)
+    as s(totalrows float8, totaldeadrows float8, wide float8[], ndv float8[],
+         usable bool[], a int, pk int, b int)
+ where totalrows is not null;
+drop table ndvbs_skipped;
 
 -- One segment must avoid log1p(-1) and needs no colocation inference.
 -- start_ignore
@@ -1121,7 +1223,7 @@ analyze ndvbs_one_segment;
 select ndvbs_matches('ndvbs_one_segment', 'b') as one_segment;
 
 drop table ndvbs_colocated, ndvbs_moving, ndvbs_singletons, ndvbs_one_segment;
-drop function ndvbs_matches(regclass, name);
+drop function ndvbs_matches(regclass, name, float8);
 drop function ndvbs_value(regclass, name);
 reset gp_autostats_mode;
 reset default_statistics_target;

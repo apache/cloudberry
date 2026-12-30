@@ -61,6 +61,13 @@ extern AttrNumber fetch_leaf_attnum(Oid leafRelid, const char* attname);
 extern HeapTuple fetch_leaf_att_stats(Oid leafRelid, AttrNumber leafAttNum);
 extern bool leaf_parts_analyzed(Oid attrelid, Oid relid_exclude, List *va_cols, int elevel);
 
+extern double estimate_ndv_by_segments(double ndistinct, double totalrows,
+									  double nullfrac, int numsegments,
+									  const float4 *mcvfreqs, int nmcv);
+extern double estimate_leaf_partition_colocation(int nParts,
+												HeapTuple *heaptupleStats,
+													float4 *relTuples, int numsegments);
+
 extern bool aggregate_leaf_partition_ndvbs(int nParts,
 								HeapTuple *heaptupleStats,
 								float4 *relTuples,

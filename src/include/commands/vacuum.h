@@ -191,6 +191,7 @@ typedef struct VacAttrStats
 	bool		corrnull;	  /* whether correlation value is null */
 	bool		partitiontbl_qd; /* analyze is on QD and the policy of table is partitioned */
 	float4		corrval;	  /* correlation gathered from segments */
+	bool		ndv_sample_usable; /* standard scalar sample supports NDV reuse */
 } VacAttrStats;
 
 typedef enum VacuumOption
@@ -338,16 +339,17 @@ typedef struct
 	double		totalrows;
 	double		totaldeadrows;
 
-	/* Only used if current role is excutor */
+	/* Per-attribute summaries, including dropped-column positions, on the QE. */
 	Datum*		stadistincts;
+	Datum	   *ndv_sample_usable;
 
 	/*
-	 * Result tuple descriptor. Each returned row consists of three "fixed"
+	 * Result tuple descriptor. Each returned row consists of five "fixed"
 	 * columns, plus all the columns of the sampled table (excluding dropped
 	 * columns).
 	 */
 	TupleDesc	outDesc;
-#define NUM_SAMPLE_FIXED_COLS 4
+#define NUM_SAMPLE_FIXED_COLS 5
 
 	/* SRF state, to track which rows have already been returned. */
 	int			index;
@@ -510,7 +512,6 @@ extern void parallel_vacuum_main(dsm_segment *seg, shm_toc *toc);
 extern bool vacuumStatement_IsTemporary(Relation onerel);
 
 /* in commands/analyze.c */
-extern Datum gp_acquire_ndv_by_segments(PG_FUNCTION_ARGS);
 extern void analyze_rel(Oid relid, RangeVar *relation,
 						VacuumParams *params, List *va_cols, bool in_outer_xact,
 						BufferAccessStrategy bstrategy, gp_acquire_sample_rows_context *ctx);
