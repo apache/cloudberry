@@ -1,0 +1,155 @@
+--
+-- Privileges for the built-in functions that write, rename and delete server
+-- files (pg_write_server_files) or list the log directory
+-- (pg_read_server_files).
+--
+CREATE ROLE regress_genfile_user;
+NOTICE:  resource queue required -- using default resource queue "pg_default"
+CREATE ROLE regress_genfile_reader;
+NOTICE:  resource queue required -- using default resource queue "pg_default"
+CREATE ROLE regress_genfile_writer;
+NOTICE:  resource queue required -- using default resource queue "pg_default"
+GRANT pg_read_server_files TO regress_genfile_reader;
+GRANT pg_write_server_files TO regress_genfile_writer;
+SELECT pg_file_write('regress_genfile_a', 'one', false);
+ pg_file_write 
+---------------
+             3
+(1 row)
+
+-- an ordinary role is rejected, on the coordinator and on the segments
+SET ROLE regress_genfile_user;
+SELECT pg_file_write('regress_genfile_b', 'test', false);
+ERROR:  permission denied to write, rename or delete server files
+DETAIL:  Only roles with privileges of the "pg_write_server_files" role may write, rename or delete server files.
+SELECT pg_file_write('regress_genfile_a', 'test', true);
+ERROR:  permission denied to write, rename or delete server files
+DETAIL:  Only roles with privileges of the "pg_write_server_files" role may write, rename or delete server files.
+SELECT pg_file_rename('regress_genfile_a', 'regress_genfile_b', NULL);
+ERROR:  permission denied to write, rename or delete server files
+DETAIL:  Only roles with privileges of the "pg_write_server_files" role may write, rename or delete server files.
+SELECT pg_file_rename('regress_genfile_a', 'regress_genfile_b', 'regress_genfile_c');
+ERROR:  permission denied to write, rename or delete server files
+DETAIL:  Only roles with privileges of the "pg_write_server_files" role may write, rename or delete server files.
+SELECT pg_file_unlink('regress_genfile_a');
+ERROR:  permission denied to write, rename or delete server files
+DETAIL:  Only roles with privileges of the "pg_write_server_files" role may write, rename or delete server files.
+SELECT pg_logdir_ls();
+ERROR:  permission denied to list the log directory
+DETAIL:  Only roles with privileges of the "pg_read_server_files" role may list the log directory.
+SELECT pg_file_unlink('regress_genfile_a') FROM gp_dist_random('gp_id');
+ERROR:  permission denied to write, rename or delete server files  (seg0 slice1 127.0.0.1:7002 pid=11998)
+DETAIL:  Only roles with privileges of the "pg_write_server_files" role may write, rename or delete server files.
+RESET ROLE;
+-- pg_read_server_files only allows to list the log directory
+SET ROLE regress_genfile_reader;
+SELECT pg_file_write('regress_genfile_b', 'test', false);
+ERROR:  permission denied to write, rename or delete server files
+DETAIL:  Only roles with privileges of the "pg_write_server_files" role may write, rename or delete server files.
+SELECT pg_file_write('regress_genfile_a', 'test', true);
+ERROR:  permission denied to write, rename or delete server files
+DETAIL:  Only roles with privileges of the "pg_write_server_files" role may write, rename or delete server files.
+SELECT pg_file_rename('regress_genfile_a', 'regress_genfile_b', NULL);
+ERROR:  permission denied to write, rename or delete server files
+DETAIL:  Only roles with privileges of the "pg_write_server_files" role may write, rename or delete server files.
+SELECT pg_file_rename('regress_genfile_a', 'regress_genfile_b', 'regress_genfile_c');
+ERROR:  permission denied to write, rename or delete server files
+DETAIL:  Only roles with privileges of the "pg_write_server_files" role may write, rename or delete server files.
+SELECT pg_file_unlink('regress_genfile_a');
+ERROR:  permission denied to write, rename or delete server files
+DETAIL:  Only roles with privileges of the "pg_write_server_files" role may write, rename or delete server files.
+DO $$
+BEGIN
+  PERFORM * FROM pg_logdir_ls() AS t(starttime timestamp, filename text);
+EXCEPTION
+  WHEN invalid_parameter_value THEN NULL;  -- unsupported log_filename
+END
+$$;
+RESET ROLE;
+-- pg_write_server_files only allows to write, rename and delete files, and
+-- without pg_read_server_files only below the data and log directories
+SET ROLE regress_genfile_writer;
+SELECT pg_logdir_ls();
+ERROR:  permission denied to list the log directory
+DETAIL:  Only roles with privileges of the "pg_read_server_files" role may list the log directory.
+SELECT pg_file_write('../regress_genfile_a', 'test', false);
+ERROR:  path must be in or below the data directory
+SELECT pg_file_write('regress_genfile_a', 'two', true);
+ pg_file_write 
+---------------
+             3
+(1 row)
+
+SELECT pg_file_rename('regress_genfile_a', 'regress_genfile_b', NULL);
+ pg_file_rename 
+----------------
+ t
+(1 row)
+
+SELECT pg_file_write('regress_genfile_a', 'three', false);
+ pg_file_write 
+---------------
+             5
+(1 row)
+
+SELECT pg_file_rename('regress_genfile_a', 'regress_genfile_b', 'regress_genfile_c');
+ pg_file_rename 
+----------------
+ t
+(1 row)
+
+SELECT pg_file_unlink('regress_genfile_a');
+ pg_file_unlink 
+----------------
+ f
+(1 row)
+
+SELECT pg_file_unlink('regress_genfile_b');
+ pg_file_unlink 
+----------------
+ t
+(1 row)
+
+RESET ROLE;
+-- a superuser can use all the functions
+SELECT pg_read_file('regress_genfile_c');
+ pg_read_file 
+--------------
+ onetwo
+(1 row)
+
+SELECT pg_file_write('regress_genfile_c', 'four', true);
+ pg_file_write 
+---------------
+             4
+(1 row)
+
+SELECT pg_file_rename('regress_genfile_c', 'regress_genfile_a', NULL);
+ pg_file_rename 
+----------------
+ t
+(1 row)
+
+SELECT pg_read_file('regress_genfile_a');
+ pg_read_file 
+--------------
+ onetwofour
+(1 row)
+
+SELECT pg_file_unlink('regress_genfile_a');
+ pg_file_unlink 
+----------------
+ t
+(1 row)
+
+DO $$
+BEGIN
+  PERFORM * FROM pg_logdir_ls() AS t(starttime timestamp, filename text);
+EXCEPTION
+  WHEN invalid_parameter_value THEN NULL;  -- unsupported log_filename
+END
+$$;
+-- clean up
+DROP ROLE regress_genfile_user;
+DROP ROLE regress_genfile_reader;
+DROP ROLE regress_genfile_writer;
