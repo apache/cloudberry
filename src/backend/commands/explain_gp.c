@@ -1484,11 +1484,9 @@ cdbexplain_showExecStats(struct PlanState *planstate, ExplainState *es)
 	CdbExplain_NodeSummary *ns = instr->cdbNodeSummary;
 	int			i;
 
-	char		totalbuf[50];
 	char		avgbuf[50];
 	char		maxbuf[50];
 	char		segbuf[50];
-	char		startbuf[50];
 
 	/* Might not have received stats from qExecs if they hit errors. */
 	if (!ns)
@@ -1726,15 +1724,18 @@ cdbexplain_showExecStats(struct PlanState *planstate, ExplainState *es)
 	 */
 	if (gp_enable_explain_allstat && ns->segindex0 >= 0 && ns->ninst > 0)
 	{
-		if (es->format == EXPLAIN_FORMAT_TEXT)
+		bool		text_format = (es->format == EXPLAIN_FORMAT_TEXT);
+
+		if (text_format)
 		{
 			/*
 			 * create a header for all stats: separate each individual stat by an
 			 * underscore, separate the grouped stats for each node by a slash
 			 */
 			appendStringInfoSpaces(es->str, es->indent * 2);
-			appendStringInfoString(es->str,
-								   "allstat: seg_firststart_total_ntuples");
+			appendStringInfoString(es->str, es->timing ?
+								   "allstat: seg_firststart_total_ntuples" :
+								   "allstat: seg_ntuples");
 		}
 		else
 			ExplainOpenGroup("Allstat", "Allstat", true, es);
@@ -1746,36 +1747,42 @@ cdbexplain_showExecStats(struct PlanState *planstate, ExplainState *es)
 			if (nsi->nloops == 0)
 				continue;
 
-			if (es->format == EXPLAIN_FORMAT_TEXT)
-			{
-				cdbexplain_formatSeconds(startbuf, sizeof(startbuf),
-										 nsi->startup / nsi->nloops, true);
-				cdbexplain_formatSeconds(totalbuf, sizeof(totalbuf),
-										 nsi->total / nsi->nloops, true);
-				appendStringInfo(es->str,
-								 "/seg%d_%s_%s_%.0f",
-								 ns->segindex0 + i,
-								 startbuf,
-								 totalbuf,
-								 nsi->ntuples / nsi->nloops);
-			}
+			if (text_format)
+				appendStringInfo(es->str, "/seg%d", ns->segindex0 + i);
 			else
 			{
-				cdbexplain_formatSeconds(startbuf, sizeof(startbuf),
-										 nsi->startup / nsi->nloops, false);
-				cdbexplain_formatSeconds(totalbuf, sizeof(totalbuf),
-										 nsi->total / nsi->nloops, false);
-
 				ExplainOpenGroup("Segment", NULL, false, es);
 				ExplainPropertyInteger("Segment index", NULL, ns->segindex0 + i, es);
-				ExplainPropertyText("Time To First Result", startbuf, es);
-				ExplainPropertyText("Time To Total Result", totalbuf, es);
+			}
+
+			if (es->timing)
+			{
+				char		startbuf[50];
+				char		totalbuf[50];
+
+				cdbexplain_formatSeconds(startbuf, sizeof(startbuf),
+										 nsi->startup / nsi->nloops, text_format);
+				cdbexplain_formatSeconds(totalbuf, sizeof(totalbuf),
+										 nsi->total / nsi->nloops, text_format);
+				if (text_format)
+					appendStringInfo(es->str, "_%s_%s", startbuf, totalbuf);
+				else
+				{
+					ExplainPropertyText("Time To First Result", startbuf, es);
+					ExplainPropertyText("Time To Total Result", totalbuf, es);
+				}
+			}
+
+			if (text_format)
+				appendStringInfo(es->str, "_%.0f", nsi->ntuples / nsi->nloops);
+			else
+			{
 				ExplainPropertyFloat("Tuples", NULL, nsi->ntuples / nsi->nloops, 1, es);
 				ExplainCloseGroup("Segment", NULL, false, es);
 			}
 		}
 
-		if (es->format == EXPLAIN_FORMAT_TEXT)
+		if (text_format)
 			appendStringInfoString(es->str, "//end\n");
 		else
 			ExplainCloseGroup("Allstat", "Allstat", true, es);
