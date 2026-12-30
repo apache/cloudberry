@@ -660,9 +660,6 @@ from t1_cte join t2 on t1_cte.b = t2.b;
    InitPlan 1 (returns $0)  (slice4)
      ->  Gather Motion 1:1  (slice5; segments: 1)
            ->  Seq Scan on rep
-   InitPlan 2 (returns $1)  (slice6)
-     ->  Gather Motion 1:1  (slice7; segments: 1)
-           ->  Seq Scan on rep rep_1
    ->  Hash Join
          Hash Cond: (t1.b = t2.b)
          ->  Redistribute Motion 3:3  (slice2; segments: 3)
@@ -673,7 +670,7 @@ from t1_cte join t2 on t1_cte.b = t2.b;
                      Hash Key: t2.b
                      ->  Seq Scan on t2
  Optimizer: Postgres query optimizer
-(17 rows)
+(14 rows)
 
 with t1_cte as (select b from t1),
 rep_cte as (select a from rep)

@@ -19,6 +19,7 @@
 #include "postgres.h"
 
 #include "access/htup_details.h"
+#include "common/hashfn.h"
 #include "catalog/catalog.h"
 #include "catalog/pg_operator.h"
 #include "catalog/pg_type.h"
@@ -41,6 +42,7 @@
 #include "parser/parse_oper.h"
 #include "rewrite/rewriteManip.h"
 #include "utils/builtins.h"
+#include "utils/datum.h"
 #include "utils/lsyscache.h"
 #include "utils/syscache.h"
 
@@ -289,6 +291,454 @@ check_multi_subquery_correlated(PlannerInfo *root, Var *var)
 	return;
 }
 
+
+/*
+ * GPDB: compute identical scalar subqueries only once
+ *
+ * A statement can contain the same uncorrelated scalar subquery several
+ * times, e.g. TPC-DS query 14 compares each of three UNION ALL branches
+ * with "(SELECT average_sales FROM avg_sales)". Planned separately, each
+ * occurrence would become its own initplan, in the subquery where it occurs,
+ * and be computed again. Instead, we compute it once: the first occurrence
+ * is made into an initplan as usual, but attached to the top query level,
+ * so that its result Param is available in every subquery. Later
+ * occurrences just use that Param.
+ *
+ * Occurrences are compared with equal(), after "normalizing" references to
+ * CTEs defined outside the subquery: the subqueries can be at different
+ * query levels, and query levels change during planning (e.g. when a UNION
+ * ALL is flattened), so ctelevelsup is reset to 0. Instead, we check that the
+ * CTE references resolve to the very same CTE definitions. The subquery must
+ * not contain any other reference to outer query levels, and no volatile
+ * functions. And the CTEs must be defined in the top query level: one
+ * defined in a subquery can refer to the levels above it, e.g. in
+ * "(WITH c AS (SELECT o.a AS v) SELECT (SELECT v FROM c) + (SELECT v FROM c))",
+ * so a subquery that reads it can't be computed at the top level.
+ */
+typedef struct DedupWalkerContext
+{
+	int			depth;			/* query level, 0 is the subquery itself */
+	bool		outer_ref;		/* found a reference to an outer level? */
+	List	   *outer_ctes;		/* RTEs of CTEs from outer levels */
+	List	   *outer_cte_ups;	/* levels above the subquery, for each */
+} DedupWalkerContext;
+
+static bool
+dedup_walker(Node *node, DedupWalkerContext *ctx)
+{
+	if (node == NULL)
+		return false;
+	if (IsA(node, RangeTblEntry))
+	{
+		RangeTblEntry *rte = (RangeTblEntry *) node;
+
+		if (rte->rtekind == RTE_CTE && rte->ctelevelsup > ctx->depth)
+		{
+			ctx->outer_ctes = lappend(ctx->outer_ctes, rte);
+			ctx->outer_cte_ups = lappend_int(ctx->outer_cte_ups,
+											 rte->ctelevelsup - ctx->depth);
+		}
+		return false;
+	}
+	if (IsA(node, Var))
+	{
+		if (((Var *) node)->varlevelsup > ctx->depth)
+			ctx->outer_ref = true;
+		return false;
+	}
+	if (IsA(node, Aggref))
+	{
+		if (((Aggref *) node)->agglevelsup > ctx->depth)
+			ctx->outer_ref = true;
+	}
+	else if (IsA(node, GroupingFunc))
+	{
+		if (((GroupingFunc *) node)->agglevelsup > ctx->depth)
+			ctx->outer_ref = true;
+	}
+	else if (IsA(node, PlaceHolderVar))
+	{
+		if (((PlaceHolderVar *) node)->phlevelsup > ctx->depth)
+			ctx->outer_ref = true;
+	}
+	else if (IsA(node, Param))
+	{
+		/* PARAM_EXEC etc. shouldn't appear in a parse tree; be safe */
+		if (((Param *) node)->paramkind != PARAM_EXTERN)
+			ctx->outer_ref = true;
+		return false;
+	}
+	else if (IsA(node, Query))
+	{
+		bool		result;
+
+		ctx->depth++;
+		result = query_tree_walker((Query *) node, dedup_walker, (void *) ctx,
+								   QTW_EXAMINE_RTES_BEFORE);
+		ctx->depth--;
+		return result;
+	}
+	return expression_tree_walker(node, dedup_walker, (void *) ctx);
+}
+
+/*
+ * Hash a scalar subquery, for find_duplicate_expr_sublinks() to compare only
+ * subqueries with the same hash. Subqueries that are equal() must have the
+ * same hash, so only fields that equal() compares are hashed; in particular
+ * not locations, and not ctelevelsup, which is normalized only in copies.
+ * Not every field is hashed: subqueries with the same hash still have to be
+ * compared with equal().
+ */
+static void
+dedup_hash_sortgroupclauses(List *clauses, uint32 *hash)
+{
+	ListCell   *lc;
+
+	*hash = hash_combine(*hash, (uint32) list_length(clauses));
+	foreach(lc, clauses)
+	{
+		SortGroupClause *sgc = lfirst_node(SortGroupClause, lc);
+
+		*hash = hash_combine(*hash, sgc->tleSortGroupRef);
+		*hash = hash_combine(*hash, (uint32) sgc->sortop);
+		*hash = hash_combine(*hash, (uint32) sgc->nulls_first);
+	}
+}
+
+static bool
+dedup_hash_walker(Node *node, uint32 *hash)
+{
+	if (node == NULL)
+		return false;
+	*hash = hash_combine(*hash, (uint32) nodeTag(node));
+	switch (nodeTag(node))
+	{
+		case T_Query:
+			{
+				Query	   *query = (Query *) node;
+
+				/* query_tree_walker() doesn't visit these */
+				dedup_hash_sortgroupclauses(query->sortClause, hash);
+				dedup_hash_sortgroupclauses(query->groupClause, hash);
+				dedup_hash_sortgroupclauses(query->distinctClause, hash);
+				return query_tree_walker(query, dedup_hash_walker,
+										 (void *) hash, QTW_EXAMINE_RTES_BEFORE);
+			}
+		case T_RangeTblEntry:
+			{
+				RangeTblEntry *rte = (RangeTblEntry *) node;
+
+				*hash = hash_combine(*hash, (uint32) rte->rtekind);
+				*hash = hash_combine(*hash, (uint32) rte->relid);
+				if (rte->eref && rte->eref->aliasname)
+					*hash = hash_combine(*hash, string_hash(rte->eref->aliasname,
+															NAMEDATALEN));
+				/* query_tree_walker() goes on with its contents */
+				return false;
+			}
+		case T_Var:
+			{
+				Var		   *var = (Var *) node;
+
+				*hash = hash_combine(*hash, (uint32) var->varno);
+				*hash = hash_combine(*hash, (uint32) var->varattno);
+				*hash = hash_combine(*hash, var->varlevelsup);
+				return false;
+			}
+		case T_Const:
+			{
+				Const	   *c = (Const *) node;
+
+				*hash = hash_combine(*hash, (uint32) c->consttype);
+				if (c->constisnull)
+					return false;
+				if (c->constbyval)
+					*hash = hash_combine(*hash,
+										 hash_bytes((const unsigned char *) &c->constvalue,
+													sizeof(Datum)));
+				else
+					*hash = hash_combine(*hash,
+										 hash_bytes((const unsigned char *) DatumGetPointer(c->constvalue),
+													datumGetSize(c->constvalue, false,
+																 c->constlen)));
+				return false;
+			}
+		case T_TargetEntry:
+			{
+				TargetEntry *tle = (TargetEntry *) node;
+
+				*hash = hash_combine(*hash, (uint32) tle->resno);
+				if (tle->resname)
+					*hash = hash_combine(*hash, string_hash(tle->resname,
+															NAMEDATALEN));
+				break;
+			}
+		case T_OpExpr:
+			*hash = hash_combine(*hash, (uint32) ((OpExpr *) node)->opno);
+			break;
+		case T_FuncExpr:
+			*hash = hash_combine(*hash, (uint32) ((FuncExpr *) node)->funcid);
+			break;
+		case T_Aggref:
+			*hash = hash_combine(*hash, (uint32) ((Aggref *) node)->aggfnoid);
+			break;
+		default:
+			break;
+	}
+	return expression_tree_walker(node, dedup_hash_walker, (void *) hash);
+}
+
+/*
+ * Examine a scalar subquery, without copying it. Returns false if it refers
+ * to outer query levels other than through CTE references, or contains
+ * volatile functions. Otherwise returns its hash, and if outer_ctes isn't
+ * NULL, the RTEs of the outer CTE references and how many levels above the
+ * subquery they point to.
+ */
+static bool
+examine_dedup_subquery(Query *subquery, uint32 *hash,
+					   List **outer_ctes, List **outer_cte_ups)
+{
+	DedupWalkerContext ctx;
+
+	ctx.depth = -1;
+	ctx.outer_ref = false;
+	ctx.outer_ctes = NIL;
+	ctx.outer_cte_ups = NIL;
+	(void) dedup_walker((Node *) subquery, &ctx);
+	if (ctx.outer_ref)
+		return false;
+	if (contain_volatile_functions((Node *) subquery))
+		return false;
+
+	*hash = 0;
+	(void) dedup_hash_walker((Node *) subquery, hash);
+	if (outer_ctes)
+		*outer_ctes = ctx.outer_ctes;
+	if (outer_cte_ups)
+		*outer_cte_ups = ctx.outer_cte_ups;
+	return true;
+}
+
+/*
+ * Return a copy of a scalar subquery accepted by examine_dedup_subquery(),
+ * with its references to CTEs of outer levels normalized, for equal().
+ */
+static Query *
+normalize_dedup_subquery(Query *subquery)
+{
+	DedupWalkerContext ctx;
+	Query	   *copy = copyObject(subquery);
+	ListCell   *lc;
+
+	ctx.depth = -1;
+	ctx.outer_ref = false;
+	ctx.outer_ctes = NIL;
+	ctx.outer_cte_ups = NIL;
+	(void) dedup_walker((Node *) copy, &ctx);
+	foreach(lc, ctx.outer_ctes)
+		((RangeTblEntry *) lfirst(lc))->ctelevelsup = 0;
+	return copy;
+}
+
+typedef struct DedupCandidate
+{
+	Query	   *subquery;		/* as in the statement */
+	uint32		hash;
+	Query	   *normalized;		/* made when needed */
+	bool		grouped;		/* already in a group of equal ones? */
+} DedupCandidate;
+
+static bool
+collect_expr_sublinks_walker(Node *node, List **candidates)
+{
+	if (node == NULL)
+		return false;
+	if (IsA(node, SubLink) && ((SubLink *) node)->subLinkType == EXPR_SUBLINK)
+	{
+		Query	   *subquery = (Query *) ((SubLink *) node)->subselect;
+		uint32		hash;
+
+		if (examine_dedup_subquery(subquery, &hash, NULL, NULL))
+		{
+			DedupCandidate *cand = palloc0(sizeof(DedupCandidate));
+
+			cand->subquery = subquery;
+			cand->hash = hash;
+			*candidates = lappend(*candidates, cand);
+		}
+		/* fall through, to look for sublinks inside it too */
+	}
+	if (IsA(node, Query))
+		return query_tree_walker((Query *) node, collect_expr_sublinks_walker,
+								 (void *) candidates, 0);
+	return expression_tree_walker(node, collect_expr_sublinks_walker,
+								  (void *) candidates);
+}
+
+static int
+dedup_candidate_cmp(const ListCell *a, const ListCell *b)
+{
+	uint32		ha = ((DedupCandidate *) lfirst(a))->hash;
+	uint32		hb = ((DedupCandidate *) lfirst(b))->hash;
+
+	return (ha > hb) - (ha < hb);
+}
+
+/*
+ * Find the uncorrelated scalar subqueries that occur more than once in the
+ * statement, and set glob->dedupInitplanCandidates to them (normalized), and
+ * glob->dedupInitplanCandidateHashes to their hashes.
+ *
+ * This runs for every statement planned in the QD, so it avoids copying
+ * subqueries and comparing them pairwise: they are sorted by hash, and only
+ * those with the same hash are copied and compared. In case many different
+ * subqueries have the same hash, the comparisons are limited to
+ * DEDUP_MAX_COMPARISONS: the subqueries not compared yet are then not
+ * merged.
+ */
+#define DEDUP_MAX_COMPARISONS 10000
+
+void
+find_duplicate_expr_sublinks(PlannerGlobal *glob, Query *parse)
+{
+	List	   *candidates = NIL;
+	int			n;
+	int			comparisons = 0;
+
+	glob->dedupInitplanCandidates = NIL;
+	glob->dedupInitplanCandidateHashes = NIL;
+
+	(void) query_tree_walker(parse, collect_expr_sublinks_walker,
+							 (void *) &candidates, 0);
+	if (list_length(candidates) < 2)
+		return;
+	list_sort(candidates, dedup_candidate_cmp);
+
+	n = list_length(candidates);
+	for (int start = 0; start < n;)
+	{
+		uint32		hash = ((DedupCandidate *) list_nth(candidates, start))->hash;
+		int			end = start + 1;
+
+		while (end < n && ((DedupCandidate *) list_nth(candidates, end))->hash == hash)
+			end++;
+
+		/* Group the subqueries with this hash into equal ones */
+		for (int i = start; end - start >= 2 && i < end; i++)
+		{
+			DedupCandidate *a = list_nth(candidates, i);
+			bool		dup = false;
+
+			if (a->grouped)
+				continue;
+			if (a->normalized == NULL)
+				a->normalized = normalize_dedup_subquery(a->subquery);
+			for (int j = i + 1; j < end; j++)
+			{
+				DedupCandidate *b = list_nth(candidates, j);
+
+				if (b->grouped)
+					continue;
+				if (++comparisons > DEDUP_MAX_COMPARISONS)
+					break;
+				if (b->normalized == NULL)
+					b->normalized = normalize_dedup_subquery(b->subquery);
+				if (equal(a->normalized, b->normalized))
+					b->grouped = dup = true;
+			}
+			if (dup)
+			{
+				glob->dedupInitplanCandidates =
+					lappend(glob->dedupInitplanCandidates, a->normalized);
+				glob->dedupInitplanCandidateHashes =
+					lappend_int(glob->dedupInitplanCandidateHashes, (int) hash);
+			}
+		}
+		if (comparisons > DEDUP_MAX_COMPARISONS)
+			break;
+		start = end;
+	}
+}
+
+/*
+ * Resolve the outer CTE references of a subquery that occurs in query level
+ * 'root' to the CommonTableExprs they refer to. Returns false if one can't be
+ * found, or isn't defined in the top query level.
+ */
+static bool
+resolve_outer_ctes(PlannerInfo *root, List *outer_ctes, List *outer_cte_ups,
+				   List **result)
+{
+	ListCell   *lc1,
+			   *lc2;
+
+	*result = NIL;
+	forboth(lc1, outer_ctes, lc2, outer_cte_ups)
+	{
+		RangeTblEntry *rte = (RangeTblEntry *) lfirst(lc1);
+		int			up = lfirst_int(lc2);
+		PlannerInfo *level = root;
+		CommonTableExpr *found = NULL;
+		ListCell   *lc;
+
+		/* up = 1 is the level that contains the sublink, i.e. root */
+		for (int i = 1; i < up && level; i++)
+			level = level->parent_root;
+		if (level == NULL || level->parent_root != NULL)
+			return false;
+		foreach(lc, level->parse->cteList)
+		{
+			CommonTableExpr *cte = (CommonTableExpr *) lfirst(lc);
+
+			if (strcmp(cte->ctename, rte->ctename) == 0)
+			{
+				found = cte;
+				break;
+			}
+		}
+		if (found == NULL)
+			return false;
+		*result = lappend(*result, found);
+	}
+	return true;
+}
+
+/*
+ * Is the normalized subquery one of glob->dedupInitplanCandidates? Only those
+ * with the same hash are compared.
+ */
+static bool
+is_dedup_candidate(PlannerGlobal *glob, uint32 hash, Query *normalized)
+{
+	ListCell   *lq,
+			   *lh;
+
+	forboth(lq, glob->dedupInitplanCandidates,
+			lh, glob->dedupInitplanCandidateHashes)
+	{
+		if ((uint32) lfirst_int(lh) == hash && equal(lfirst(lq), normalized))
+			return true;
+	}
+	return false;
+}
+
+static bool
+same_pointers(List *a, List *b)
+{
+	ListCell   *lc1,
+			   *lc2;
+
+	if (list_length(a) != list_length(b))
+		return false;
+	forboth(lc1, a, lc2, b)
+	{
+		if (lfirst(lc1) != lfirst(lc2))
+			return false;
+	}
+	return true;
+}
+
 /*
  * Convert a SubLink (as created by the parser) into a SubPlan.
  *
@@ -325,6 +775,44 @@ make_subplan(PlannerInfo *root, Query *orig_subquery,
 	Plan	   *plan;
 	List	   *plan_params;
 	Node	   *result;
+	Query	   *dedup_query = NULL;
+	List	   *dedup_ctes = NIL;
+
+	/*
+	 * GPDB: If the same scalar subquery has already been made into an
+	 * initplan elsewhere in the statement, just use its result. See
+	 * find_duplicate_expr_sublinks().
+	 */
+	if (subLinkType == EXPR_SUBLINK && root->glob->dedupInitplanCandidates != NIL)
+	{
+		uint32		hash;
+		Query	   *normalized;
+		List	   *outer_ctes;
+		List	   *outer_cte_ups;
+
+		/* Copy the subquery only if it can be a candidate */
+		if (examine_dedup_subquery(orig_subquery, &hash,
+								   &outer_ctes, &outer_cte_ups) &&
+			list_member_int(root->glob->dedupInitplanCandidateHashes, (int) hash) &&
+			resolve_outer_ctes(root, outer_ctes, outer_cte_ups, &dedup_ctes) &&
+			is_dedup_candidate(root->glob, hash,
+							   (normalized = normalize_dedup_subquery(orig_subquery))))
+		{
+			ListCell   *lq,
+					   *lc,
+					   *lp;
+
+			forthree(lq, root->glob->dedupInitplanQueries,
+					 lc, root->glob->dedupInitplanCtes,
+					 lp, root->glob->dedupInitplanParams)
+			{
+				if (equal(lfirst(lq), normalized) &&
+					same_pointers((List *) lfirst(lc), dedup_ctes))
+					return (Node *) copyObject(lfirst(lp));
+			}
+			dedup_query = normalized;
+		}
+	}
 
 	/*
 	 * Copy the source Query node.  This is a quick and dirty kluge to resolve
@@ -469,6 +957,39 @@ make_subplan(PlannerInfo *root, Query *orig_subquery,
 	result = build_subplan(root, plan, subroot, plan_params,
 						   subLinkType, subLinkId,
 						   testexpr, NIL, isTopQual);
+
+	/*
+	 * GPDB: If this scalar subquery occurs again elsewhere in the statement,
+	 * and it became an initplan, attach the initplan to the top query level,
+	 * so that its result is available everywhere, and remember it for the
+	 * other occurrences.
+	 */
+	if (dedup_query && IsA(result, Param) && root->init_plans != NIL)
+	{
+		SubPlan    *splan = (SubPlan *) llast(root->init_plans);
+		Param	   *param = (Param *) result;
+
+		if (splan->is_initplan && plan_params == NIL &&
+			param->paramkind == PARAM_EXEC &&
+			list_member_int(splan->setParam, param->paramid))
+		{
+			PlannerInfo *top = root;
+
+			while (top->parent_root)
+				top = top->parent_root;
+			if (top != root)
+			{
+				root->init_plans = list_delete_last(root->init_plans);
+				top->init_plans = lappend(top->init_plans, splan);
+			}
+			root->glob->dedupInitplanQueries =
+				lappend(root->glob->dedupInitplanQueries, dedup_query);
+			root->glob->dedupInitplanCtes =
+				lappend(root->glob->dedupInitplanCtes, dedup_ctes);
+			root->glob->dedupInitplanParams =
+				lappend(root->glob->dedupInitplanParams, copyObject(param));
+		}
+	}
 
 	/*
 	 * If it's a correlated EXISTS with an unimportant targetlist, we might be
