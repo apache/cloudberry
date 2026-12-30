@@ -22,6 +22,7 @@ extern int readStandbyPromoteReadyFromETCD(char ** value);
 extern int renewFTSLeaseFromETCD(long long lease, int lease_timeout);
 extern void requireFTSLock(void);
 extern bool holdsFTSLock(void);
+extern void expectFTSProgress(int seconds);
 extern bool getFTSLockFromETCD(const char *key, char **lock, long long *lease, int lease_timeout, char *hostnamem, char *hostnamekey);
 #endif
 #endif

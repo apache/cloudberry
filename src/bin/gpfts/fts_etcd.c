@@ -36,6 +36,12 @@ static pthread_mutex_t fts_lock_state = PTHREAD_MUTEX_INITIALIZER;
 static bool fts_lock_required = false;
 static time_t fts_lock_valid_until = 0;
 
+/*
+ * Cloudberry: when the main thread must have made progress, or 0.  Renewing the
+ * lease of a gpfts that hangs would keep all others from taking over.
+ */
+static time_t fts_progress_deadline = 0;
+
 static time_t
 monotonicSeconds(void)
 {
@@ -64,6 +70,15 @@ holdsFTSLock(void)
     res = monotonicSeconds() < fts_lock_valid_until;
     pthread_mutex_unlock(&fts_lock_state);
     return res;
+}
+
+/* The main thread calls this again within so many seconds, unless it hangs. */
+void
+expectFTSProgress(int seconds)
+{
+    pthread_mutex_lock(&fts_lock_state);
+    fts_progress_deadline = monotonicSeconds() + seconds;
+    pthread_mutex_unlock(&fts_lock_state);
 }
 
 bool
@@ -152,6 +167,16 @@ renewFTSLeaseFromETCD(long long lease, int lease_timeout)
     time_t start;
 
     Assert(lease != 0);
+
+    pthread_mutex_lock(&fts_lock_state);
+    if (fts_progress_deadline != 0 && monotonicSeconds() > fts_progress_deadline)
+    {
+        fts_lock_valid_until = 0;
+        pthread_mutex_unlock(&fts_lock_state);
+        cbdb_log_error("giving up the FTS lock: the probes make no progress.");
+        return ETCDLIB_RC_LEASE_EXPIRED;
+    }
+    pthread_mutex_unlock(&fts_lock_state);
 
     pthread_mutex_lock(&etcd_update_lock);
     start = monotonicSeconds();

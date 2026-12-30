@@ -22,6 +22,9 @@ typedef struct
 	int num_pairs; /* number of primary-mirror pairs FTS wants to probe */
 	fts_segment_info *perSegInfos;
 	fts_config *config;
+	int16 unresponsive_dbid; /* coordinator that did not respond in time */
+	bool config_stored; /* whether the last change is in etcd */
+	bool config_rejected; /* the segments are not those of this round anymore */
 } fts_context;
 
 extern void FtsResetRecoveryProgress(void);

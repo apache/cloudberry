@@ -203,7 +203,18 @@ IsSegmentDown(GpSegConfigEntry *configs, int total_dbs, CdbComponentDatabaseInfo
 	for (int i = 0; i < total_dbs; i++) {
 		config = &configs[i];
 		if (config->dbid == dBInfo->config->dbid) {
-			return config->status == GP_SEGMENT_CONFIGURATION_STATUS_DOWN;
+			if (config->status != GP_SEGMENT_CONFIGURATION_STATUS_DOWN)
+				return false;
+
+			/*
+			 * Cloudberry: gpfts marks a primary down if its mirror cannot
+			 * replace it.  But gpstart starts gpfts after the coordinator, so
+			 * nobody marks it up while the coordinator starts.  Until the
+			 * recovery of the distributed transactions is done, try to connect
+			 * to such a primary, or gpstart would hang.
+			 */
+			return *shmDtmStarted ||
+				config->role != GP_SEGMENT_CONFIGURATION_ROLE_PRIMARY;
 		}
 	}
 	return false;

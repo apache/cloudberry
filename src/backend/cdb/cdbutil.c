@@ -2290,6 +2290,16 @@ etcdlib_init_config(etcdlib_endpoint_t *petcd_endpoints)
 	return true;
 }
 
+/*
+ * Cloudberry: gpfts may have stored a newer configuration since it gave up a
+ * query.  So do not send a write again if the query was canceled meanwhile.
+ */
+static bool
+allowEtcdWriteRetry(void)
+{
+	return !QueryCancelPending && !ProcDiePending;
+}
+
 static etcdlib_t *
 get_etcdlib(void)
 {
@@ -2307,6 +2317,7 @@ get_etcdlib(void)
 		static_etcdlib = etcdlib_create(petcd_endpoints, etcd_endpoints_num, 0);
 		if (!static_etcdlib)
 			ereport(ERROR, errmsg("Cannot connect to ETCD. [gp_etcd_host=%s, gp_etcd_port=%d]", static_etcdlib->host, static_etcdlib->port));
+		etcdlib_allow_write_retry = allowEtcdWriteRetry;
 		MemoryContextSwitchTo(oldContext);
 	}
 
@@ -2741,7 +2752,8 @@ haveSameSegments(GpSegConfigEntry *configs1, int count1,
 	return true;
 }
 
-void
+/* Returns false if the update is ignored. */
+bool
 rewriteSegments(char *rewrite_string, bool allow_diff_db_counts)
 {
 	int rc;
@@ -2763,7 +2775,8 @@ rewriteSegments(char *rewrite_string, bool allow_diff_db_counts)
 	{
 		bool		same_segments;
 
-		tmp_configs = readGpSegConfigFromETCDAllowNull(&total_dbs_in_etcd);
+		/* A failed read is an error, it does not mean that the segments changed. */
+		tmp_configs = readGpSegConfigFromETCDExtended(&total_dbs_in_etcd, true, false);
 
 		/*
 		 * If the current segments do not match the FTS results, a tool like
@@ -2783,7 +2796,7 @@ rewriteSegments(char *rewrite_string, bool allow_diff_db_counts)
 			pfree(rewrite_string_cpy);
 			heap_close(rel, NoLock);
 			elog(WARNING, "Ignored update from fts, the current segments changed.");
-			return;
+			return false;
 		}
 	}
 
@@ -2792,11 +2805,17 @@ rewriteSegments(char *rewrite_string, bool allow_diff_db_counts)
 		pfree(rewrite_string_cpy);
 		heap_close(rel, NoLock);
 		elog(WARNING, "fail to parse rewrite segment infos: \"%s\"", rewrite_string);
-		return;
+		return false;
 	}
 
 	cleanGpSegConfigs(configs, total_dbs);
 	pfree(rewrite_string_cpy);
+
+	/*
+	 * Cloudberry: gpfts gives up after its statement_timeout, and may store a
+	 * newer configuration then.  Do not replace that one.
+	 */
+	CHECK_FOR_INTERRUPTS();
 
 	rc = etcdlib_set(etcdlib, fts_dump_file_key, rewrite_string, 0, false);
 	if (rc != 0)
@@ -2809,6 +2828,7 @@ rewriteSegments(char *rewrite_string, bool allow_diff_db_counts)
 	writeSegmentConfigsCacheBuff(rewrite_string, strlen(rewrite_string) + 1, total_dbs);
 	
 	heap_close(rel, NoLock);
+	return true;
 }
 
 void

@@ -210,10 +210,12 @@ FTSLeaseThreadCreate(long long *lease)
 	pthread_detach(thread);
 }
 
-static bool createFTSLock(const char *key, char **lock, long long *lease, char *hostname, char *hostnamekey)
+static bool createFTSLock(fts_config *config, const char *key, char **lock, long long *lease, char *hostname, char *hostnamekey)
 {
 	bool getFtsLock = false;
 	getFtsLock = getFTSLockFromETCD(key, lock, lease, fts_ha_lock_lease_timeout, hostname, hostnamekey);
+	/* The deadline of the last round, if any, does not apply anymore. */
+	expectFTSProgress(FTS_MAX_PASS_SECONDS(config));
 	/* Getting the lock can take long, so check that the lease still lasts. */
 	if (getFtsLock)
 		getFtsLock = renewFTSLeaseFromETCD(*lease, fts_ha_lock_lease_timeout) == 0;
@@ -579,6 +581,7 @@ initCdbComponentDatabases(GpSegConfigEntry * configs, int total_dbs)
 
 		/* lookup hostip/hostaddrs cache */
 		config->hostip= NULL;
+		expectFTSProgress(FTS_MAX_REQUEST_SECONDS);
 		config->hostaddrs[0] = getDnsAddress(config->address, config->port);
 
 		/* fts_k8s_compatibility_enabled is used to be compatible with the k8s environment
@@ -858,7 +861,7 @@ void FtsLoop(fts_config * context_config)
 	else
 	{
 		requireFTSLock();
-		getFtsLock = createFTSLock(fts_lock_path_key, &lock, &lease, fts_hostname, fts_hostname_path_key);
+		getFtsLock = createFTSLock(context_config, fts_lock_path_key, &lock, &lease, fts_hostname, fts_hostname_path_key);
 	}
  
 	while (true)
@@ -877,6 +880,7 @@ void FtsLoop(fts_config * context_config)
 		else if (getFtsLock)
 		{
 			fts_init_completed = true;
+			expectFTSProgress(FTS_MAX_PASS_SECONDS(context_config));
 			probe_start_time = time(NULL);
 			skip_current_round = initCdbComponentInfosAndUpdateStatus();
 
@@ -903,12 +907,13 @@ void FtsLoop(fts_config * context_config)
 			timeout = elapsed >= context_config->probe_interval ? 0 : 
 							context_config->probe_interval - elapsed;
 
+			expectFTSProgress(timeout + FTS_MAX_PASS_SECONDS(context_config));
 			sleep(timeout);
 		}
 		else
 		{
 			lease = 0;
-			getFtsLock = createFTSLock(fts_lock_path_key, &lock, &lease, fts_hostname, fts_hostname_path_key);
+			getFtsLock = createFTSLock(context_config, fts_lock_path_key, &lock, &lease, fts_hostname, fts_hostname_path_key);
 			if (!getFtsLock)
 				sleep(FTS_ETCD_LOCK_RETRY_WAIT);
 		}
@@ -1251,6 +1256,14 @@ main(int argc, char **argv)
 						_probe_timeout = pg_strdup(optarg);
 						context_config.probe_timeout = atoi(_probe_timeout);
 						pfree(_probe_timeout);
+						/* Cloudberry: for libpq, 0 means to wait forever. */
+						if (context_config.probe_timeout < 1 ||
+							context_config.probe_timeout > FTS_MAX_PROBE_TIMEOUT)
+						{
+							printf("The probe timeout must be from 1 to %d seconds.\n",
+								   FTS_MAX_PROBE_TIMEOUT);
+							exit(-1);
+						}
 						break;
 					}
 				case 'I':
