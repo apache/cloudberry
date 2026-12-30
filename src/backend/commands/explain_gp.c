@@ -1738,7 +1738,7 @@ cdbexplain_showExecStats(struct PlanState *planstate, ExplainState *es)
 								   "allstat: seg_ntuples");
 		}
 		else
-			ExplainOpenGroup("Allstat", "Allstat", true, es);
+			ExplainOpenGroup("Allstat", "Allstat", false, es);
 
 		for (i = 0; i < ns->ninst; i++)
 		{
@@ -1751,7 +1751,7 @@ cdbexplain_showExecStats(struct PlanState *planstate, ExplainState *es)
 				appendStringInfo(es->str, "/seg%d", ns->segindex0 + i);
 			else
 			{
-				ExplainOpenGroup("Segment", NULL, false, es);
+				ExplainOpenGroup("Segment", NULL, true, es);
 				ExplainPropertyInteger("Segment index", NULL, ns->segindex0 + i, es);
 			}
 
@@ -1778,14 +1778,14 @@ cdbexplain_showExecStats(struct PlanState *planstate, ExplainState *es)
 			else
 			{
 				ExplainPropertyFloat("Tuples", NULL, nsi->ntuples / nsi->nloops, 0, es);
-				ExplainCloseGroup("Segment", NULL, false, es);
+				ExplainCloseGroup("Segment", NULL, true, es);
 			}
 		}
 
 		if (text_format)
 			appendStringInfoString(es->str, "//end\n");
 		else
-			ExplainCloseGroup("Allstat", "Allstat", true, es);
+			ExplainCloseGroup("Allstat", "Allstat", false, es);
 	}
 }								/* cdbexplain_showExecStats */
 
