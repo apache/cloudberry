@@ -42,6 +42,7 @@
 #define ETCDLIB_JSON_STRUCT_ERROR        4
 #define ETCDLIB_RC_REQUEST_FAILED        5
 #define ETCDLIB_RC_LEASE_EXPIRED         6
+#define ETCDLIB_RC_KEY_NOT_FOUND         7
 
 struct etcdlib_struct {
     char *host;

@@ -451,7 +451,9 @@ etcdlib_get_decode_v3(etcdlib_t *etcdlib, struct MemoryStruct *reply, const char
 
     js_counts = json_object_get(js_root, ETCD_JSON_V3_COUNT);
     if (!js_counts) {
-        retVal = ETCDLIB_JSON_STRUCT_ERROR;
+        /* Cloudberry: etcd leaves out the count if it is 0. */
+        retVal = json_object_get(js_root, ETCD_JSON_V3_HEADER) ?
+            ETCDLIB_RC_KEY_NOT_FOUND : ETCDLIB_JSON_STRUCT_ERROR;
         goto finish;
     }
 
