@@ -51,8 +51,9 @@ typedef enum PlanGenerator
 /* DML Actions */
 typedef enum DMLAction
 {
-	DML_DELETE,
-	DML_INSERT
+	DML_DELETE,					/* split UPDATE delete half */
+	DML_INSERT,					/* split UPDATE insert half */
+	DML_MERGE_DELETE			/* standalone MERGE WHEN MATCHED THEN DELETE */
 } DMLAction;
 
 /* ----------------------------------------------------------------

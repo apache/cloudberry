@@ -253,3 +253,47 @@ insert into test values (1, 1, 1), (1, 2, 1);
 2q:
 
 0:drop table t_splitupdate_raise_error;
+
+-- Test Split Merge standalone DELETE under concurrent UPDATE when GDD is enabled.
+-- With a BEFORE DELETE trigger, GetTupleForTrigger() returns TM_Updated for
+-- CMD_MERGE on a traversed update chain; DML_MERGE_DELETE must raise a
+-- serialization failure instead of silently skipping the delete.
+0: create table t_splitmerge_gdd (id int, val int) distributed by (id);
+0: create table s_splitmerge_gdd (id int, op text) distributed by (id);
+0: create function t_splitmerge_gdd_bd_fn() returns trigger as $$ begin return old; end; $$ language plpgsql;
+0: create trigger t_splitmerge_gdd_bd before delete on t_splitmerge_gdd for each row execute function t_splitmerge_gdd_bd_fn();
+0: insert into t_splitmerge_gdd values (1, 10);
+0: insert into s_splitmerge_gdd values (1, 'del');
+
+1: begin;
+1: update t_splitmerge_gdd set val = 20 where id = 1;
+
+2: begin;
+2&: merge into t_splitmerge_gdd t using s_splitmerge_gdd s on t.id = s.id when matched and s.op = 'upd' then update set id = t.id + 100 when matched and s.op = 'del' then delete;
+
+1: end;
+2<:
+2: abort;
+1q:
+2q:
+
+0: select * from t_splitmerge_gdd;
+
+-- Concurrent DELETE on the same triggered table returns TM_Deleted and must
+-- complete cleanly with MERGE 0 rather than raising a serialization failure.
+1: begin;
+1: delete from t_splitmerge_gdd where id = 1;
+
+2: begin;
+2&: merge into t_splitmerge_gdd t using s_splitmerge_gdd s on t.id = s.id when matched and s.op = 'upd' then update set id = t.id + 100 when matched and s.op = 'del' then delete;
+
+1: end;
+2<:
+2: end;
+1q:
+2q:
+
+0: select * from t_splitmerge_gdd;
+0: drop table t_splitmerge_gdd, s_splitmerge_gdd;
+0: drop function t_splitmerge_gdd_bd_fn();
+0q:

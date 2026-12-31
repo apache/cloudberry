@@ -2486,6 +2486,158 @@ WHEN NOT MATCHED THEN INSERT VALUES (s.id, s.val);
 ERROR:  UPDATE on distributed key column not allowed on relation with update triggers
 DROP TABLE merge_trig_dist, merge_trig_dist_s;
 DROP FUNCTION merge_trig_dist_fn;
+-- Row count tests for Split Merge (distribution key updates)
+CREATE TABLE merge_split_cnt_t AS
+SELECT a, 5 AS b FROM generate_series(1, 20) a
+DISTRIBUTED BY (a);
+CREATE TABLE merge_split_cnt_s AS
+SELECT generate_series(1, 20) a
+DISTRIBUTED BY (a);
+DO $$
+DECLARE
+  result integer;
+BEGIN
+  MERGE INTO merge_split_cnt_t t
+  USING merge_split_cnt_s s ON t.b = s.a
+  WHEN MATCHED THEN UPDATE SET a = 15;
+  GET DIAGNOSTICS result := ROW_COUNT;
+  RAISE NOTICE 'ROW_COUNT = %', result;
+END;
+$$;
+NOTICE:  ROW_COUNT = 20
+SELECT count(*), min(a), max(a) FROM merge_split_cnt_t;
+ count | min | max 
+-------+-----+-----
+    20 |  15 |  15
+(1 row)
+
+DROP TABLE merge_split_cnt_t, merge_split_cnt_s;
+-- Mixed actions under Split Merge: split UPDATE, non-dist UPDATE,
+-- standalone DELETE, DO NOTHING, unmatched MATCHED, and INSERT
+CREATE TABLE merge_split_mix_t (id int, val text) DISTRIBUTED BY (id);
+CREATE TABLE merge_split_mix_s (id int, op text, val text) DISTRIBUTED BY (id);
+INSERT INTO merge_split_mix_t VALUES
+  (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd'), (5, 'e');
+INSERT INTO merge_split_mix_s VALUES
+  (1, 'upd_key', 'u1'),
+  (2, 'upd_val', 'u2'),
+  (3, 'del', 'd3'),
+  (4, 'nop', 'n4'),
+  (5, 'skip', 's5'),
+  (6, 'ins', 'i6');
+DO $$
+DECLARE
+  result integer;
+BEGIN
+  MERGE INTO merge_split_mix_t t
+  USING merge_split_mix_s s ON t.id = s.id
+  WHEN MATCHED AND s.op = 'upd_key' THEN UPDATE SET id = t.id + 100, val = s.val
+  WHEN MATCHED AND s.op = 'upd_val' THEN UPDATE SET val = s.val
+  WHEN MATCHED AND s.op = 'del' THEN DELETE
+  WHEN MATCHED AND s.op = 'nop' THEN DO NOTHING
+  WHEN NOT MATCHED THEN INSERT VALUES (s.id, s.val);
+  GET DIAGNOSTICS result := ROW_COUNT;
+  RAISE NOTICE 'ROW_COUNT = %', result;
+END;
+$$;
+NOTICE:  ROW_COUNT = 4
+SELECT * FROM merge_split_mix_t ORDER BY id;
+ id  | val 
+-----+-----
+   2 | u2
+   4 | d
+   5 | e
+   6 | i6
+ 101 | u1
+(5 rows)
+
+-- BEFORE DELETE trigger fires for standalone DELETE (and can skip a row),
+-- but not for the split UPDATE's internal delete half
+CREATE FUNCTION merge_split_bd_fn() RETURNS trigger AS $$
+BEGIN
+  IF OLD.id = 2 THEN
+    RETURN NULL;
+  END IF;
+  RETURN OLD;
+END;
+$$ LANGUAGE plpgsql;
+TRUNCATE merge_split_mix_t, merge_split_mix_s;
+CREATE TRIGGER merge_split_bd BEFORE DELETE ON merge_split_mix_t
+  FOR EACH ROW EXECUTE FUNCTION merge_split_bd_fn();
+INSERT INTO merge_split_mix_t VALUES (1, 'a'), (2, 'b'), (3, 'c');
+INSERT INTO merge_split_mix_s VALUES
+  (1, 'upd_key', 'u1'), (2, 'del', 'd2'), (3, 'del', 'd3');
+DO $$
+DECLARE
+  result integer;
+BEGIN
+  MERGE INTO merge_split_mix_t t
+  USING merge_split_mix_s s ON t.id = s.id
+  WHEN MATCHED AND s.op = 'upd_key' THEN UPDATE SET id = t.id + 100, val = s.val
+  WHEN MATCHED AND s.op = 'del' THEN DELETE;
+  GET DIAGNOSTICS result := ROW_COUNT;
+  RAISE NOTICE 'ROW_COUNT = %', result;
+END;
+$$;
+NOTICE:  ROW_COUNT = 2
+SELECT * FROM merge_split_mix_t ORDER BY id;
+ id  | val 
+-----+-----
+   2 | b
+ 101 | u1
+(2 rows)
+
+-- Multiple source rows matching one target row on standalone DELETE must fail
+TRUNCATE merge_split_mix_t, merge_split_mix_s;
+INSERT INTO merge_split_mix_t VALUES (1, 'a');
+INSERT INTO merge_split_mix_s VALUES (1, 'del', 'd1'), (1, 'del', 'd2');
+MERGE INTO merge_split_mix_t t
+USING merge_split_mix_s s ON t.id = s.id
+WHEN MATCHED AND s.op = 'upd_key' THEN UPDATE SET id = t.id + 100
+WHEN MATCHED AND s.op = 'del' THEN DELETE;
+ERROR:  MERGE command cannot affect row a second time
+HINT:  Ensure that not more than one source row matches any one target row.
+DROP TABLE merge_split_mix_t, merge_split_mix_s;
+DROP FUNCTION merge_split_bd_fn();
+-- Partitioned table row count under Split Merge (cross-partition UPDATE + DELETE + INSERT)
+CREATE TABLE merge_split_part_t (id int, val text)
+  PARTITION BY RANGE (id) DISTRIBUTED BY (id);
+CREATE TABLE merge_split_part_p1 PARTITION OF merge_split_part_t
+  FOR VALUES FROM (0) TO (10);
+NOTICE:  table has parent, setting distribution columns to match parent table
+CREATE TABLE merge_split_part_p2 PARTITION OF merge_split_part_t
+  FOR VALUES FROM (10) TO (20);
+NOTICE:  table has parent, setting distribution columns to match parent table
+CREATE TABLE merge_split_part_s (id int, op text, val text) DISTRIBUTED BY (id);
+INSERT INTO merge_split_part_t VALUES (1, 'p1_a'), (2, 'p1_b'), (11, 'p2_a');
+INSERT INTO merge_split_part_s VALUES
+  (1, 'upd', 'moved'), (2, 'del', 'gone'), (11, 'upd', 'back'), (15, 'ins', 'new');
+ANALYZE merge_split_part_t, merge_split_part_s;
+DO $$
+DECLARE
+  result integer;
+BEGIN
+  MERGE INTO merge_split_part_t t
+  USING merge_split_part_s s ON t.id = s.id
+  WHEN MATCHED AND s.op = 'upd' THEN
+    UPDATE SET id = CASE WHEN t.id < 10 THEN t.id + 10 ELSE t.id - 10 END, val = s.val
+  WHEN MATCHED AND s.op = 'del' THEN DELETE
+  WHEN NOT MATCHED THEN INSERT VALUES (s.id, s.val);
+  GET DIAGNOSTICS result := ROW_COUNT;
+  RAISE NOTICE 'ROW_COUNT = %', result;
+END;
+$$;
+NOTICE:  ROW_COUNT = 4
+SELECT tableoid::regclass, * FROM merge_split_part_t ORDER BY id;
+      tableoid       | id |  val  
+---------------------+----+-------
+ merge_split_part_p1 |  1 | back
+ merge_split_part_p2 | 11 | moved
+ merge_split_part_p2 | 15 | new
+(3 rows)
+
+DROP TABLE merge_split_part_t CASCADE;
+DROP TABLE merge_split_part_s;
 REVOKE ALL ON SCHEMA public FROM regress_merge_privs;
 DROP USER regress_merge_privs;
 DROP USER regress_merge_no_privs;
