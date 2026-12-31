@@ -784,17 +784,18 @@ create table t_hashdist(a int, b int, c int) distributed by (a);
 create table t_replicate_volatile(a int, b int, c int) distributed replicated;
 ---- pushed down filter
 explain (costs off) select * from t_replicate_volatile, t_hashdist where t_replicate_volatile.a > random();
-                        QUERY PLAN                        
-----------------------------------------------------------
- Gather Motion 3:1  (slice1; segments: 3)
+                         QUERY PLAN                         
+------------------------------------------------------------
+ Gather Motion 1:1  (slice1; segments: 1)
    ->  Nested Loop
          Join Filter: true
-         ->  Seq Scan on t_hashdist
+         ->  Seq Scan on t_replicate_volatile
+               Filter: ((a)::double precision > random())
          ->  Materialize
-               ->  Seq Scan on t_replicate_volatile
-                     Filter: ((a)::double precision > random())
+               ->  Gather Motion 3:1  (slice2; segments: 3)
+                     ->  Seq Scan on t_hashdist
  Optimizer: Pivotal Optimizer (GPORCA)
-(8 rows)
+(9 rows)
 
 -- join qual
 explain (costs off) select * from t_hashdist, t_replicate_volatile x, t_replicate_volatile y where x.a + y.a > random();
@@ -815,27 +816,36 @@ explain (costs off) select * from t_hashdist, t_replicate_volatile x, t_replicat
 explain (costs off) select * from t_hashdist where a > All (select random() from t_replicate_volatile);
                                                                                                                                                                                                                      QUERY PLAN                                                                                                                                                                                                                      
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- Gather Motion 3:1  (slice1; segments: 3)
-   ->  Seq Scan on t_hashdist
-         Filter: (SubPlan 1)
-         SubPlan 1
-           ->  Result
-                 Filter: ((CASE WHEN (sum((CASE WHEN ((t_hashdist.a)::double precision <= random()) THEN 1 ELSE 0 END)) IS NULL) THEN true WHEN (sum((CASE WHEN (random() IS NULL) THEN 1 ELSE 0 END)) > '0'::bigint) THEN NULL::boolean WHEN ((t_hashdist.a)::double precision IS NULL) THEN NULL::boolean WHEN (sum((CASE WHEN ((t_hashdist.a)::double precision <= random()) THEN 1 ELSE 0 END)) = '0'::bigint) THEN true ELSE false END) = true)
-                 ->  Aggregate
-                       ->  Seq Scan on t_replicate_volatile
+ Result
+   Filter: (SubPlan 1)
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Seq Scan on t_hashdist
+   SubPlan 1
+     ->  Result
+           Filter: ((CASE WHEN (sum((CASE WHEN ((t_hashdist.a)::double precision <= (random())) THEN 1 ELSE 0 END)) IS NULL) THEN true WHEN (sum((CASE WHEN ((random()) IS NULL) THEN 1 ELSE 0 END)) > '0'::bigint) THEN NULL::boolean WHEN ((t_hashdist.a)::double precision IS NULL) THEN NULL::boolean WHEN (sum((CASE WHEN ((t_hashdist.a)::double precision <= (random())) THEN 1 ELSE 0 END)) = '0'::bigint) THEN true ELSE false END) = true)
+           ->  Aggregate
+                 ->  Result
+                       ->  Result
+                             ->  Materialize
+                                   ->  Gather Motion 1:1  (slice2; segments: 1)
+                                         ->  Seq Scan on t_replicate_volatile
  Optimizer: Pivotal Optimizer (GPORCA)
-(9 rows)
+(14 rows)
 
 explain (costs off) select * from t_hashdist where a in (select random()::int from t_replicate_volatile);
-                   QUERY PLAN                   
-------------------------------------------------
- Gather Motion 3:1  (slice1; segments: 3)
-   ->  Seq Scan on t_hashdist
-         Filter: (hashed SubPlan 1)
-         SubPlan 1
-           ->  Seq Scan on t_replicate_volatile
+                          QUERY PLAN                          
+--------------------------------------------------------------
+ Result
+   Filter: (hashed SubPlan 1)
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Seq Scan on t_hashdist
+   SubPlan 1
+     ->  Result
+           ->  Materialize
+                 ->  Gather Motion 1:1  (slice2; segments: 1)
+                       ->  Seq Scan on t_replicate_volatile
  Optimizer: GPORCA
-(6 rows)
+(10 rows)
 
 -- subplan
 explain (costs off, verbose) select * from t_hashdist left join t_replicate_volatile on t_hashdist.a > any (select random() from t_replicate_volatile);
@@ -865,31 +875,34 @@ explain (costs off, verbose) select * from t_hashdist left join t_replicate_vola
 
 -- targetlist
 explain (costs off) select * from t_hashdist cross join (select random () from t_replicate_volatile)x;
-                     QUERY PLAN                     
-----------------------------------------------------
- Gather Motion 3:1  (slice1; segments: 3)
+                         QUERY PLAN                         
+------------------------------------------------------------
+ Gather Motion 1:1  (slice1; segments: 1)
    ->  Nested Loop
          Join Filter: true
-         ->  Seq Scan on t_hashdist
+         ->  Seq Scan on t_replicate_volatile
          ->  Materialize
-               ->  Seq Scan on t_replicate_volatile
+               ->  Gather Motion 3:1  (slice2; segments: 3)
+                     ->  Seq Scan on t_hashdist
  Optimizer: Pivotal Optimizer (GPORCA)
-(7 rows)
+(8 rows)
 
 explain (costs off) select * from t_hashdist cross join (select a, sum(random()) from t_replicate_volatile group by a) x;
-                        QUERY PLAN                        
-----------------------------------------------------------
- Gather Motion 3:1  (slice1; segments: 3)
+                         QUERY PLAN                         
+------------------------------------------------------------
+ Gather Motion 1:1  (slice1; segments: 1)
    ->  Nested Loop
          Join Filter: true
-         ->  Seq Scan on t_hashdist
          ->  GroupAggregate
                Group Key: t_replicate_volatile.a
                ->  Sort
                      Sort Key: t_replicate_volatile.a
                      ->  Seq Scan on t_replicate_volatile
+         ->  Materialize
+               ->  Gather Motion 3:1  (slice2; segments: 3)
+                     ->  Seq Scan on t_hashdist
  Optimizer: Pivotal Optimizer (GPORCA)
-(10 rows)
+(12 rows)
 
 explain (costs off) select * from t_hashdist cross join (select random() as k, sum(a) from t_replicate_volatile group by k) x;
                             QUERY PLAN                            
@@ -901,30 +914,32 @@ explain (costs off) select * from t_hashdist cross join (select random() as k, s
                Group Key: (random())
                ->  Redistribute Motion 1:3  (slice3; segments: 1)
                      Hash Key: (random())
-                     ->  Seq Scan on t_replicate_volatile
+                     ->  Result
+                           ->  Seq Scan on t_replicate_volatile
          ->  Materialize
                ->  Broadcast Motion 3:3  (slice2; segments: 3)
                      ->  Seq Scan on t_hashdist
  Optimizer: Pivotal Optimizer (GPORCA)
-(12 rows)
+(13 rows)
 
 explain (costs off) select * from t_hashdist cross join (select a, sum(b) as s from t_replicate_volatile group by a having sum(b) > random() order by a) x ;
                                       QUERY PLAN                                      
 --------------------------------------------------------------------------------------
- Gather Motion 3:1  (slice1; segments: 3)
+ Gather Motion 1:1  (slice1; segments: 1)
    ->  Nested Loop
          Join Filter: true
-         ->  Seq Scan on t_hashdist
+         ->  Result
+               Filter: (((sum(t_replicate_volatile.b)))::double precision > random())
+               ->  GroupAggregate
+                     Group Key: t_replicate_volatile.a
+                     ->  Sort
+                           Sort Key: t_replicate_volatile.a
+                           ->  Seq Scan on t_replicate_volatile
          ->  Materialize
-               ->  Result
-                     Filter: (((sum(t_replicate_volatile.b)))::double precision > random())
-                     ->  GroupAggregate
-                           Group Key: t_replicate_volatile.a
-                           ->  Sort
-                                 Sort Key: t_replicate_volatile.a
-                                 ->  Seq Scan on t_replicate_volatile
+               ->  Gather Motion 3:1  (slice2; segments: 3)
+                     ->  Seq Scan on t_hashdist
  Optimizer: Pivotal Optimizer (GPORCA)
-(13 rows)
+(14 rows)
 
 -- insert
 explain (costs off) insert into t_replicate_volatile select random() from t_replicate_volatile;
@@ -938,14 +953,15 @@ explain (costs off) insert into t_replicate_volatile select random() from t_repl
 (5 rows)
 
 explain (costs off) insert into t_replicate_volatile select random(), a, a from generate_series(1, 10) a;
-                     QUERY PLAN                     
-----------------------------------------------------
+                        QUERY PLAN                        
+----------------------------------------------------------
  Insert on t_replicate_volatile
    ->  Result
          ->  Broadcast Motion 1:3  (slice1)
-               ->  Function Scan on generate_series
+               ->  Result
+                     ->  Function Scan on generate_series
  Optimizer: Pivotal Optimizer (GPORCA)
-(5 rows)
+(6 rows)
 
 create sequence seq_for_insert_replicated_table;
 explain (costs off) insert into t_replicate_volatile select nextval('seq_for_insert_replicated_table');

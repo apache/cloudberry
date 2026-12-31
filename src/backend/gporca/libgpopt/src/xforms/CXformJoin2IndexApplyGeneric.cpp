@@ -192,7 +192,13 @@ CXformJoin2IndexApplyGeneric::Transform(CXformContext *pxfctxt,
 				// just copy them into the result of the transform, any selects above this node won't
 				// be used for index predicates.
 				{
-					if ((*pexprCurrInnerChild)[1]->DeriveHasSubquery())
+					// volatile functions must run once per row, and not once for each
+					// row of the outer child that matches
+					if ((*pexprCurrInnerChild)[1]->DeriveHasSubquery() ||
+						IMDFunction::EfsVolatile ==
+							(*pexprCurrInnerChild)[1]
+								->DeriveScalarFunctionProperties()
+								->Efs())
 					{
 						return;
 					}

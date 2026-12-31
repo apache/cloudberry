@@ -469,6 +469,14 @@ CPhysicalSequenceProject::PdsDerive(CMemoryPool *mp,
 									CExpressionHandle &exprhdl) const
 {
 	CDistributionSpec *pds = exprhdl.Pdpplan(0 /*child_index*/)->Pds();
+
+	CDistributionSpec *pdsVolatile =
+		PdsVolatileOnReplicated(mp, exprhdl, pds, 1 /*child_index*/);
+	if (nullptr != pdsVolatile)
+	{
+		return pdsVolatile;
+	}
+
 	if (CDistributionSpec::EdtStrictReplicated == pds->Edt())
 	{
 		// Sequence project (i.e. window functions) cannot guarantee replicated
@@ -498,7 +506,7 @@ CRewindabilitySpec *
 CPhysicalSequenceProject::PrsDerive(CMemoryPool *mp,
 									CExpressionHandle &exprhdl) const
 {
-	return PrsDerivePassThruOuter(mp, exprhdl);
+	return PrsDeriveProjList(mp, exprhdl);
 }
 
 

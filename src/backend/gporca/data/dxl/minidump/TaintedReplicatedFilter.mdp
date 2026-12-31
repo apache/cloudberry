@@ -3,7 +3,7 @@
   <dxl:Comment><![CDATA[
 	 Objective: The plan should contain a single broadcast motion on top of the
 	 seq scan with filter since the filter contains a volatile function which
-	 taints the replicated distribution of the table t1.
+	 must run on one segment only.
 
      create table t1(a int, b int) distributed replicated; 
 	 explain insert into t1 select * from t1 where a > random();
@@ -12,7 +12,7 @@
 	 Insert on t1  (cost=0.00..431.05 rows=1 width=8)
 	   ->  Result  (cost=0.00..431.00 rows=3 width=12)
 			 ->  Broadcast Motion 1:3  (slice1; segments: 1)  (cost=0.00..431.00 rows=3 width=8)
-				   ->  Seq Scan on t1 t1_1  (cost=0.00..431.00 rows=3 width=8)
+				   ->  Seq Scan on t1 t1_1  (cost=0.00..431.00 rows=1 width=8)
 						 Filter: ((a)::double precision > random())	
 	  ]]>
   </dxl:Comment>
@@ -301,7 +301,7 @@
             <dxl:SortingColumnList/>
             <dxl:TableScan>
               <dxl:Properties>
-                <dxl:Cost StartupCost="0" TotalCost="431.000069" Rows="3.000000" Width="8"/>
+                <dxl:Cost StartupCost="0" TotalCost="431.000069" Rows="1.000000" Width="8"/>
               </dxl:Properties>
               <dxl:ProjList>
                 <dxl:ProjElem ColId="0" Alias="a">

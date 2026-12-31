@@ -255,9 +255,19 @@ protected:
 	static CDistributionSpec *PdsDerivePassThruOuter(
 		CExpressionHandle &exprhdl);
 
+	// distribution of an operator that computes volatile functions of the given
+	// child on replicated or universal rows; nullptr if it does not
+	static CDistributionSpec *PdsVolatileOnReplicated(
+		CMemoryPool *mp, CExpressionHandle &exprhdl,
+		const CDistributionSpec *pds, ULONG child_index);
+
 	// helper for common case of rewindability derivation
 	static CRewindabilitySpec *PrsDerivePassThruOuter(
 		CMemoryPool *mp, CExpressionHandle &exprhdl);
+
+	// helper for rewindability derivation of unary operators with a project list
+	static CRewindabilitySpec *PrsDeriveProjList(CMemoryPool *mp,
+												 CExpressionHandle &exprhdl);
 
 	// helper for checking if output columns of a unary operator
 	// that defines no new columns include the required columns

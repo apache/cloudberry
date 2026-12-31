@@ -129,7 +129,7 @@ EXPLAIN select generate_series(0,2) x, generate_series(0,3) y, arr cnt_div from 
     <dxl:Plan Id="0" SpaceSize="1">
       <dxl:Result>
         <dxl:Properties>
-          <dxl:Cost StartupCost="0" TotalCost="0.000117" Rows="1.000000" Width="16"/>
+          <dxl:Cost StartupCost="0" TotalCost="0.000125" Rows="1.000000" Width="16"/>
         </dxl:Properties>
         <dxl:ProjList>
           <dxl:ProjElem ColId="2" Alias="x">
@@ -145,26 +145,38 @@ EXPLAIN select generate_series(0,2) x, generate_series(0,3) y, arr cnt_div from 
             </dxl:FuncExpr>
           </dxl:ProjElem>
           <dxl:ProjElem ColId="1" Alias="cnt_div">
-            <dxl:Array ArrayType="0.1009.1.0" ElementType="0.25.1.0" MultiDimensional="false">
-              <dxl:ConstValue TypeMdid="0.25.1.0" Value="AAAABTA=" LintValue="161088044"/>
-              <dxl:ConstValue TypeMdid="0.25.1.0" Value="AAAABTE=" LintValue="161096236"/>
-              <dxl:ConstValue TypeMdid="0.25.1.0" Value="AAAABTI=" LintValue="161104428"/>
-            </dxl:Array>
+            <dxl:Ident ColId="1" ColName="arr" TypeMdid="0.1009.1.0"/>
           </dxl:ProjElem>
         </dxl:ProjList>
         <dxl:Filter/>
         <dxl:OneTimeFilter/>
         <dxl:Result>
           <dxl:Properties>
-            <dxl:Cost StartupCost="0" TotalCost="0.000001" Rows="1.000000" Width="1"/>
+            <dxl:Cost StartupCost="0" TotalCost="0.000009" Rows="1.000000" Width="8"/>
           </dxl:Properties>
           <dxl:ProjList>
-            <dxl:ProjElem ColId="0" Alias="">
-              <dxl:ConstValue TypeMdid="0.16.1.0" Value="true"/>
+            <dxl:ProjElem ColId="1" Alias="arr">
+              <dxl:Array ArrayType="0.1009.1.0" ElementType="0.25.1.0" MultiDimensional="false">
+                <dxl:ConstValue TypeMdid="0.25.1.0" Value="AAAABTA=" LintValue="161088044"/>
+                <dxl:ConstValue TypeMdid="0.25.1.0" Value="AAAABTE=" LintValue="161096236"/>
+                <dxl:ConstValue TypeMdid="0.25.1.0" Value="AAAABTI=" LintValue="161104428"/>
+              </dxl:Array>
             </dxl:ProjElem>
           </dxl:ProjList>
           <dxl:Filter/>
           <dxl:OneTimeFilter/>
+          <dxl:Result>
+            <dxl:Properties>
+              <dxl:Cost StartupCost="0" TotalCost="0.000001" Rows="1.000000" Width="1"/>
+            </dxl:Properties>
+            <dxl:ProjList>
+              <dxl:ProjElem ColId="0" Alias="">
+                <dxl:ConstValue TypeMdid="0.16.1.0" Value="true"/>
+              </dxl:ProjElem>
+            </dxl:ProjList>
+            <dxl:Filter/>
+            <dxl:OneTimeFilter/>
+          </dxl:Result>
         </dxl:Result>
       </dxl:Result>
     </dxl:Plan>

@@ -542,6 +542,13 @@ CPhysicalAgg::PdsDerive(CMemoryPool *mp, CExpressionHandle &exprhdl) const
 {
 	CDistributionSpec *pds = exprhdl.Pdpplan(0 /*child_index*/)->Pds();
 
+	CDistributionSpec *pdsVolatile =
+		PdsVolatileOnReplicated(mp, exprhdl, pds, 1 /*child_index*/);
+	if (nullptr != pdsVolatile)
+	{
+		return pdsVolatile;
+	}
+
 	if (CDistributionSpec::EdtUniversal == pds->Edt() &&
 		IMDFunction::EfsVolatile ==
 			exprhdl.DeriveScalarFunctionProperties(1)->Efs())
@@ -584,7 +591,7 @@ CPhysicalAgg::PdsDerive(CMemoryPool *mp, CExpressionHandle &exprhdl) const
 CRewindabilitySpec *
 CPhysicalAgg::PrsDerive(CMemoryPool *mp, CExpressionHandle &exprhdl) const
 {
-	return PrsDerivePassThruOuter(mp, exprhdl);
+	return PrsDeriveProjList(mp, exprhdl);
 }
 
 //---------------------------------------------------------------------------

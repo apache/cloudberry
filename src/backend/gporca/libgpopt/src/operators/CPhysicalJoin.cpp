@@ -434,6 +434,20 @@ CPhysicalJoin::PdsDerive(CMemoryPool *mp, CExpressionHandle &exprhdl) const
 		pds = pdsOuter;
 	}
 
+	// the join condition can have volatile functions
+	CDistributionSpec *pdsVolatile =
+		PdsVolatileOnReplicated(mp, exprhdl, pds, 2 /*child_index*/);
+	if (nullptr == pdsVolatile && CUtils::FCorrelatedNLJoin(exprhdl.Pop()))
+	{
+		// and the inner side of a correlated join runs for each outer row
+		pdsVolatile =
+			PdsVolatileOnReplicated(mp, exprhdl, pds, 1 /*child_index*/);
+	}
+	if (nullptr != pdsVolatile)
+	{
+		return pdsVolatile;
+	}
+
 	if (CDistributionSpec::EdtHashed == pds->Edt())
 	{
 		CDistributionSpecHashed *pdsHashed =

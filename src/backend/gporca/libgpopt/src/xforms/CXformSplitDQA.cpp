@@ -869,6 +869,12 @@ CXformSplitDQA::ExtractDistinctCols(
 					// add the distinct column to the set of distinct columns
 					pcrsArgDQA->Include(pcrDistinctCol);
 				}
+				else if (IMDFunction::EfsVolatile ==
+						 pexprArg->DeriveScalarFunctionProperties()->Efs())
+				{
+					// two aggregates cannot share a volatile argument
+					ulDistinct++;
+				}
 			}
 		}
 	}

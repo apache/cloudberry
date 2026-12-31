@@ -4323,6 +4323,19 @@ CUtils::PexprCollapseProjects(CMemoryPool *mp, CExpression *pexpr)
 	CExpression *pexprChildRel = (*pexprRel)[0];
 	CExpression *pexprChildScalar = (*pexprRel)[1];
 
+	for (ULONG ul = 0; ul < pexprScalar->Arity(); ul++)
+	{
+		CExpression *pexprPrE = (*pexprScalar)[ul];
+		if (pexprPrE->DeriveHasNonScalarFunction() &&
+			IMDFunction::EfsVolatile ==
+				pexprPrE->DeriveScalarFunctionProperties()->Efs())
+		{
+			// the code below can change the position of set returning functions, so
+			// a volatile function in one of them would run in a different order
+			return nullptr;
+		}
+	}
+
 	CColRefSet *pcrsDefinedChild =
 		GPOS_NEW(mp) CColRefSet(mp, *pexprChildScalar->DeriveDefinedColumns());
 
@@ -4337,6 +4350,13 @@ CUtils::PexprCollapseProjects(CMemoryPool *mp, CExpression *pexpr)
 	BOOL fChildProjElHasSetReturn =
 		pexprChildScalar->DeriveHasNonScalarFunction();
 
+	// Volatile functions stay in their own project node, because they must run once
+	// per row of that node, and in the order of its project list. A set returning
+	// function changes the number of rows, so it can't move to a volatile function.
+	const BOOL fChildVolatile =
+		IMDFunction::EfsVolatile ==
+		pexprChildScalar->DeriveScalarFunctionProperties()->Efs();
+
 	// iterate over the parent project elements and see if we can add it to the child's project node
 	CExpressionArray *pdrgpexprPrEl = GPOS_NEW(mp) CExpressionArray(mp);
 	ULONG ulLenPr = pexprScalar->Arity();
@@ -4350,6 +4370,9 @@ CUtils::PexprCollapseProjects(CMemoryPool *mp, CExpression *pexpr)
 		pexprPrE->AddRef();
 
 		BOOL fHasSetReturn = pexprPrE->DeriveHasNonScalarFunction();
+		const BOOL fVolatile =
+			IMDFunction::EfsVolatile ==
+			pexprPrE->DeriveScalarFunctionProperties()->Efs();
 
 		pcrsUsed->Intersection(pcrsDefinedChild);
 		ULONG ulIntersect = pcrsUsed->Size();
@@ -4358,13 +4381,13 @@ CUtils::PexprCollapseProjects(CMemoryPool *mp, CExpression *pexpr)
 		{
 			pdrgpexprSetReturnFunc->Append(pexprPrE);
 
-			if (0 == ulIntersect)
+			if (0 == ulIntersect && !fChildVolatile)
 			{
 				// there are no columns from the relational child that this project element uses
 				ulCollapsableSetReturnFunc++;
 			}
 		}
-		else if (0 == ulIntersect)
+		else if (0 == ulIntersect && !fVolatile)
 		{
 			pdrgpexprPrElChild->Append(pexprPrE);
 		}

@@ -1667,13 +1667,14 @@ group by ten;
          Group Key: ten
          ->  Redistribute Motion 3:3  (slice2; segments: 3)
                Hash Key: ten
-               ->  Partial GroupAggregate
-                     Group Key: ten
-                     ->  Sort
-                           Sort Key: ten
-                           ->  Seq Scan on tenk1
+               ->  Result
+                     ->  Partial GroupAggregate
+                           Group Key: ten
+                           ->  Sort
+                                 Sort Key: ten
+                                 ->  Seq Scan on tenk1
  Optimizer: GPORCA
-(11 rows)
+(12 rows)
 
 -- Ensure consecutive NULLs are properly treated as distinct from each other
 select array_agg(distinct val)

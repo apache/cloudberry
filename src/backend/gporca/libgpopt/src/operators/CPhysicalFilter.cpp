@@ -218,14 +218,13 @@ CDistributionSpec *
 CPhysicalFilter::PdsDerive(CMemoryPool *mp, CExpressionHandle &exprhdl) const
 {
 	CDistributionSpec *pdsChild = PdsDerivePassThruOuter(exprhdl);
+	CDistributionSpec *pdsVolatile =
+		PdsVolatileOnReplicated(mp, exprhdl, pdsChild, 1 /*child_index*/);
 
-	if (CDistributionSpec::EdtStrictReplicated == pdsChild->Edt() &&
-		IMDFunction::EfsVolatile ==
-			exprhdl.DeriveScalarFunctionProperties(1)->Efs())
+	if (nullptr != pdsVolatile)
 	{
 		pdsChild->Release();
-		return GPOS_NEW(mp) CDistributionSpecReplicated(
-			CDistributionSpec::EdtTaintedReplicated);
+		return pdsVolatile;
 	}
 
 	if (CDistributionSpec::EdtHashed == pdsChild->Edt() &&

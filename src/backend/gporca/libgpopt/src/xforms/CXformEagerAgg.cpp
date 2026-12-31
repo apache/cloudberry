@@ -227,6 +227,13 @@ CXformEagerAgg::CanApplyTransform(CExpression *gb_agg_expr)
 		return false;
 	}
 
+	// the join can remove or copy rows, so a volatile argument must stay above it
+	if (IMDFunction::EfsVolatile ==
+		agg_proj_list_expr->DeriveScalarFunctionProperties()->Efs())
+	{
+		return false;
+	}
+
 	const ULONG num_aggregates = agg_proj_list_expr->Arity();
 	if (num_aggregates == 0)
 	{

@@ -82,6 +82,9 @@ private:
 	// mappings CColRef -> CDXLNode used to lookup subplans
 	ColRefToDXLNodeMap *m_phmcrdxln;
 
+	// columns of the subplans with volatile functions
+	CColRefSet *m_pcrsVolatileSubplans;
+
 	// mappings CColRef -> CDXLNode used to for index predicates with outer references
 	ColRefToDXLNodeMap *m_phmcrdxlnIndexLookup;
 
@@ -720,6 +723,10 @@ private:
 			ppdxlnScalar,  // output: scalar condition after replacing inner child reference with subplan
 		CDistributionSpecArray *pdrgpdsBaseTables, ULONG *pulNonGatherMotions,
 		BOOL *pfDML);
+
+	// the given columns plus the project list columns with volatile functions
+	CColRefSet *PcrsWithVolatileCols(const CColRefSet *pcrs,
+									 const CExpression *pexprProjList) const;
 
 	// helper to build scalar subplans from inner column references and store them
 	// in subplan map
