@@ -124,8 +124,12 @@ cdbpathlocus_equal(CdbPathLocus a, CdbPathLocus b)
 	 * Are they equal in practice?
 	 */
 
-	if ((CdbPathLocus_IsHashed(a) || CdbPathLocus_IsHashedOJ(a)) &&
-		(CdbPathLocus_IsHashed(b) || CdbPathLocus_IsHashedOJ(b)))
+	/*
+	 * Hashed and HashedOJ are different, even if they have the same keys: the
+	 * NULLs of a HashedOJ can be on any segment.
+	 */
+	if ((CdbPathLocus_IsHashed(a) && CdbPathLocus_IsHashed(b)) ||
+		(CdbPathLocus_IsHashedOJ(a) && CdbPathLocus_IsHashedOJ(b)))
 		return cdbpath_distkey_equal(a.distkey, b.distkey);
 
 	return false;
@@ -849,6 +853,16 @@ cdbpathlocus_join(JoinType jointype, CdbPathLocus a, CdbPathLocus b)
 			 jointype == JOIN_RIGHT_ANTI)
 	{
 		resultlocus = b;
+	}
+	else if (jointype != JOIN_FULL &&
+			 cdbpath_distkey_equal(a.distkey, b.distkey))
+	{
+		/*
+		 * One side is Hashed, and the other is HashedOJ with the same keys.
+		 * The result has only rows that match one of the Hashed side, on the
+		 * same segment, so it is Hashed, too.
+		 */
+		resultlocus = CdbPathLocus_IsHashed(a) ? a : b;
 	}
 	else
 	{

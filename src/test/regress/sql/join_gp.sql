@@ -1376,3 +1376,53 @@ select k from using_coerce_t3 full join using_coerce_t4 using(k) order by 1;
 
 drop table using_coerce_t3;
 drop table using_coerce_t4;
+
+-- The NULLs of a FULL JOIN's keys can be on any segment. This is also true for a
+-- subquery with a FULL JOIN of which only one key is visible.
+create table full_null_t1(b int) distributed randomly;
+create table full_null_t2(a int) distributed randomly;
+insert into full_null_t1 values (null), (null), (1), (2);
+insert into full_null_t2 select generate_series(1, 20);
+analyze full_null_t1;
+analyze full_null_t2;
+select b, count(*) from (select b, rank() over (partition by b) from full_null_t1
+full join full_null_t2 on b = a) x group by b order by b;
+-- The rows must be stored on the segment on which a scan looks for them.
+create table full_null_t3(b int) distributed by (b);
+insert into full_null_t3 select b from
+(select a, b from full_null_t1 full join full_null_t2 on b = a offset 0) x;
+select count(*) from full_null_t3 where b is null;
+-- This is also true for any outer join if the keys are equal to a constant.
+create table full_null_t4(b int, k int) distributed by (b);
+insert into full_null_t4 values (1, 2), (1, 3), (null, 4);
+select b, count(*) from
+(select x.b from (select * from full_null_t4 where b = 1) x
+full join (select * from full_null_t1 where b = 1) y on x.b = y.b and x.k = y.b
+union all select b from full_null_t4 where b is null) u group by b order by b;
+select b, count(*) from
+(select x.b from (select * from full_null_t4 where b = 1) x
+right join (select * from full_null_t1 where b = 1) y on x.b = y.b and x.k = y.b
+union all select b from full_null_t4 where b is null) u group by b order by b;
+select b, count(*) from
+(select x.b from full_null_t2 y left join full_null_t4 x on x.b = 1 and x.k = y.a where x.k is null
+union all select b from full_null_t4 where b is null) u group by b order by b;
+-- The NULLs are still there after an inner join on another key.
+create table full_null_t5(b int, k int) distributed by (b, k);
+insert into full_null_t5 select 1, g from generate_series(101, 1100) g;
+insert into full_null_t5 select null, g from generate_series(1, 20) g;
+analyze full_null_t5;
+select c, count(*) from (select b, k, count(*) c from
+(select x.b, y.a as k from full_null_t2 y left join full_null_t5 x on x.b = 1 and x.k = y.a
+join full_null_t2 z on y.a = z.a
+union all select b, k from full_null_t5 where b is null) u group by b, k) v group by c;
+
+-- An inner join on the same key has no such NULLs, so it needs no motion before the aggregate.
+analyze full_null_t3;
+explain (costs off) select t3.b, count(*) from full_null_t3 t3 join
+(select b from full_null_t1 full join full_null_t2 on b = a offset 0) x on t3.b = x.b group by t3.b;
+
+drop table full_null_t1;
+drop table full_null_t2;
+drop table full_null_t3;
+drop table full_null_t4;
+drop table full_null_t5;

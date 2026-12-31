@@ -3761,3 +3761,113 @@ select k from using_coerce_t3 full join using_coerce_t4 using(k) order by 1;
 
 drop table using_coerce_t3;
 drop table using_coerce_t4;
+-- The NULLs of a FULL JOIN's keys can be on any segment. This is also true for a
+-- subquery with a FULL JOIN of which only one key is visible.
+create table full_null_t1(b int) distributed randomly;
+create table full_null_t2(a int) distributed randomly;
+insert into full_null_t1 values (null), (null), (1), (2);
+insert into full_null_t2 select generate_series(1, 20);
+analyze full_null_t1;
+analyze full_null_t2;
+select b, count(*) from (select b, rank() over (partition by b) from full_null_t1
+full join full_null_t2 on b = a) x group by b order by b;
+ b | count 
+---+-------
+ 1 |     1
+ 2 |     1
+   |    20
+(3 rows)
+
+-- The rows must be stored on the segment on which a scan looks for them.
+create table full_null_t3(b int) distributed by (b);
+insert into full_null_t3 select b from
+(select a, b from full_null_t1 full join full_null_t2 on b = a offset 0) x;
+select count(*) from full_null_t3 where b is null;
+ count 
+-------
+    20
+(1 row)
+
+-- This is also true for any outer join if the keys are equal to a constant.
+create table full_null_t4(b int, k int) distributed by (b);
+insert into full_null_t4 values (1, 2), (1, 3), (null, 4);
+select b, count(*) from
+(select x.b from (select * from full_null_t4 where b = 1) x
+full join (select * from full_null_t1 where b = 1) y on x.b = y.b and x.k = y.b
+union all select b from full_null_t4 where b is null) u group by b order by b;
+ b | count 
+---+-------
+ 1 |     2
+   |     2
+(2 rows)
+
+select b, count(*) from
+(select x.b from (select * from full_null_t4 where b = 1) x
+right join (select * from full_null_t1 where b = 1) y on x.b = y.b and x.k = y.b
+union all select b from full_null_t4 where b is null) u group by b order by b;
+ b | count 
+---+-------
+   |     2
+(1 row)
+
+select b, count(*) from
+(select x.b from full_null_t2 y left join full_null_t4 x on x.b = 1 and x.k = y.a where x.k is null
+union all select b from full_null_t4 where b is null) u group by b order by b;
+ b | count 
+---+-------
+   |    19
+(1 row)
+
+-- The NULLs are still there after an inner join on another key.
+create table full_null_t5(b int, k int) distributed by (b, k);
+insert into full_null_t5 select 1, g from generate_series(101, 1100) g;
+insert into full_null_t5 select null, g from generate_series(1, 20) g;
+analyze full_null_t5;
+select c, count(*) from (select b, k, count(*) c from
+(select x.b, y.a as k from full_null_t2 y left join full_null_t5 x on x.b = 1 and x.k = y.a
+join full_null_t2 z on y.a = z.a
+union all select b, k from full_null_t5 where b is null) u group by b, k) v group by c;
+ c | count 
+---+-------
+ 2 |    20
+(1 row)
+
+-- An inner join on the same key has no such NULLs, so it needs no motion before the aggregate.
+analyze full_null_t3;
+explain (costs off) select t3.b, count(*) from full_null_t3 t3 join
+(select b from full_null_t1 full join full_null_t2 on b = a offset 0) x on t3.b = x.b group by t3.b;
+                                        QUERY PLAN                                        
+------------------------------------------------------------------------------------------
+ Gather Motion 3:1  (slice1; segments: 3)
+   ->  Finalize HashAggregate
+         Group Key: t3.b
+         ->  Hash Join
+               Hash Cond: (full_null_t1.b = t3.b)
+               ->  Merge Full Join
+                     Merge Cond: (full_null_t1.b = full_null_t2.a)
+                     ->  Sort
+                           Sort Key: full_null_t1.b
+                           ->  Redistribute Motion 3:3  (slice2; segments: 3)
+                                 Hash Key: full_null_t1.b
+                                 ->  Seq Scan on full_null_t1
+                     ->  Sort
+                           Sort Key: full_null_t2.a
+                           ->  Redistribute Motion 3:3  (slice3; segments: 3)
+                                 Hash Key: full_null_t2.a
+                                 ->  Seq Scan on full_null_t2
+               ->  Hash
+                     ->  Broadcast Motion 3:3  (slice4; segments: 3)
+                           ->  Partial GroupAggregate
+                                 Group Key: t3.b
+                                 ->  Sort
+                                       Sort Key: t3.b
+                                       ->  Redistribute Motion 3:3  (slice5; segments: 3)
+                                             ->  Seq Scan on full_null_t3 t3
+ Optimizer: GPORCA
+(26 rows)
+
+drop table full_null_t1;
+drop table full_null_t2;
+drop table full_null_t3;
+drop table full_null_t4;
+drop table full_null_t5;
