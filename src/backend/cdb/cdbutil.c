@@ -2290,6 +2290,16 @@ etcdlib_init_config(etcdlib_endpoint_t *petcd_endpoints)
 	return true;
 }
 
+/*
+ * Cloudberry: gpfts may have stored a newer configuration since it gave up a
+ * query.  So do not send a write again if the query was canceled meanwhile.
+ */
+static bool
+allowEtcdWriteRetry(void)
+{
+	return !QueryCancelPending && !ProcDiePending;
+}
+
 static etcdlib_t *
 get_etcdlib(void)
 {
@@ -2307,6 +2317,7 @@ get_etcdlib(void)
 		static_etcdlib = etcdlib_create(petcd_endpoints, etcd_endpoints_num, 0);
 		if (!static_etcdlib)
 			ereport(ERROR, errmsg("Cannot connect to ETCD. [gp_etcd_host=%s, gp_etcd_port=%d]", static_etcdlib->host, static_etcdlib->port));
+		etcdlib_allow_write_retry = allowEtcdWriteRetry;
 		MemoryContextSwitchTo(oldContext);
 	}
 
@@ -2421,8 +2432,7 @@ readGpSegConfig(char * buff, int *total_dbs)
 			array_size = array_size * 2;
 			configs = (GpSegConfigEntry *)
 				repalloc(configs, sizeof(GpSegConfigEntry) * array_size);
-			size_t expand_size = (sizeof(GpSegConfigEntry) * array_size / 2);
-			memset(configs + expand_size, 0, expand_size);
+			memset(configs + idx, 0, sizeof(GpSegConfigEntry) * (array_size - idx));
 		}
 
 		ptr = strtok(NULL, "\n");
@@ -2434,8 +2444,12 @@ readGpSegConfig(char * buff, int *total_dbs)
 	return configs;
 }
 
-GpSegConfigEntry *
-readGpSegConfigFromETCD(int *total_dbs, bool allow_null)
+/*
+ * Returns NULL if etcd has no segment configuration and missing_ok is set, or
+ * if it cannot be read and error_ok is set.
+ */
+static GpSegConfigEntry *
+readGpSegConfigFromETCDExtended(int *total_dbs, bool missing_ok, bool error_ok)
 {
 	char *buff = NULL;
 	char *buff_cpy = NULL;
@@ -2452,7 +2466,8 @@ readGpSegConfigFromETCD(int *total_dbs, bool allow_null)
 		rc = etcdlib_get(etcdlib, fts_dump_file_key, &buff, NULL);
 		if (rc != 0)
 		{
-			if (buff == NULL && allow_null)
+			if (buff == NULL &&
+				(rc == ETCDLIB_RC_KEY_NOT_FOUND ? missing_ok : error_ok))
 			{
 				*total_dbs = 0;
 				return configs;
@@ -2486,6 +2501,12 @@ readGpSegConfigFromETCD(int *total_dbs, bool allow_null)
 	
 	pfree(buff);
 	return configs;
+}
+
+GpSegConfigEntry *
+readGpSegConfigFromETCD(int *total_dbs, bool allow_null)
+{
+	return readGpSegConfigFromETCDExtended(total_dbs, allow_null, allow_null);
 }
 
 void
@@ -2548,7 +2569,11 @@ addSegment(GpSegConfigEntry *new_segment_information)
 	etcdlib = get_etcdlib();
 	rel = heap_open(RelnameGetRelid(GpSegmentConfigRelationName), AccessShareLock);
 
-	configs = readGpSegConfigFromETCD(&total_dbs, true);
+	/*
+	 * Cloudberry: the first segment finds no configuration.  But if etcd fails,
+	 * do not go on, because that would drop all other segments.
+	 */
+	configs = readGpSegConfigFromETCDExtended(&total_dbs, true, false);
 
 	buff = palloc0(SEGMENT_CONFIGURATION_ONE_LINE_LENGTH * (total_dbs + 1));
 	buff_ptr = buff;
@@ -2692,7 +2717,43 @@ cleanSegments(void)
 	heap_close(rel, NoLock);
 }
 
-void
+/*
+ * Cloudberry: whether both configurations have the same segments, in the same
+ * places.  The roles, modes and states may differ.
+ */
+static bool
+haveSameSegments(GpSegConfigEntry *configs1, int count1,
+				 GpSegConfigEntry *configs2, int count2)
+{
+	if (count1 != count2)
+		return false;
+
+	for (int i = 0; i < count1; i++)
+	{
+		GpSegConfigEntry *a = &configs1[i];
+		bool		found = false;
+
+		for (int j = 0; j < count2 && !found; j++)
+		{
+			GpSegConfigEntry *b = &configs2[j];
+
+			found = a->dbid == b->dbid &&
+				a->segindex == b->segindex &&
+				a->port == b->port &&
+				strcmp(a->hostname, b->hostname) == 0 &&
+				strcmp(a->address, b->address) == 0 &&
+				strcmp(a->datadir, b->datadir) == 0;
+		}
+
+		if (!found)
+			return false;
+	}
+
+	return true;
+}
+
+/* Returns false if the update is ignored. */
+bool
 rewriteSegments(char *rewrite_string, bool allow_diff_db_counts)
 {
 	int rc;
@@ -2712,20 +2773,30 @@ rewriteSegments(char *rewrite_string, bool allow_diff_db_counts)
 
 	if (!allow_diff_db_counts)
 	{
-		tmp_configs = readGpSegConfigFromETCDAllowNull(&total_dbs_in_etcd);
+		bool		same_segments;
+
+		/* A failed read is an error, it does not mean that the segments changed. */
+		tmp_configs = readGpSegConfigFromETCDExtended(&total_dbs_in_etcd, true, false);
+
+		/*
+		 * If the current segments do not match the FTS results, a tool like
+		 * gpinitstandby may have changed them during the probe round.
+		 * Overriding them here would lose its change.
+		 *
+		 * Cloudberry: comparing only the counts is not enough, because a tool
+		 * can remove one segment and add another.
+		 */
+		same_segments = haveSameSegments(configs, total_dbs,
+										 tmp_configs, total_dbs_in_etcd);
 		cleanGpSegConfigs(tmp_configs, total_dbs_in_etcd);
 
-		/* ff current segment counts not match the FTS results 
-		 * it may means that during `ftsprobe`, user additionally operate some tools(like gpinitstanby)
-		 * which will make segment counts change. If force to override segment info here, 
-		 * may cause loss of some segment record.
-		 */
-		if (total_dbs_in_etcd != total_dbs)
+		if (!same_segments)
 		{
+			cleanGpSegConfigs(configs, total_dbs);
 			pfree(rewrite_string_cpy);
 			heap_close(rel, NoLock);
-			elog(WARNING, "Ignored update from fts, Current segments counts changed.");
-			return;
+			elog(WARNING, "Ignored update from fts, the current segments changed.");
+			return false;
 		}
 	}
 
@@ -2734,11 +2805,17 @@ rewriteSegments(char *rewrite_string, bool allow_diff_db_counts)
 		pfree(rewrite_string_cpy);
 		heap_close(rel, NoLock);
 		elog(WARNING, "fail to parse rewrite segment infos: \"%s\"", rewrite_string);
-		return;
+		return false;
 	}
 
 	cleanGpSegConfigs(configs, total_dbs);
 	pfree(rewrite_string_cpy);
+
+	/*
+	 * Cloudberry: gpfts gives up after its statement_timeout, and may store a
+	 * newer configuration then.  Do not replace that one.
+	 */
+	CHECK_FOR_INTERRUPTS();
 
 	rc = etcdlib_set(etcdlib, fts_dump_file_key, rewrite_string, 0, false);
 	if (rc != 0)
@@ -2751,6 +2828,7 @@ rewriteSegments(char *rewrite_string, bool allow_diff_db_counts)
 	writeSegmentConfigsCacheBuff(rewrite_string, strlen(rewrite_string) + 1, total_dbs);
 	
 	heap_close(rel, NoLock);
+	return true;
 }
 
 void
@@ -2773,7 +2851,7 @@ updateSegmentModeStatus(int16 dbid, char mode, char status)
 
 	configs = readGpSegConfigFromETCD(&total_dbs, false);
 
-	rewrite_buf = palloc0(SEGMENT_CONFIGURATION_ONE_LINE_LENGTH * (total_dbs - 1));
+	rewrite_buf = palloc0(SEGMENT_CONFIGURATION_ONE_LINE_LENGTH * total_dbs + 1);
 	rewrite_ptr = rewrite_buf;
 	for (index = 0; index < total_dbs; index++)
 	{
@@ -2781,8 +2859,8 @@ updateSegmentModeStatus(int16 dbid, char mode, char status)
 		if (config->dbid == dbid)
 		{
 			found = true;
-			configs->mode = mode;
-			configs->status = status;
+			config->mode = mode;
+			config->status = status;
 		} 
 
 		dump_bytes = dumpSegConfigInfo(config, rewrite_ptr);

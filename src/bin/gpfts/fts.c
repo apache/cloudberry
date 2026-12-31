@@ -122,7 +122,8 @@ static bool skip_fts_probe = false;
 static int global_total_dbs = 0;
 static CdbComponentDatabases *cdb_component_dbs = NULL;
 static GpSegConfigEntry *entry_config = NULL;
-static pthread_mutex_t etcd_update_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t lease_thread_lock = PTHREAD_MUTEX_INITIALIZER;
+static bool lease_thread_running = false;
 
 static int warp_call_i = -1;
 static char * warp_local_fts_file;
@@ -137,7 +138,6 @@ static char *fts_directory_name = NULL;
 static bool fts_init_completed = false;
 
 bool fts_k8s_compatibility_enabled = false;
-bool fts_standalone_enabled = false;
 
 /*
  * FUNCTION PROTOTYPES
@@ -146,43 +146,52 @@ static void FtsLoop(fts_config * context_config);
 static char *getCbdbConfPath(void);
 static bool readGpEtcdConfigFromCbdbFile(char *);
 
-static int
-FtsLeaseTimedLock(int seconds)
-{
-	struct timespec time_out;
-	clock_gettime(CLOCK_REALTIME, &time_out);
-	time_out.tv_sec += seconds;
-	return pthread_mutex_timedlock(&etcd_update_lock, &time_out);
-}
-
+/*
+ * Cloudberry: ends when the lock is lost.  FtsLoop() then tries to get it
+ * again, with a new lease and a new thread.
+ */
 static void*
 FTSRenewLease(void *lease)
 {
-	int rc = 0;
-	int rc_lock = 0;
+	int interval = Min(FTS_ETCD_LEASE_PROBE, Max(fts_ha_lock_lease_timeout / 3, 1));
+	int wait = interval;
+
 	while (true)
 	{
-		rc_lock = FtsLeaseTimedLock(fts_ha_lock_lease_timeout*2);
-		if (rc_lock != 0 && !fts_standalone_enabled)
-		{
-			cbdb_log_fatal("FTSRenewLease failed to get fts etcd lock with rc: %d.", rc_lock);
-			exit(-1);
-		}
+		int rc;
+
+		sleep(wait);
 		rc = renewFTSLeaseFromETCD(*(long long *)lease, fts_ha_lock_lease_timeout);
-		pthread_mutex_unlock(&etcd_update_lock);
-		if (rc != 0)
+		if (rc == 0)
 		{
-			rc_lock = FtsLeaseTimedLock(fts_ha_lock_lease_timeout*2);
-			cbdb_log_fatal("FTSRenewLease failed to renew lease for FTS lock rc: %d and force to exit fts process!", rc);
-			exit(-1);
-			if (rc_lock)
-				pthread_mutex_unlock(&etcd_update_lock);
+			cbdb_log_info("FTSRenewLease successfully to renew lease for FTS lock.");
+			wait = interval;
+		}
+		else if (rc == ETCDLIB_RC_LEASE_EXPIRED || !holdsFTSLock())
+		{
+			cbdb_log_error("FTSRenewLease lost the FTS lock, rc: %d.", rc);
+			pthread_mutex_lock(&lease_thread_lock);
+			lease_thread_running = false;
+			pthread_mutex_unlock(&lease_thread_lock);
+			return NULL;
 		}
 		else
-			cbdb_log_info("FTSRenewLease successfully to renew lease for FTS lock.");
-
-		sleep(FTS_ETCD_LEASE_PROBE);
+		{
+			cbdb_log_warning("FTSRenewLease failed to renew lease for FTS lock rc: %d, and tries again.", rc);
+			wait = 1;
+		}
 	}
+}
+
+static bool
+FTSLeaseThreadIsRunning(void)
+{
+	bool running;
+
+	pthread_mutex_lock(&lease_thread_lock);
+	running = lease_thread_running;
+	pthread_mutex_unlock(&lease_thread_lock);
+	return running;
 }
 
 static void
@@ -191,20 +200,30 @@ FTSLeaseThreadCreate(long long *lease)
 	pthread_t thread;
 	int status = 0;
 
+	lease_thread_running = true;
 	status = pthread_create(&thread, NULL, FTSRenewLease, (void *)lease);
 	if (status!=0)
 	{
 		cbdb_log_fatal("FTSLeaseThreadCreate failed with error code: %d.",status);
 		exit(-1);
 	}
+	pthread_detach(thread);
 }
 
-static bool createFTSLock(const char *key, char **lock, long long *lease, char *hostname, char *hostnamekey)
+static bool createFTSLock(fts_config *config, const char *key, char **lock, long long *lease, char *hostname, char *hostnamekey)
 {
 	bool getFtsLock = false;
 	getFtsLock = getFTSLockFromETCD(key, lock, lease, fts_ha_lock_lease_timeout, hostname, hostnamekey);
+	/* The deadline of the last round, if any, does not apply anymore. */
+	expectFTSProgress(FTS_MAX_PASS_SECONDS(config));
+	/* Getting the lock can take long, so check that the lease still lasts. */
 	if (getFtsLock)
+		getFtsLock = renewFTSLeaseFromETCD(*lease, fts_ha_lock_lease_timeout) == 0;
+	if (getFtsLock)
+	{
 		FTSLeaseThreadCreate(lease);
+		cbdb_log_info("this gpfts holds the FTS lock.");
+	}
 	return getFtsLock;
 }
 
@@ -327,7 +346,7 @@ static bool
 readGpEtcdConfigFromCbdbFile(char *confFileName)
 {
 	FILE	*fd = NULL;
-	char	buf[128];
+	char	buf[FTS_ETCD_CONF_LINE_LEN];
 	bool ret = false;
 	char *fileName = NULL;
 
@@ -347,8 +366,8 @@ readGpEtcdConfigFromCbdbFile(char *confFileName)
 
 	while (fgets(buf, sizeof(buf), fd))
 	{
-		char key[FTS_HOSTNAME_LEN];
-		char value[FTS_HOSTNAME_LEN];
+		char key[FTS_ETCD_CONF_LINE_LEN];
+		char value[FTS_ETCD_CONF_LINE_LEN];
 		char *value_ptr = NULL;
 
 		if (buf[0] == '\0' || buf[0] == '\n')
@@ -398,7 +417,8 @@ readGpEtcdConfigFromCbdbFile(char *confFileName)
 
 	ret = true;
 error_handle:
-	if (fileName)
+	/* Cloudberry: the caller frees confFileName. */
+	if (fileName && fileName != confFileName)
 		pfree(fileName);
 	if (fd)
 		fclose(fd);
@@ -561,6 +581,7 @@ initCdbComponentDatabases(GpSegConfigEntry * configs, int total_dbs)
 
 		/* lookup hostip/hostaddrs cache */
 		config->hostip= NULL;
+		expectFTSProgress(FTS_MAX_REQUEST_SECONDS);
 		config->hostaddrs[0] = getDnsAddress(config->address, config->port);
 
 		/* fts_k8s_compatibility_enabled is used to be compatible with the k8s environment
@@ -825,24 +846,49 @@ void FtsLoop(fts_config * context_config)
 
 	if (context_config->one_round)
 	{
+		/*
+		 * Cloudberry: retries are about one second apart, and nothing is kept
+		 * from an earlier run, so with too few of them a hung recovery is
+		 * never detected.
+		 */
+		if (context_config->probe_retries <= context_config->probe_timeout)
+			cbdb_log_warning("%d probe retries do not outlast the probe timeout of %d seconds, "
+							 "so this round cannot detect a hung recovery",
+							 context_config->probe_retries,
+							 context_config->probe_timeout);
 		getFtsLock = true;
 	}
 	else
 	{
-		getFtsLock = createFTSLock(fts_lock_path_key, &lock, &lease, fts_hostname, fts_hostname_path_key);
+		requireFTSLock();
+		getFtsLock = createFTSLock(context_config, fts_lock_path_key, &lock, &lease, fts_hostname, fts_hostname_path_key);
 	}
  
 	while (true)
 	{
-		if (getFtsLock)
+		if (getFtsLock && !holdsFTSLock())
+		{
+			/* Wait for the thread, which may still be able to renew the lease. */
+			if (FTSLeaseThreadIsRunning())
+				sleep(1);
+			else
+			{
+				getFtsLock = false;
+				FtsResetRecoveryProgress();
+			}
+		}
+		else if (getFtsLock)
 		{
 			fts_init_completed = true;
+			expectFTSProgress(FTS_MAX_PASS_SECONDS(context_config));
 			probe_start_time = time(NULL);
-			pthread_mutex_lock(&etcd_update_lock);
 			skip_current_round = initCdbComponentInfosAndUpdateStatus();
 
 			if (skip_current_round)
 				cbdb_log_warning("skipped current round. ");
+			/* Cloudberry: reading from etcd can take longer than the lock lasts. */
+			else if (!holdsFTSLock())
+				cbdb_log_warning("skipped current round: the FTS lock expired.");
 			else
 			{
 				cbdb_log_info("starting scan with %d segments and %d contents and master group", 
@@ -852,7 +898,6 @@ void FtsLoop(fts_config * context_config)
 			}
 
 			cleanCdbComponentInfos();
-			pthread_mutex_unlock(&etcd_update_lock);
 
 			if (unlikely(context_config->one_round))
 				return;
@@ -862,13 +907,15 @@ void FtsLoop(fts_config * context_config)
 			timeout = elapsed >= context_config->probe_interval ? 0 : 
 							context_config->probe_interval - elapsed;
 
+			expectFTSProgress(timeout + FTS_MAX_PASS_SECONDS(context_config));
 			sleep(timeout);
 		}
 		else
 		{
 			lease = 0;
-			getFtsLock = createFTSLock(fts_lock_path_key, &lock, &lease, fts_hostname, fts_hostname_path_key);
-			sleep(FTS_ETCD_LOCK_RETRY_WAIT);
+			getFtsLock = createFTSLock(context_config, fts_lock_path_key, &lock, &lease, fts_hostname, fts_hostname_path_key);
+			if (!getFtsLock)
+				sleep(FTS_ETCD_LOCK_RETRY_WAIT);
 		}
 	} /* end server loop */
 
@@ -1164,7 +1211,7 @@ main(int argc, char **argv)
 					}
 				case 'a':
 					{
-						fts_standalone_enabled = true;
+						/* Cloudberry: no effect, gpfts never exits for the lock. */
 						break;
 					}
 				case 'W':
@@ -1209,6 +1256,14 @@ main(int argc, char **argv)
 						_probe_timeout = pg_strdup(optarg);
 						context_config.probe_timeout = atoi(_probe_timeout);
 						pfree(_probe_timeout);
+						/* Cloudberry: for libpq, 0 means to wait forever. */
+						if (context_config.probe_timeout < 1 ||
+							context_config.probe_timeout > FTS_MAX_PROBE_TIMEOUT)
+						{
+							printf("The probe timeout must be from 1 to %d seconds.\n",
+								   FTS_MAX_PROBE_TIMEOUT);
+							exit(-1);
+						}
 						break;
 					}
 				case 'I':

@@ -63,6 +63,7 @@ Feature: Tests for gpinitstandby feature
         And gpinitstandby should not print "Traceback" to stdout
         And rely on environment.py to restore path permissions
 
+    @internal_fts
     Scenario: gpinitstandby requires additional confirmation prompt when a segment host is unreachable
         Given the database is running
           And the standby is not initialized
@@ -74,6 +75,7 @@ Feature: Tests for gpinitstandby feature
           And gpinitstandby should print "If you continue with initialization, pg_hba.conf files on these hosts will not be updated." to stdout
           And the cluster is returned to a good state
 
+    @internal_fts
     Scenario: gpinitstandby exits if confirmation is not given when a segment host is unreachable
         Given the database is running
           And the standby is not initialized
@@ -86,6 +88,7 @@ Feature: Tests for gpinitstandby feature
           And gpinitstandby should print "Error initializing standby coordinator: User canceled" to stdout
           And the cluster is returned to a good state
 
+    @internal_fts
     Scenario: gpinitstandby exits if -a is used when a segment host is unreachable
         Given the database is running
           And the standby is not initialized

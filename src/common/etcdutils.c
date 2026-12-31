@@ -19,7 +19,7 @@
  * return ture if configuration parse succeeded, otherwise retrun false.
  */
 static bool
-split(char *src, const char *separator, char **dest, int *num)
+split(char *src, const char *separator, char **dest, int max, int *num)
 {
     char *pNext;
     int count = 0;
@@ -30,6 +30,9 @@ split(char *src, const char *separator, char **dest, int *num)
     pNext = (char *)strtok(src,separator);
     while (pNext != NULL)
     {
+        /* Cloudberry: do not write past the end of dest. */
+        if (count >= max)
+            return false;
         *dest++ = pNext;
         ++count;
         pNext = (char *)strtok(NULL,separator);
@@ -55,7 +58,8 @@ parseEtcdHostConfiguration(const char *gp_etcd_endpoint, char *gp_etcd_host, int
 
     Assert(gp_etcd_endpoint != NULL && (strcmp(gp_etcd_endpoint, "") != 0));
 
-    if (sscanf(gp_etcd_endpoint, "%[^':']:%s", etcd_host, etcd_port) == GPETCDCONFIGNUMATTR)
+    /* Cloudberry: GP_ETCD_HOSTNAME_LEN - 1 and GP_ETCD_PORT_LEN - 1 */
+    if (sscanf(gp_etcd_endpoint, "%511[^':']:%31s", etcd_host, etcd_port) == GPETCDCONFIGNUMATTR)
     {
         if (gp_etcd_host != NULL)
         {
@@ -113,7 +117,7 @@ generateGPSegConfigKey(char *fts_dump_file_key, const char *gp_etcd_namespace, c
     if (fts_dump_file_key == NULL || fts_dump_file_key[0] == '\0')
         return false;
 
-    ret = split(gp_etcd_endpoints, GP_ETCD_SEPERATOR, endpoints_list, etcd_endpoints_num);
+    ret = split(gp_etcd_endpoints, GP_ETCD_SEPERATOR, endpoints_list, GP_ETCD_ENDPOINTS_NUM, etcd_endpoints_num);
     if (!ret)
         return false;
 

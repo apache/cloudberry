@@ -741,6 +741,14 @@ gp_activate_standby(void)
 	int16		standby_dbid = GpIdentity.dbid;
 	int16		master_dbid;
 
+#ifndef USE_INTERNAL_FTS
+	/*
+	 * Cloudberry: nothing updates the cache of a standby.  This stores the
+	 * whole configuration, so do not take it from there.
+	 */
+	ShmemSegmentConfigsCacheReset();
+#endif
+
 	master_dbid = contentid_get_dbid(MASTER_CONTENT_ID, GP_SEGMENT_CONFIGURATION_ROLE_PRIMARY, true);
 
 	/*
@@ -805,9 +813,7 @@ gp_rewrite_segments_info(PG_FUNCTION_ARGS)
 		PG_RETURN_BOOL(true);
 	}
 
-	rewriteSegments(content, false);
-
-	PG_RETURN_BOOL(true);
+	PG_RETURN_BOOL(rewriteSegments(content, false));
 #endif
 }
 

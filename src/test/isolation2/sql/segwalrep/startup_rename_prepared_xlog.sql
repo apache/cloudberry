@@ -53,6 +53,10 @@
 -1U: select pg_ctl((SELECT datadir from gp_segment_configuration c
   where c.role='p' and c.content=0), 'stop', 'immediate');
 1: select gp_request_fts_probe_scan();
+!\retcode gpfts -A -D;
+-- Cloudberry: with external FTS, a session that has gangs learns of a failover
+-- only from an error, so continue in a new one.
+1q:
 1: select role, preferred_role from gp_segment_configuration where content = 0 order by role;
 
 -- double confirm that promote succeeds.
@@ -73,9 +77,11 @@
 
 -- recovery the nodes
 !\retcode gprecoverseg -a;
+1q:
 1: select wait_until_segment_synchronized(0);
 
 !\retcode gprecoverseg -ar;
+1q:
 1: select wait_until_segment_synchronized(0);
 
 -- verify the first segment is recovered to the original state.

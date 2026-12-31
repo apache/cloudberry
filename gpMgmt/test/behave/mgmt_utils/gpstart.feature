@@ -3,6 +3,7 @@ Feature: gpstart behave tests
 
     @concourse_cluster
     @demo_cluster
+    @internal_fts
     Scenario: gpstart correctly identifies down segments
         Given the database is running
           And a mirror has crashed
@@ -16,6 +17,7 @@ Feature: gpstart behave tests
           And gpstart should print "Number of segments not attempted to start: 1" to stdout
 	  And gpstart should not print "permissions should be" to stdout
 
+    @internal_fts
     Scenario: gpstart starts even if the standby host is unreachable
         Given the database is running
           And the catalog has a standby coordinator entry
@@ -57,6 +59,7 @@ Feature: gpstart behave tests
 
     @concourse_cluster
     @demo_cluster
+    @internal_fts
     Scenario: gpstart starts even if a segment host is unreachable and mirror is promoted
         Given the database is running
           And fts probing is disabled

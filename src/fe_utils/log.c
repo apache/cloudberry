@@ -5,6 +5,7 @@
  *    process information
  *-------------------------------------------------------------------------
  */
+#include <pthread.h>
 #include <time.h>
 #include <string.h>
 #include <unistd.h>
@@ -20,6 +21,8 @@
 
 static cbdb_log_level log_level;
 static FILE *log_file;
+/* Cloudberry: gpfts logs from two threads, and rotate() replaces log_file. */
+static pthread_mutex_t log_lock = PTHREAD_MUTEX_INITIALIZER;
 static int cur_line_num; // number of rows recorded in the current log file
 static int max_line = 5000; // Maximum number of rows that can be recorded in each log file
 
@@ -85,8 +88,11 @@ cbdb_log(cbdb_log_level level, const char* file, int line, const char* format, .
     if (log_level > level)
         return;
 
+    pthread_mutex_lock(&log_lock);
+
     if (!log_file)
     {
+        pthread_mutex_unlock(&log_lock);
         printf("fts log file is not opened\n");
         return;
     }
@@ -115,6 +121,8 @@ cbdb_log(cbdb_log_level level, const char* file, int line, const char* format, .
        
     if (max_line > 0 && cur_line_num >= max_line)
         rotate();
+
+    pthread_mutex_unlock(&log_lock);
 }
 
 bool

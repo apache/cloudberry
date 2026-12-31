@@ -83,6 +83,7 @@ typedef struct
 	CdbComponentDatabaseInfo *mirror_cdbinfo;
 #ifndef USE_INTERNAL_FTS
     bool has_mirror_configured;
+    char *old_entries; /* entries of this pair before a failover in this round */
 #endif
 	fts_result result;
 	FtsMessageState state;
@@ -94,7 +95,6 @@ typedef struct
 	int16 probe_errno;            /* saved errno from the latest system call */
 	struct pg_conn *conn;         /* libpq connection object */
 	int retry_count;
-	XLogRecPtr xlogrecptr;
 	PMRestartState restart_state;
 	/*
 	 * How many times of time error (reported by poll()) we have got

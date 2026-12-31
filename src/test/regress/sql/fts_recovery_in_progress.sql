@@ -34,15 +34,24 @@ select role, preferred_role, mode, status from gp_segment_configuration where co
 -- skip it mimics the behavior of hung recovery on primary.
 select gp_inject_fault_infinite('fts_recovery_in_progress', 'skip', dbid)
 from gp_segment_configuration where content = 0 and role = 'p';
--- We call gp_request_fts_probe_scan twice to guarantee that the scan happens
--- after the fts_recovery_in_progress fault has been injected. If periodic fts
--- probe is running when the first request scan is run it is possible to not
--- see the effect due to the fault.
-select gp_request_fts_probe_scan();
-select gp_request_fts_probe_scan();
+-- FTS marks the primary down only after its replay location has not moved
+-- for gp_fts_probe_timeout, so keep probing until it does.  Probe at least
+-- twice, so that a scan starts after the fault has been injected even if a
+-- periodic probe was already running.
+do $$
+begin
+  for i in 1..120 loop
+    perform gp_request_fts_probe_scan();
+    if i >= 2 and (select count(*) > 0 from gp_segment_configuration
+                   where content = 0 and status = 'd') then
+      return;
+    end if;
+  end loop;
+end;
+$$;
 -- start_ignore
-\!gpfts -A -D
-\!gpfts -A -D
+-- With external FTS, the retries of one round must outlast its probe timeout.
+\!gpfts -A -D -R 30
 -- end_ignore
 select role, preferred_role, mode, status from gp_segment_configuration where content = 0;
 
@@ -70,6 +79,20 @@ end;
 $$;
 
 \! gprecoverseg -av --no-progress
+-- With external FTS, gpfts probes only once below.  The mirror is in sync only
+-- after its replication has caught up.
+do $$
+begin
+  for i in 1..120 loop
+    if (select count(*) > 0 from gp_stat_replication
+        where gp_segment_id = 0 and application_name = 'gp_walreceiver'
+        and state = 'streaming') then
+      return;
+    end if;
+    perform pg_sleep(0.5);
+  end loop;
+end;
+$$;
 \!gpfts -A -D
 -- end_ignore
 
@@ -88,6 +111,19 @@ select role, preferred_role, mode, status from gp_segment_configuration where co
 
 -- start_ignore
 \! gprecoverseg -arv
+-- As above, wait before the only probe.
+do $$
+begin
+  for i in 1..120 loop
+    if (select count(*) > 0 from gp_stat_replication
+        where gp_segment_id = 0 and application_name = 'gp_walreceiver'
+        and state = 'streaming') then
+      return;
+    end if;
+    perform pg_sleep(0.5);
+  end loop;
+end;
+$$;
 \!gpfts -A -D
 -- end_ignore
 

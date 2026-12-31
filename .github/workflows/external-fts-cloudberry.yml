@@ -1,0 +1,1570 @@
+# --------------------------------------------------------------------
+#
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements. See the NOTICE file distributed
+# with this work for additional information regarding copyright
+# ownership. The ASF licenses this file to You under the Apache
+# License, Version 2.0 (the "License"); you may not use this file
+# except in compliance with the License. You may obtain a copy of the
+# License at
+#
+#    http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+# implied. See the License for the specific language governing
+# permissions and limitations under the License.
+#
+# --------------------------------------------------------------------
+# External FTS
+#
+# External FTS is the alternative to the built-in fault detection: the
+# gpfts daemon probes the segments, and etcd holds the segment
+# configuration.  It is off by default (configure --enable-external-fts),
+# and every other workflow and all packages build without it.  This
+# builds with it and runs two jobs on that build, on one image:
+#
+# - demo: the unit tests, the regression tests and failover on a demo
+#   cluster, with one gpfts.
+# - multihost: a cluster of four containers, each with its own network
+#   address, with etcd and gpfts on three of them.  Hosts are cut off
+#   from the network or killed.
+#
+# The path filter lists the files with code for external FTS, except
+# those that mostly change for other reasons, plus libpq-int.h, which gpfts
+# includes and which has broken it before.  A change elsewhere can still
+# break this build; run the workflow by hand to check that.
+#
+# In a pull request, demo runs only the short isolation2 tests; a manual run
+# adds the long ones and the Behave tests for gpstart, gpstop and
+# gpinitstandby.
+#
+# These are not required checks: a required check that the path filter
+# skips stays pending and blocks the merge.
+# --------------------------------------------------------------------
+
+name: External FTS
+
+on:
+  pull_request:
+    branches: [main, REL_2_STABLE]
+    types: [opened, synchronize, reopened]
+    paths:
+      - 'src/bin/gpfts/**'
+      - 'src/backend/fts/**'
+      - 'src/backend/utils/etcd_lib/**'
+      - 'src/backend/catalog/external_fts.sql'
+      - 'src/backend/catalog/gp_segment_config.c'
+      - 'src/backend/cdb/cdbfts.c'
+      - 'src/backend/cdb/cdbutil.c'
+      - 'src/backend/cdb/dispatcher/cdbdisp_async.c'
+      - 'src/backend/postmaster/postmaster.c'
+      - 'src/backend/replication/syncrep.c'
+      - 'src/backend/utils/gp/segadmin.c'
+      - 'src/backend/utils/misc/guc_gp.c'
+      - 'src/common/etcdutils.c'
+      - 'src/fe_utils/log.c'
+      - 'src/include/cdb/cdbfts.h'
+      - 'src/include/common/etcdutils.h'
+      - 'src/include/fe_utils/log.h'
+      - 'src/include/postmaster/fts*.h'
+      - 'src/include/utils/etcd*.h'
+      - 'src/interfaces/libpq/libpq-int.h'
+      - 'src/test/isolation2/Makefile'
+      - 'src/test/isolation2/isolation2_external_fts_schedule'
+      - 'src/test/isolation2/*/setup.*'
+      - 'src/test/isolation2/*/fts_*'
+      - 'src/test/isolation2/*/segwalrep/**'
+      - 'src/test/regress/*/fts_*'
+      - 'src/test/walrep/**'
+      - 'configure'
+      - 'configure.ac'
+      - 'gpAux/gpdemo/**'
+      - 'gpMgmt/bin/gpinitsystem'
+      - 'gpMgmt/bin/gpstart'
+      - 'gpMgmt/bin/gpstop'
+      - 'gpMgmt/bin/gpinitstandby'
+      - 'gpMgmt/bin/gppylib/mainUtils.py'
+      - 'gpMgmt/bin/lib/gp_bash_functions.sh'
+      - 'devops/build/automation/cloudberry/scripts/configure-cloudberry.sh'
+      - '.github/workflows/external-fts-cloudberry.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  LOG_RETENTION_DAYS: 7
+  # The packages of Rocky Linux 9 and EPEL 9 do not include etcd, so the jobs
+  # download the binaries of the etcd project.
+  ETCD_VERSION: 3.7.5
+  # From SHA256SUMS of the etcd release, for linux-amd64.
+  ETCD_SHA256: c94423a71b2fd7ce4f291968ae7d7bc76194ee16b99d2d8a83001f25f64712b4
+
+jobs:
+  build:
+    name: external-fts-build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+
+    container:
+      image: apache/incubator-cloudberry:cbdb-build-rocky9-latest
+      options: --user root --hostname cdw
+
+    env:
+      SRC_DIR: ${{ github.workspace }}
+      SCRIPTS_DIR: ${{ github.workspace }}/devops/build/automation/cloudberry/scripts
+
+    steps:
+      - name: Checkout Apache Cloudberry
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          submodules: true
+
+      - name: Cloudberry Environment Initialization
+        shell: bash
+        env:
+          LOGS_DIR: build-logs
+        run: |
+          set -eo pipefail
+          if ! su - gpadmin -c "/tmp/init_system.sh"; then
+            echo "::error::Container initialization failed"
+            exit 1
+          fi
+
+          mkdir -p "${LOGS_DIR}/details"
+          chown -R gpadmin:gpadmin .
+          chmod -R 755 .
+          chmod 777 "${LOGS_DIR}"
+
+          {
+            echo "=== Environment Information ==="
+            uname -a
+            df -h
+            free -h
+            env
+          } | tee -a "${LOGS_DIR}/details/environment.log"
+
+      - name: Install jansson
+        shell: bash
+        run: |
+          set -eo pipefail
+          dnf install -y --enablerepo=crb --setopt=retries=10 jansson-devel
+
+      - name: Run Apache Cloudberry configure script
+        shell: bash
+        run: |
+          set -eo pipefail
+          chmod +x "${SCRIPTS_DIR}"/configure-cloudberry.sh
+          if ! time su - gpadmin -c "cd ${SRC_DIR} && SRC_DIR=${SRC_DIR} ENABLE_EXTERNAL_FTS=true ${SCRIPTS_DIR}/configure-cloudberry.sh"; then
+            echo "::error::Configure script failed"
+            exit 1
+          fi
+
+      - name: Run Apache Cloudberry build script
+        shell: bash
+        run: |
+          set -eo pipefail
+          chmod +x "${SCRIPTS_DIR}"/build-cloudberry.sh
+          if ! time su - gpadmin -c "cd ${SRC_DIR} && SRC_DIR=${SRC_DIR} ${SCRIPTS_DIR}/build-cloudberry.sh"; then
+            echo "::error::Build script failed"
+            exit 1
+          fi
+
+      # The source tarball has the object files too, for the tests.
+      - name: Create Source tarball, create RPM and verify artifacts
+        shell: bash
+        env:
+          CBDB_VERSION: 99.0.0
+          BUILD_NUMBER: 1
+        run: |
+          set -eo pipefail
+
+          {
+            echo "=== Artifact Creation Log ==="
+            echo "Timestamp: $(date -u)"
+
+            # Create source tarball
+            echo "Creating source tarball..."
+            tar czf "${SRC_DIR}"/../apache-cloudberry-incubating-src.tgz -C "${SRC_DIR}"/.. "$(basename "${SRC_DIR}")"
+            mv "${SRC_DIR}"/../apache-cloudberry-incubating-src.tgz "${SRC_DIR}"
+
+            # Verify tarball contents
+            echo "Verifying source tarball contents..."
+            if ! tar tzf "${SRC_DIR}"/apache-cloudberry-incubating-src.tgz > /dev/null; then
+              echo "::error::Source tarball verification failed"
+              exit 1
+            fi
+
+            # Create RPM
+            echo "Creating RPM package..."
+            rpmdev-setuptree
+            ln -s "${SRC_DIR}"/devops/build/packaging/rpm/apache-cloudberry-db-incubating.spec "${HOME}"/rpmbuild/SPECS/apache-cloudberry-db-incubating.spec
+            cp "${SRC_DIR}"/LICENSE /usr/local/cloudberry-db
+
+            "${SRC_DIR}"/devops/build/packaging/rpm/build-rpm.sh --version "${CBDB_VERSION}" --release "${BUILD_NUMBER}"
+
+            os_version=$(grep -oP '(?<=^VERSION_ID=")[0-9]+' /etc/os-release)
+            RPM_FILE="${HOME}"/rpmbuild/RPMS/x86_64/apache-cloudberry-db-incubating-"${CBDB_VERSION}"-"${BUILD_NUMBER}".el"${os_version}".x86_64.rpm
+            cp "${RPM_FILE}" "${SRC_DIR}"
+
+            # Get package information
+            echo "Package Information:"
+            rpm -qip "${RPM_FILE}"
+
+            # Verify critical files in RPM
+            echo "Verifying critical files in RPM..."
+            for binary in "bin/postgres" "bin/psql" "bin/gpfts"; do
+              if ! rpm -qlp "${RPM_FILE}" | grep "${binary}$" >/dev/null 2>&1; then
+                echo "::error::Critical binary '${binary}' not found in RPM"
+                exit 1
+              fi
+            done
+
+            # Record checksums
+            echo "Calculating checksums..."
+            sha256sum "${RPM_FILE}" | tee -a build-logs/details/checksums.log
+            sha256sum "${SRC_DIR}"/apache-cloudberry-incubating-src.tgz | tee -a build-logs/details/checksums.log
+
+            echo "Artifacts created and verified successfully"
+
+          } 2>&1 | tee -a build-logs/details/artifact-creation.log
+
+      - name: Upload Cloudberry RPM build artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: external-fts-rpm-build-artifacts
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            *.rpm
+
+      - name: Upload Cloudberry source build artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: external-fts-source-build-artifacts
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            apache-cloudberry-incubating-src.tgz
+
+      - name: Upload logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: external-fts-build-logs
+          path: build-logs/
+          retention-days: ${{ env.LOG_RETENTION_DAYS }}
+          if-no-files-found: ignore
+
+  demo:
+    name: external-fts-demo
+    needs: build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+
+    container:
+      image: apache/incubator-cloudberry:cbdb-build-rocky9-latest
+      # --init: the main process of a job container does not reap zombies, and
+      # gpstop takes the zombie of a stopped gpfts for one that is still alive.
+      options: >-
+        --init
+        --user root
+        --hostname cdw
+        --shm-size=2gb
+
+    env:
+      SRC_DIR: ${{ github.workspace }}
+      SCRIPTS_DIR: ${{ github.workspace }}/devops/build/automation/cloudberry/scripts
+
+    steps:
+      - name: Cloudberry Environment Initialization
+        shell: bash
+        env:
+          LOGS_DIR: build-logs
+        run: |
+          set -eo pipefail
+          if ! su - gpadmin -c "/tmp/init_system.sh"; then
+            echo "::error::Container initialization failed"
+            exit 1
+          fi
+
+          mkdir -p "${LOGS_DIR}/details"
+          chown -R gpadmin:gpadmin .
+          chmod -R 755 .
+          chmod 777 "${LOGS_DIR}"
+
+          {
+            echo "=== Environment Information ==="
+            uname -a
+            df -h
+            free -h
+            env
+          } | tee -a "${LOGS_DIR}/details/environment.log"
+
+          # gpinitsystem writes the IPv4 address of the host to pg_hba.conf.
+          echo '127.0.0.1 cdw' >> /etc/hosts
+
+      - name: Install etcd
+        shell: bash
+        run: |
+          set -eo pipefail
+          name="etcd-v${ETCD_VERSION}-linux-amd64"
+          curl -fsSL --retry 5 --retry-all-errors -o "/tmp/${name}.tar.gz" \
+            "https://github.com/etcd-io/etcd/releases/download/v${ETCD_VERSION}/${name}.tar.gz"
+          echo "${ETCD_SHA256}  /tmp/${name}.tar.gz" | sha256sum --check
+          tar xzf "/tmp/${name}.tar.gz" -C /usr/local/bin --no-same-owner \
+            --strip-components=1 "${name}/etcd" "${name}/etcdctl"
+          /usr/local/bin/etcd --version
+
+      - name: Download Cloudberry RPM build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: external-fts-rpm-build-artifacts
+          path: ${{ github.workspace }}/rpm_build_artifacts
+
+      - name: Download Cloudberry Source build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: external-fts-source-build-artifacts
+          path: ${{ github.workspace }}/source_build_artifacts
+
+      - name: Install Cloudberry RPM
+        shell: bash
+        run: |
+          set -eo pipefail
+          {
+            echo "=== RPM Installation Log ==="
+            echo "Timestamp: $(date -u)"
+            rm -rf /usr/local/cloudberry-db
+            # jansson-devel is for the tests that compile code.
+            if ! time dnf install -y --enablerepo=crb --setopt=retries=10 jansson-devel "${SRC_DIR}"/rpm_build_artifacts/*.rpm; then
+              echo "::error::RPM installation failed"
+              exit 1
+            fi
+            rpm -qa 'apache-cloudberry-db-incubating*' | xargs -r rpm -qi
+            # The tests install extensions there.
+            chown -R gpadmin:gpadmin /usr/local/cloudberry-db/
+          } 2>&1 | tee -a build-logs/details/rpm-installation.log
+          rm -rf "${SRC_DIR}"/rpm_build_artifacts
+
+      - name: Extract source tarball
+        shell: bash
+        run: |
+          set -eo pipefail
+          {
+            echo "=== Source Extraction Log ==="
+            echo "Timestamp: $(date -u)"
+            if ! time tar xzf "${SRC_DIR}"/source_build_artifacts/apache-cloudberry-incubating-src.tgz -C "${SRC_DIR}"/..; then
+              echo "::error::Source extraction failed"
+              exit 1
+            fi
+          } 2>&1 | tee -a build-logs/details/source-extraction.log
+          rm -rf "${SRC_DIR}"/source_build_artifacts
+
+      - name: Create Apache Cloudberry demo cluster
+        shell: bash
+        run: |
+          set -eo pipefail
+          {
+            chmod +x "${SCRIPTS_DIR}"/create-cloudberry-demo-cluster.sh
+            if ! time su - gpadmin -c "cd ${SRC_DIR} && NUM_PRIMARY_MIRROR_PAIRS=3 SRC_DIR=${SRC_DIR} ${SCRIPTS_DIR}/create-cloudberry-demo-cluster.sh"; then
+              echo "::error::Demo cluster creation failed"
+              exit 1
+            fi
+          } 2>&1 | tee -a build-logs/details/create-cloudberry-demo-cluster.log
+
+      - name: Install the packages for the Behave tests
+        if: github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          dnf install -y libffi-devel
+          su - gpadmin -c "pip3 install --user -r ${SRC_DIR}/gpMgmt/requirements-dev.txt"
+
+      - name: Define the test functions
+        shell: bash
+        run: |
+          cat > /tmp/external-fts.sh <<'FUNCTIONS'
+          export HOME=/home/gpadmin USER=gpadmin LOGNAME=gpadmin
+          FTS_LOG_DIR=${SRC_DIR}/build-logs/gpfts
+          mkdir -p "${FTS_LOG_DIR}"
+          # The environment files use variables that may be unset.
+          set +u
+          source /usr/local/cloudberry-db/cloudberry-env.sh
+          source "${SRC_DIR}/gpAux/gpdemo/gpdemo-env.sh"
+          set -u
+          export PGDATABASE=postgres
+
+          # gpstart copies the etcd settings of the cluster to this file.
+          ETCD_CONF=/tmp/cbdb_etcd.conf
+          GPFTS=(gpfts -C)
+
+          query() {
+              psql -XAtq -v ON_ERROR_STOP=1 -c "$1"
+          }
+
+          show_segments() {
+              psql -X -P pager=off -c "SELECT * FROM gp_segment_configuration ORDER BY content, dbid" || true
+          }
+
+          fail() {
+              echo "FAILED: $*"
+              show_segments
+              pgrep -a -x 'etcd|gpfts' || true
+              tail -n 30 "${FTS_LOG_DIR}"/*/* 2>/dev/null || true
+              exit 1
+          }
+
+          # wait_for SECONDS DESCRIPTION SQL: wait until the query returns "t".
+          wait_for() {
+              local deadline=$((SECONDS + $1))
+              until [ "$(query "$3" 2>/dev/null)" = "t" ]; do
+                  if [ "${SECONDS}" -ge "${deadline}" ]; then
+                      fail "$2: not reached in $1 seconds"
+                  fi
+                  sleep 1
+              done
+              echo "ok: $2"
+          }
+
+          wait_for_recovered() {
+              wait_for 120 "all segments are up and in sync" \
+                  "SELECT bool_and(status = 'u' AND (mode = 's' OR content = -1)) FROM gp_segment_configuration"
+          }
+
+          # Bring all segments back, in their preferred roles.  gprecoverseg waits for
+          # gpfts to update the segment configuration, so the daemon must be running.
+          restore_cluster() {
+              timeout 300 gprecoverseg -a || fail "gprecoverseg -a"
+              wait_for_recovered
+              timeout 300 gprecoverseg -ar || fail "gprecoverseg -ar"
+              wait_for_recovered
+              wait_for 60 "all segments are in their preferred roles" \
+                  "SELECT bool_and(role = preferred_role) FROM gp_segment_configuration"
+          }
+
+          # Replace the running daemon, if any.
+          stop_gpfts() {
+              pkill -x gpfts || true
+              for _ in $(seq 30); do
+                  pgrep -x gpfts >/dev/null || return 0
+                  sleep 1
+              done
+              fail "gpfts did not stop"
+          }
+
+          # start_gpfts [OPTION...]
+          start_gpfts() {
+              mkdir -p "${FTS_LOG_DIR}/daemon"
+              # gpstart runs gpfts with the default probe interval of 60 seconds.  Probe
+              # more often, to keep the test short.
+              nohup setsid "${GPFTS[@]}" -F "${ETCD_CONF}" -I 3 -d "${FTS_LOG_DIR}/daemon" "$@" \
+                  >/dev/null 2>&1 &
+              sleep 2
+              pgrep -x gpfts >/dev/null || fail "gpfts did not start"
+          }
+
+          # one_round NAME [OPTION...]: probe once, and log to a directory of its own.
+          one_round() {
+              local dir="${FTS_LOG_DIR}/$1"
+              shift
+              mkdir -p "${dir}"
+              timeout 120 "${GPFTS[@]}" -F "${ETCD_CONF}" -D -A -d "${dir}" "$@" || fail "gpfts -A $*"
+          }
+
+          # Print the segment configuration in etcd, or replace it with a file.
+          dump_config() {
+              mkdir -p "${FTS_LOG_DIR}/tools"
+              "${GPFTS[@]}" -F "${1:-${ETCD_CONF}}" -d "${FTS_LOG_DIR}/tools" -W 2
+          }
+
+          load_config() {
+              mkdir -p "${FTS_LOG_DIR}/tools"
+              "${GPFTS[@]}" -F "${ETCD_CONF}" -d "${FTS_LOG_DIR}/tools" -W 1 -L "$1" || fail "gpfts -W 1"
+              echo
+          }
+
+          # run_suite DIRECTORY [ARGUMENT...]: run make there, and show the differences.
+          run_suite() {
+              local dir="${SRC_DIR}/src/$1"
+              shift
+              rm -f "${dir}/regression.diffs"
+              if ! timeout 4800 make -C "${dir}" "$@"; then
+                  cat "${dir}/regression.diffs" 2>/dev/null || true
+                  fail "make -C ${dir} $*"
+              fi
+          }
+          FUNCTIONS
+
+      - name: Test the state of the cluster
+        shell: runuser -u gpadmin -- bash --noprofile --norc -euo pipefail {0}
+        run: |
+          source /tmp/external-fts.sh
+
+          pg_config --configure | grep -q -- "'--enable-external-fts'" ||
+              fail "not a build with --enable-external-fts"
+          pgrep -x etcd >/dev/null || fail "etcd is not running"
+          pgrep -x gpfts >/dev/null || fail "gpfts is not running"
+          show_segments
+          wait_for_recovered
+
+          # hot_dr is rejected.
+          [ "$(postgres -C hot_dr -c hot_standby=on -c hot_dr=off -D "${COORDINATOR_DATA_DIRECTORY}")" = "off" ] ||
+              fail "hot_dr = off is not accepted"
+          if output=$(postgres -C hot_dr -c hot_standby=on -c hot_dr=on -D "${COORDINATOR_DATA_DIRECTORY}" 2>&1); then
+              fail "hot_dr = on is accepted"
+          fi
+          echo "${output}"
+          grep -q 'is not supported with external FTS' <<< "${output}" ||
+              fail "hot_dr = on is rejected for another reason"
+
+      - name: Test the cleanup of an old configuration
+        shell: runuser -u gpadmin -- bash --noprofile --norc -euo pipefail {0}
+        run: |
+          source /tmp/external-fts.sh
+
+          # With another cluster ID, so that the demo cluster is not affected.
+          conf="${FTS_LOG_DIR}/other-cluster.conf"
+          sed "s/^gp_etcd_cluster_id=.*/gp_etcd_cluster_id='other'/" "${ETCD_CONF}" > "${conf}"
+          dump_config > "${FTS_LOG_DIR}/other-config"
+
+          endpoint=$(sed -n "s/^gp_etcd_endpoints='\(.*\)'$/\1/p" "${conf}")
+          old_config() {
+              etcdctl --endpoints="${endpoint}" get --prefix --keys-only /cbdb/fts/ |
+                  { grep '/other/fts_dump_file_key$' || true; }
+          }
+
+          # cleanup LOG_FILE: as gpinitsystem does it.
+          cleanup() {
+              (
+                  set +eu
+                  source "${GPHOME}/bin/lib/gp_bash_functions.sh"
+                  LOG_FILE=$1
+                  ETCD_CONFIG_FILE_PATH=${conf}
+                  CLEANUP_ETCD "${conf}"
+              )
+          }
+          log="${FTS_LOG_DIR}/cleanup.log"
+          output=$(cleanup "${log}") || fail "cleanup without an old configuration: ${output}"
+          [ -z "${output}" ] || fail "cleanup without an old configuration prints: ${output}"
+
+          "${GPFTS[@]}" -F "${conf}" -d "${FTS_LOG_DIR}/tools" -W 1 -L "${FTS_LOG_DIR}/other-config"
+          [ -n "$(old_config)" ] || fail "the old configuration is not in etcd"
+          if output=$(cleanup "${FTS_LOG_DIR}/missing/cleanup.log" 2>&1); then
+              fail "cleanup without a backup: ${output}"
+          fi
+          dump_config "${conf}" | cmp - "${FTS_LOG_DIR}/other-config" ||
+              fail "the old configuration was removed without a backup"
+          echo "ok: the old configuration is kept if it cannot be saved"
+
+          output=$(cleanup "${log}") || fail "cleanup: ${output}"
+          echo "${output}"
+          keys=$(old_config) || fail "etcdctl get"
+          [ -z "${keys}" ] || fail "the old configuration is still in etcd"
+          restore=$(sed -n 's/.*\[WARN\]:-\(gpfts -F .*\)/\1/p' <<< "${output}")
+          [ -n "${restore}" ] || fail "no command to restore the old configuration"
+          bash -c "${restore}" || fail "${restore}"
+          dump_config "${conf}" | cmp - "${FTS_LOG_DIR}/other-config" ||
+              fail "the restored configuration differs"
+          "${GPFTS[@]}" -F "${conf}" -d "${FTS_LOG_DIR}/tools" -W 3
+          echo "ok: the old configuration is removed, and can be restored"
+
+      - name: Test long configurations
+        shell: runuser -u gpadmin -- bash --noprofile --norc -euo pipefail {0}
+        run: |
+          source /tmp/external-fts.sh
+
+          stop_gpfts
+          config="${FTS_LOG_DIR}/config"
+          dump_config > "${config}" || fail "gpfts -W 2"
+          cat "${config}"
+          [ "$(wc -l < "${config}")" = "$(query "SELECT count(*) FROM gp_segment_configuration")" ] ||
+              fail "gpfts -W 2 does not print the segment configuration"
+
+          endpoint=$(sed -n "s/^gp_etcd_endpoints='\(.*\)'$/\1/p" "${ETCD_CONF}")
+          endpoints=${endpoint}
+          for _ in $(seq 19); do
+              endpoints+=",${endpoint}"
+          done
+          sed "s/^gp_etcd_endpoints=.*/gp_etcd_endpoints='${endpoints}'/" "${ETCD_CONF}" > "${FTS_LOG_DIR}/etcd.conf"
+          dump_config "${FTS_LOG_DIR}/etcd.conf" | cmp - "${config}" ||
+              fail "gpfts cannot use a list of 20 etcd endpoints"
+          echo "ok: gpfts uses a list of 20 etcd endpoints"
+          sed "s/^gp_etcd_endpoints=.*/gp_etcd_endpoints='${endpoints},${endpoints}'/" "${ETCD_CONF}" > "${FTS_LOG_DIR}/etcd.conf"
+          if output=$(dump_config "${FTS_LOG_DIR}/etcd.conf" 2>&1); then
+              fail "gpfts accepts a list of 40 etcd endpoints"
+          fi
+          grep -rq 'at most 32 endpoints' "${FTS_LOG_DIR}/tools" || fail "gpfts with 40 etcd endpoints: ${output}"
+          echo "ok: gpfts rejects a list of 40 etcd endpoints"
+          sed "s/^gp_etcd_endpoints=.*/gp_etcd_endpoints='127.0.0.1:1,127.0.0.2:1,${endpoint}'/" "${ETCD_CONF}" > "${FTS_LOG_DIR}/etcd.conf"
+          dump_config "${FTS_LOG_DIR}/etcd.conf" | cmp - "${config}" ||
+              fail "gpfts cannot use the third etcd endpoint when the first two are down"
+          echo "ok: gpfts uses the third etcd endpoint when the first two are down"
+
+          # Add segments that are down, more than the coordinator first allocates memory
+          # for.  No gpfts is running, so nothing probes them.
+          {
+              cat "${config}"
+              seq 1001 2000 | sed 's/.*/& & m m n d 1 nohost nohost \/nodir/'
+          } > "${config}.many"
+          load_config "${config}.many"
+          count=$(query "SET gp_etcd_enable_cache = off; SELECT count(*) FROM gp_segment_configuration") ||
+              fail "the coordinator cannot read a configuration of 1000 more segments"
+          load_config "${config}"
+          [ "${count}" = "$(($(wc -l < "${config}") + 1000))" ] || fail "read ${count} segments"
+          echo "ok: the coordinator reads ${count} segments"
+
+          # Changing the state of one segment does not change the others.
+          dbid=$(query "SELECT dbid FROM gp_segment_configuration WHERE content = 1 AND role = 'm'")
+          query "SELECT gp_update_segment_configuration_mode_status(${dbid}::int, 'n'::\"char\", 'd'::\"char\")"
+          changed=$(query "SELECT string_agg(format('%s%s%s', dbid, mode, status), ' ') FROM gp_segment_configuration
+                           WHERE content >= 0 AND (mode <> 's' OR status <> 'u')")
+          query "SELECT gp_update_segment_configuration_mode_status(${dbid}::int, 's'::\"char\", 'u'::\"char\")"
+          [ "${changed}" = "${dbid}nd" ] || fail "changed: ${changed}, instead of ${dbid}nd"
+          echo "ok: only the state of the given segment changes"
+
+          # At the end of a round, gpfts sends the whole configuration.  It must not
+          # replace a segment that a tool like gpinitstandby changed meanwhile, also
+          # if the number of segments is the same.
+          sed "s/^${dbid} /1000 /" "${config}" > "${config}.changed"
+          load_config "${config}.changed"
+          query "SET gp_etcd_enable_cache = off; SELECT gp_rewrite_segments_info('$(cat "${config}")')" | tail -n 1 | grep -qx 0 ||
+              fail "the coordinator accepted a stale configuration"
+          dump_config | cmp - "${config}.changed" || fail "gpfts replaced a changed segment"
+          load_config "${config}"
+          echo "ok: gpfts does not replace a changed segment"
+
+      - name: Test gpfts on a hung primary
+        shell: runuser -u gpadmin -- bash --noprofile --norc -euo pipefail {0}
+        run: |
+          source /tmp/external-fts.sh
+
+          config="${FTS_LOG_DIR}/config"
+          # Store longer names for the same data directories, so that the configuration
+          # is as long as that of a cluster with many segments.
+          padding=$(printf '/.%.0s' $(seq 400))
+          sed "s|[^ ]*\$|&${padding}|" "${config}" > "${config}.long"
+          load_config "${config}.long"
+          query "CREATE EXTENSION IF NOT EXISTS gp_inject_fault"
+          # The primary of content 0 reports that it is in recovery, and that its replay
+          # location does not move.
+          for fault in fts_conn_startup_packet fts_recovery_in_progress; do
+              query "SELECT gp_inject_fault_infinite('${fault}', 'skip', dbid)
+                     FROM gp_segment_configuration WHERE content = 0 AND role = 'p'"
+          done
+          warning='cannot detect a hung recovery'
+
+          one_round few-retries
+          grep -rq "${warning}" "${FTS_LOG_DIR}/few-retries" ||
+              fail "no warning about too few retries"
+          [ "$(query "SELECT count(*) FROM gp_segment_configuration WHERE status = 'd'")" = "0" ] ||
+              fail "the primary was failed over before the probe timeout"
+          echo "ok: 5 retries: warning, no failover"
+
+          # Two daemons, as on a cluster with two FTS hosts.  With -u 10, the lock of the
+          # active one expires after 10 seconds without renewal.  A round takes about 40
+          # seconds here.
+          # start_daemon NAME [OPTION...]: sets daemon_pid.
+          start_daemon() {
+              mkdir -p "${FTS_LOG_DIR}/$1"
+              "${GPFTS[@]}" -F "${ETCD_CONF}" -D -u 10 -I 3 -d "${FTS_LOG_DIR}/$1" "${@:2}" \
+                  >/dev/null 2>"${FTS_LOG_DIR}/$1.err" &
+              daemon_pid=$!
+          }
+          # wait_for_log SECONDS NAME TEXT [COUNT]
+          wait_for_log() {
+              local deadline=$((SECONDS + $1))
+              until [ "$(cat "${FTS_LOG_DIR}/$2"/* 2>/dev/null | grep -c "$3")" -ge "${4:-1}" ]; do
+                  [ "${SECONDS}" -lt "${deadline}" ] || fail "gpfts $2: no '$3' in $1 seconds"
+                  sleep 1
+              done
+          }
+          locked='this gpfts holds the FTS lock'
+          # With this timeout, no daemon fails the primary over.
+          start_daemon active -R 40 -T 600
+          active_pid=${daemon_pid}
+          wait_for_log 90 active 'starting scan'
+          round_start=${SECONDS}
+          start_daemon waiting
+          waiting_pid=${daemon_pid}
+          wait_for_log 90 active 'starting scan' 2
+          [ "$((SECONDS - round_start))" -ge 25 ] || fail "the round was too short for this test"
+          kill -0 "${active_pid}" || fail "gpfts exited after a long round"
+          kill -0 "${waiting_pid}" || fail "the second gpfts exited"
+          wait_for_log 60 waiting 'failed to get FTS lock'
+          if grep -rq "${locked}" "${FTS_LOG_DIR}/waiting"; then
+              fail "a second gpfts got the lock during a long round"
+          fi
+          echo "ok: gpfts keeps its lock during a long round"
+
+          kill -9 "${active_pid}" "${waiting_pid}"
+          wait "${active_pid}" "${waiting_pid}" || true
+
+          one_round enough-retries -R 30
+          if grep -rq "${warning}" "${FTS_LOG_DIR}/enough-retries"; then
+              fail "warning about too few retries with -R 30"
+          fi
+          [ "$(query "SELECT count(*) FROM gp_segment_configuration
+                      WHERE content = 0 AND preferred_role = 'p' AND role = 'm' AND status = 'd'")" = "1" ] ||
+              fail "the hung primary was not failed over"
+          echo "ok: 30 retries: no warning, failover"
+
+          dump_config | sed "s|${padding}\$||" > "${config}"
+          load_config "${config}"
+          start_gpfts -D
+          restore_cluster
+
+      - name: Test gpfts with a coordinator that does not respond
+        shell: runuser -u gpadmin -- bash --noprofile --norc -euo pipefail {0}
+        run: |
+          source /tmp/external-fts.sh
+
+          stop_gpfts
+          query "CREATE EXTENSION IF NOT EXISTS gp_inject_fault"
+          query "SELECT gp_inject_fault('fts_probe', 'suspend', dbid)
+                 FROM gp_segment_configuration WHERE content = -1 AND role = 'p'"
+          datadir=$(query "SELECT datadir FROM gp_segment_configuration WHERE content = 2 AND role = 'm'")
+          pg_ctl stop -m immediate -w -D "${datadir}"
+          # The primary asks for retries first, for 30 seconds by default.
+          deadline=$((SECONDS + 90))
+          until grep -rq 'did not respond in 20 seconds' "${FTS_LOG_DIR}/no-response" 2>/dev/null; do
+              [ "${SECONDS}" -lt "${deadline}" ] || fail "gpfts did not update the configuration"
+              one_round no-response
+              sleep 2
+          done
+          echo "ok: gpfts gives up after the timeout"
+          grep -rq 'not turning syncrep off on (content=2,' "${FTS_LOG_DIR}/no-response" ||
+              fail "gpfts did not leave syncrep on"
+          if grep -rq ',turning syncrep off on (content=2,' "${FTS_LOG_DIR}/no-response"; then
+              fail "gpfts turned syncrep off before the mirror was marked down"
+          fi
+          query "SELECT gp_inject_fault('fts_probe', 'reset', dbid)
+                 FROM gp_segment_configuration WHERE content = -1 AND role = 'p'"
+          sleep 3
+          down="SELECT count(*) = 1 FROM gp_segment_configuration WHERE content = 2 AND role = 'm' AND status = 'd'"
+          [ "$(query "${down}")" = "f" ] || fail "the coordinator went on with an update after the timeout"
+          echo "ok: the coordinator dropped the update"
+          start_gpfts -D
+          wait_for 60 "the mirror is marked down" "${down}"
+          restore_cluster
+
+      - name: Test the failover of a stopped primary
+        shell: runuser -u gpadmin -- bash --noprofile --norc -euo pipefail {0}
+        run: |
+          source /tmp/external-fts.sh
+
+          query "DROP TABLE IF EXISTS external_fts_test"
+          query "CREATE TABLE external_fts_test AS SELECT i FROM generate_series(1, 1000) i DISTRIBUTED BY (i)"
+          datadir=$(query "SELECT datadir FROM gp_segment_configuration WHERE content = 1 AND role = 'p'")
+          pg_ctl stop -m immediate -w -D "${datadir}"
+          wait_for 120 "gpfts promoted the mirror of content 1" \
+              "SELECT count(*) = 2 FROM gp_segment_configuration
+               WHERE content = 1 AND role <> preferred_role
+                 AND status = CASE role WHEN 'p' THEN 'u' ELSE 'd' END"
+          wait_for 120 "queries run on the promoted mirror" \
+              "SELECT count(*) = 1000 FROM external_fts_test"
+          restore_cluster
+          wait_for 60 "queries run on the restored cluster" \
+              "SELECT count(*) = 1000 FROM external_fts_test"
+
+      # src/backend/fts/test: the code in the segments that answers the probe,
+      # syncrep and promote messages of gpfts (ftsmessagehandler.c).
+      - name: "Unit tests: FTS message handler of the segments"
+        shell: runuser -u gpadmin -- bash --noprofile --norc -euo pipefail {0}
+        run: |
+          source /tmp/external-fts.sh
+
+          run_suite backend/fts/test check -j"$(nproc)"
+
+      # src/test/regress, only the tests that concern FTS:
+      # - misc_sanity: the catalog, where gp_segment_configuration is a view here
+      # - fts_error: queries when a probe finds a failed segment
+      # - fts_recovery_in_progress: no failover of a primary in crash recovery
+      # test_setup must not run before them: its in-place tablespace breaks
+      # pg_rewind, which fts_recovery_in_progress needs.
+      - name: "Regression tests: FTS errors and crash recovery"
+        shell: runuser -u gpadmin -- bash --noprofile --norc -euo pipefail {0}
+        run: |
+          source /tmp/external-fts.sh
+
+          # The tests run gpfts themselves where they need a probe, so use the default
+          # interval, as gpstart does.
+          stop_gpfts
+          start_gpfts -D -I 60
+          run_suite test/regress installcheck-tests \
+              TESTS="misc_sanity fts_error fts_recovery_in_progress" \
+              EXTRA_REGRESS_OPTS=--load-extension=gp_inject_fault
+          wait_for_recovered
+
+      # src/test/walrep: not FTS itself, but the WAL replication between primary
+      # and mirror, whose state FTS reads and controls.
+      - name: "WAL replication tests: primary and mirror"
+        shell: runuser -u gpadmin -- bash --noprofile --norc -euo pipefail {0}
+        run: |
+          source /tmp/external-fts.sh
+
+          run_suite test/walrep installcheck
+
+      # src/test/isolation2: failover, promotion of mirrors, and commits that wait
+      # for a mirror.  isolation2_external_fts_schedule has all of them.
+      - name: "Isolation2 tests: FTS and failover"
+        shell: runuser -u gpadmin -- bash --noprofile --norc -euo pipefail {0}
+        env:
+          QUICK_TEST: ${{ github.event_name == 'pull_request' }}
+        run: |
+          source /tmp/external-fts.sh
+
+          isolation2_args=()
+          if [ "${QUICK_TEST}" = "true" ]; then
+              tests=(setup segwalrep/commit_blocking
+                  segwalrep/cancel_commit_pending_replication
+                  segwalrep/commit_blocking_on_standby
+                  fts_session_reset fts_crash_recovery)
+              isolation2_args=(TESTS="${tests[*]}")
+          fi
+          run_suite test/isolation2 installcheck-external-fts "${isolation2_args[@]}"
+          wait_for_recovered
+
+      - name: "Behave tests: gpstop, gpstart and gpinitstandby"
+        shell: runuser -u gpadmin -- bash --noprofile --norc -euo pipefail {0}
+        if: github.event_name != 'pull_request'
+        run: |
+          source /tmp/external-fts.sh
+
+          # The scenarios with @internal_fts change gp_segment_configuration, which
+          # is a view here, or need gp_request_fts_probe_scan() to run a probe.
+          # These utilities start and stop gpfts, or the standby it promotes.
+          # For gpstart, run only the scenarios with -d: each start waits 30 seconds
+          # for gpfts, so all of them take more than half an hour.
+          for feature in gpstop gpstart gpinitstandby; do
+              args=()
+              if [ "${feature}" = "gpstart" ]; then
+                  args=(--name "given coordinator data directory")
+              fi
+              (
+                  cd "${SRC_DIR}/gpMgmt"
+                  PYTHONPATH="${PWD}:${PYTHONPATH:-}" PATH="${HOME}/.local/bin:${PATH}" \
+                      timeout 2400 behave --tags ~@needs_fix \
+                      --tags ~@concourse_cluster,@demo_cluster --tags ~@internal_fts \
+                      "${args[@]}" "test/behave/mgmt_utils/${feature}.feature"
+              ) || fail "behave ${feature}"
+          done
+
+      # upload-artifact rejects names with a colon, such as
+      # gpsegstart.py_sdw1:gpadmin_20261223.log.
+      - name: Rename the logs
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          mkdir -p build-logs gpAux/gpdemo/datadirs/gpAdminLogs
+          find build-logs gpAux/gpdemo/datadirs/gpAdminLogs -depth -name '*:*' | while read -r path; do
+              name=${path##*/}
+              mv "${path}" "${path%/*}/${name//:/_}"
+          done
+
+      - name: Upload logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: external-fts-demo-logs
+          path: |
+            build-logs/
+            gpAux/gpdemo/datadirs/gpAdminLogs/
+            gpAux/gpdemo/datadirs/*/*/log/
+            src/test/regress/regression.diffs
+            src/test/regress/regression.out
+            src/test/regress/results/
+            src/test/isolation2/regression.diffs
+            src/test/isolation2/regression.out
+            src/test/isolation2/results/
+            src/test/walrep/regression.diffs
+            src/test/walrep/results/
+          retention-days: ${{ env.LOG_RETENTION_DAYS }}
+          if-no-files-found: ignore
+
+  multihost:
+    name: external-fts-multihost
+    needs: build
+    # The job runs on the runner itself, not in a container, because it
+    # starts the containers of the cluster.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+
+    env:
+      IMAGE: apache/incubator-cloudberry:cbdb-build-rocky9-latest
+      RPM_DIR: ${{ github.workspace }}/rpm_build_artifacts
+      ETCD_DIR: ${{ github.workspace }}/etcd
+      LOG_DIR: ${{ github.workspace }}/multihost-logs
+
+    steps:
+      - name: Download Cloudberry RPM build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: external-fts-rpm-build-artifacts
+          path: ${{ env.RPM_DIR }}
+
+      - name: Install etcd
+        shell: bash
+        run: |
+          set -eo pipefail
+          mkdir -p "${ETCD_DIR}"
+          name="etcd-v${ETCD_VERSION}-linux-amd64"
+          curl -fsSL --retry 5 --retry-all-errors -o "/tmp/${name}.tar.gz" \
+            "https://github.com/etcd-io/etcd/releases/download/v${ETCD_VERSION}/${name}.tar.gz"
+          echo "${ETCD_SHA256}  /tmp/${name}.tar.gz" | sha256sum --check
+          tar xzf "/tmp/${name}.tar.gz" -C "${ETCD_DIR}" --no-same-owner \
+            --strip-components=1 "${name}/etcd" "${name}/etcdctl"
+          "${ETCD_DIR}/etcd" --version
+
+      - name: Define the test functions
+        shell: bash
+        run: |
+          cat > "${RUNNER_TEMP}/external-fts.sh" <<'FUNCTIONS'
+          NETWORK=external-fts
+          HOST_IMAGE=external-fts-host
+          FTS_LOG=/tmp/fts/log/fts.csv
+          ETCD_CLIENTS=172.30.99.11:2379,172.30.99.12:2379,172.30.99.13:2379
+
+          declare -A ADDRESS=(
+              [cdw]=172.30.99.11 [scdw]=172.30.99.12 [sdw1]=172.30.99.13 [sdw2]=172.30.99.14)
+          HOSTS=(cdw scdw sdw1 sdw2)
+          FTS_HOSTS=(cdw scdw sdw1)
+          coordinator=cdw
+
+          # on HOST COMMAND: run it as gpadmin.
+          on() { docker exec -i "$1" su - gpadmin -c "$2"; }
+
+          # query SQL [OPTIONS]: run it on the coordinator, with these server options.
+          query() {
+              on "${coordinator}" "PGOPTIONS='${2:-}' PGCONNECT_TIMEOUT=90 timeout 100 \
+                  psql -p 5432 -d postgres -XAtq -v ON_ERROR_STOP=1 -c \"$1\""
+          }
+
+          show_segments() {
+              query "SELECT content, role, preferred_role, mode, status, hostname
+                     FROM gp_segment_configuration ORDER BY content, role DESC" 2>&1 || true
+          }
+
+          fail() {
+              echo "FAILED: $*"
+              show_segments
+              for host in "${FTS_HOSTS[@]}"; do
+                  echo "--- gpfts on ${host}"
+                  docker exec "${host}" tail -n 25 "${FTS_LOG}" 2>&1 | cut -c1-250 || true
+              done
+              exit 1
+          }
+
+          # wait_for SECONDS DESCRIPTION COMMAND...: wait until the command succeeds.
+          wait_for() {
+              local seconds=$1 description=$2 start=${SECONDS}
+              shift 2
+              until "$@" 2> /dev/null; do
+                  [ $((SECONDS - start)) -lt "${seconds}" ] || fail "not in ${seconds} seconds: ${description}"
+                  sleep 1
+              done
+              echo "ok: ${description} ($((SECONDS - start)) seconds)"
+          }
+
+          # is VALUE SQL
+          is() { [ "$(query "$2")" = "$1" ]; }
+
+          check_rows() {
+              local rows
+              rows=$(query "SELECT count(*) FROM t") || fail "cannot read the table"
+              [ "${rows}" = "$1" ] || fail "the table has ${rows} rows instead of $1"
+              echo "ok: the table has $1 rows"
+          }
+
+          # holds_lock HOST: whether the gpfts that runs there has the FTS lock, by the
+          # last message about it since it started.
+          holds_lock() {
+              docker exec "$1" bash -c '
+                  pid=$(pgrep -xo gpfts) || exit 1
+                  start=$(date -d "$(ps -o lstart= -p "$pid")" "+%F %T")
+                  awk -F, -v start="$start" \
+                      "\$1 >= start && /this gpfts holds the FTS lock|lost the FTS lock/" "$1" |
+                      tail -n 1 | grep -q holds' bash "${FTS_LOG}"
+          }
+
+          # active: the hosts whose gpfts has the lock.
+          active() {
+              local result=()
+              for host in "${FTS_HOSTS[@]}"; do
+                  if holds_lock "${host}" 2> /dev/null; then
+                      result+=("${host}")
+                  fi
+              done
+              echo "${result[*]}"
+          }
+
+          one_active() { [[ "$(active)" =~ ^[a-z0-9]+$ ]]; }
+
+          # other_active HOST: whether a gpfts on another host has the lock.
+          other_active() {
+              for host in "${FTS_HOSTS[@]}"; do
+                  if [ "${host}" != "$1" ] && holds_lock "${host}"; then
+                      return 0
+                  fi
+              done
+              return 1
+          }
+
+          # inactive HOST PID: whether this gpfts still runs, but without the lock.
+          inactive() {
+              [ "$(docker exec "$1" pgrep -xo gpfts)" = "$2" ] && ! holds_lock "$1"
+          }
+
+          # filter HOST PORTS: drop the TCP traffic of these ports between HOST and the
+          # other hosts.
+          filter() {
+              local pid
+              pid=$(docker inspect -f '{{.State.Pid}}' "$1")
+              for side in sports dports; do
+                  sudo nsenter -t "${pid}" -n iptables -A INPUT ! -i lo -p tcp -m multiport "--${side}" "$2" -j DROP
+                  sudo nsenter -t "${pid}" -n iptables -A OUTPUT ! -o lo -p tcp -m multiport "--${side}" "$2" -j DROP
+              done
+          }
+
+          unfilter() {
+              sudo nsenter -t "$(docker inspect -f '{{.State.Pid}}' "$1")" -n iptables -F
+          }
+
+          # start_gpfts HOST [OPTION...]: with a short probe interval, to save time.
+          start_gpfts() {
+              docker exec -d "$1" su - gpadmin -c \
+                  "exec gpfts -F /tmp/cbdb_etcd.conf -d /tmp/fts/log -I 10 ${*:2} > /dev/null 2>&1"
+          }
+
+          # resume_gpfts HOST: after pkill -STOP.  If its child is stopped, su stops itself
+          # too.  If it stayed so, a gpfts that ends would remain as a zombie.
+          resume_gpfts() { docker exec "$1" pkill -CONT -x 'gpfts|su'; }
+
+          # restart_gpfts [OPTION...]
+          restart_gpfts() {
+              for host in "${FTS_HOSTS[@]}"; do
+                  docker exec "${host}" pkill -x gpfts || true
+              done
+              for host in "${FTS_HOSTS[@]}"; do
+                  wait_for 20 "gpfts on ${host} stopped" not_running "${host}" gpfts
+                  start_gpfts "${host}" "$@"
+              done
+              wait_for 60 "one gpfts is active" one_active
+          }
+
+          # The coordinator allows a promotion of its standby only after two commits have
+          # waited for it since the start.
+          standby_ready() {
+              query "COMMENT ON TABLE t IS 'at ${SECONDS}'" > /dev/null
+              docker exec "${coordinator}" su - gpadmin -c \
+                  "mkdir -p /tmp/fts/tools && gpfts -F /tmp/cbdb_etcd.conf -d /tmp/fts/tools -W 5" | grep -qx 1
+          }
+
+          # Only the message about a standby that was to be promoted names it first.
+          promotion_failed() {
+              for host in "${FTS_HOSTS[@]}"; do
+                  docker exec "${host}" grep -E 'double fault detected \(content=-1\) primary dbid=10,' "${FTS_LOG}" && return
+              done
+              return 1
+          }
+
+          not_running() { ! docker exec "$1" pgrep -x "$2" > /dev/null; }
+
+          # start_etcd HOST: with the names and options that gpinitsystem uses.
+          start_etcd() {
+              local address=${ADDRESS[$1]} cluster
+              declare -A name=([cdw]=etcd-0 [scdw]=etcd-1 [sdw1]=etcd-2)
+              cluster="etcd-0=http://${ADDRESS[cdw]}:2380,etcd-1=http://${ADDRESS[scdw]}:2380,etcd-2=http://${ADDRESS[sdw1]}:2380"
+              docker exec -d "$1" su - gpadmin -c "exec etcd --name ${name[$1]} \
+                  --listen-client-urls http://${address}:2379,http://127.0.0.1:2379 \
+                  --advertise-client-urls http://${address}:2379 \
+                  --listen-peer-urls http://${address}:2380 \
+                  --initial-advertise-peer-urls http://${address}:2380 \
+                  --initial-cluster-token etcd-cluster-1 --initial-cluster ${cluster} \
+                  --initial-cluster-state new > /tmp/etcd.log 2>&1"
+              wait_for 60 "all etcd members are healthy" etcd_healthy
+          }
+
+          etcd_healthy() {
+              on sdw1 "etcdctl --endpoints=${ETCD_CLIENTS} endpoint health > /dev/null 2>&1"
+          }
+
+          # No gpfts may start a round between losing the lock and getting it again.
+          check_rounds() {
+              for host in "${FTS_HOSTS[@]}"; do
+                  docker exec "${host}" awk '
+                      /lost the FTS lock/ { lost = 1 }
+                      /this gpfts holds the FTS lock/ { lost = 0 }
+                      lost && /starting scan/ { print; found = 1 }
+                      END { exit found }' "${FTS_LOG}" ||
+                      fail "gpfts on ${host} started a round without the lock"
+              done
+              echo "ok: no gpfts started a round without the lock"
+          }
+
+          segments_in_sync() {
+              is 8 "SELECT count(*) FROM gp_segment_configuration
+                    WHERE content >= 0 AND mode = 's' AND status = 'u'"
+          }
+
+          segments_balanced() {
+              segments_in_sync &&
+                  is 0 "SELECT count(*) FROM gp_segment_configuration
+                        WHERE content >= 0 AND role <> preferred_role"
+          }
+
+          recover_segments() {
+              on "${coordinator}" "gprecoverseg -a" > "${LOG_DIR}/gprecoverseg.log" 2>&1 ||
+                  { tail -n 30 "${LOG_DIR}/gprecoverseg.log"; fail "gprecoverseg"; }
+              wait_for 120 "the segments are in sync" segments_in_sync
+              on "${coordinator}" "gprecoverseg -a -r" > "${LOG_DIR}/gprecoverseg-r.log" 2>&1 ||
+                  { tail -n 30 "${LOG_DIR}/gprecoverseg-r.log"; fail "gprecoverseg -r"; }
+              wait_for 120 "the segments have their preferred roles" segments_balanced
+          }
+          mkdir -p "${LOG_DIR}"
+          FUNCTIONS
+
+      - name: Create the hosts
+        shell: bash --noprofile --norc -euo pipefail {0}
+        run: |
+          source "${RUNNER_TEMP}/external-fts.sh"
+
+          docker run -d --name external-fts-build --user root --entrypoint sleep "${IMAGE}" infinity > /dev/null
+          docker cp "${RPM_DIR}" external-fts-build:/tmp/rpm
+          docker cp "${ETCD_DIR}" external-fts-build:/tmp/etcd
+          docker exec -i external-fts-build bash -s <<'EOF'
+          set -euo pipefail
+          rm -rf /usr/local/cloudberry-db
+          dnf install -y -q --setopt=retries=10 /tmp/rpm/*.rpm
+          GPHOME=/usr/local/cloudberry-db
+          # gpinitsystem runs etcd from there.
+          install /tmp/etcd/etcd /tmp/etcd/etcdctl "$GPHOME/bin/"
+          chown -R gpadmin:gpadmin "$GPHOME/"
+          rm -rf /tmp/rpm /tmp/etcd
+          cat >> /home/gpadmin/.bashrc <<'EOT'
+          source /usr/local/cloudberry-db/cloudberry-env.sh
+          export COORDINATOR_DATA_DIRECTORY=/data/coordinator/gpseg-1
+          EOT
+          mkdir -p /data/coordinator /data/primary /data/mirror
+          chown -R gpadmin:gpadmin /data
+          su gpadmin -c '
+              mkdir -p -m 700 ~/.ssh
+              rm -f ~/.ssh/id_rsa*
+              ssh-keygen -q -t rsa -b 4096 -N "" -f ~/.ssh/id_rsa
+              cp ~/.ssh/id_rsa.pub ~/.ssh/authorized_keys
+              printf "Host *\n  StrictHostKeyChecking no\n  UserKnownHostsFile /dev/null\n  LogLevel ERROR\n" > ~/.ssh/config
+              chmod 600 ~/.ssh/config ~/.ssh/authorized_keys'
+          ssh-keygen -A > /dev/null
+          EOF
+          docker commit external-fts-build "${HOST_IMAGE}" > /dev/null
+          docker rm -f external-fts-build > /dev/null
+
+          docker network create --subnet 172.30.99.0/24 "${NETWORK}" > /dev/null
+          add_hosts=()
+          for host in "${HOSTS[@]}"; do
+              add_hosts+=(--add-host "${host}:${ADDRESS[${host}]}")
+          done
+          for host in "${HOSTS[@]}"; do
+              docker run -d --init --name "${host}" --hostname "${host}" --user root \
+                  --network "${NETWORK}" --ip "${ADDRESS[${host}]}" "${add_hosts[@]}" \
+                  --shm-size=2gb --ulimit nofile=65536:65536 --entrypoint bash "${HOST_IMAGE}" \
+                  -c 'rm -f /run/nologin; /usr/sbin/sshd; exec sleep infinity' > /dev/null
+          done
+          for host in "${HOSTS[@]}"; do
+              wait_for 30 "cdw reaches ${host}" on cdw "ssh -o ConnectTimeout=2 ${host} true"
+          done
+
+      - name: Create the cluster
+        shell: bash --noprofile --norc -euo pipefail {0}
+        run: |
+          source "${RUNNER_TEMP}/external-fts.sh"
+
+          on cdw 'cat > ~/gpinitsystem_config' <<'EOF'
+          SEG_PREFIX=gpseg
+          PORT_BASE=6000
+          declare -a DATA_DIRECTORY=(/data/primary /data/primary)
+          COORDINATOR_HOSTNAME=cdw
+          COORDINATOR_DIRECTORY=/data/coordinator
+          COORDINATOR_PORT=5432
+          TRUSTED_SHELL=ssh
+          ENCODING=UNICODE
+          MIRROR_PORT_BASE=7000
+          declare -a MIRROR_DATA_DIRECTORY=(/data/mirror /data/mirror)
+          EOF
+          on cdw 'cat > ~/etcd.conf' <<EOF
+          gp_etcd_endpoints='${ETCD_CLIENTS}'
+          gp_etcd_account_id='00000000-0000-0000-0000-000000000000'
+          gp_etcd_cluster_id='00000000-0000-0000-0000-000000000000'
+          gp_etcd_namespace='default'
+          EOF
+          on cdw 'printf "sdw1\nsdw2\n" > ~/segment_hosts; printf "cdw\nscdw\nsdw1\n" > ~/fts_hosts'
+          # gpinitsystem returns 1 for warnings and for fatal errors.
+          status=0
+          on cdw 'gpinitsystem -a -c ~/gpinitsystem_config -h ~/segment_hosts -s scdw \
+              -U 1 -E ~/fts_hosts -F ~/fts_hosts -p ~/etcd.conf' > "${LOG_DIR}/gpinitsystem.log" 2>&1 || status=$?
+          if [ "${status}" -gt 1 ] || grep -E 'FATAL|Script Exiting' "${LOG_DIR}/gpinitsystem.log"; then
+              tail -n 40 "${LOG_DIR}/gpinitsystem.log"
+              fail "gpinitsystem returned ${status}"
+          fi
+          query "CREATE TABLE t (i int) DISTRIBUTED BY (i)" ||
+              { tail -n 40 "${LOG_DIR}/gpinitsystem.log"; fail "gpinitsystem"; }
+          query "INSERT INTO t SELECT generate_series(1, 1000)"
+          for host in "${FTS_HOSTS[@]}"; do
+              for program in etcd gpfts; do
+                  docker exec "${host}" pgrep -x "${program}" > /dev/null || fail "no ${program} on ${host}"
+              done
+          done
+          echo "ok: etcd and gpfts run on ${FTS_HOSTS[*]}"
+          wait_for 60 "one gpfts is active" one_active
+          wait_for 120 "the segments are in sync" segments_in_sync
+          restart_gpfts
+          show_segments
+
+      - name: "Test: the first etcd member loses contact to the others"
+        shell: bash --noprofile --norc -euo pipefail {0}
+        run: |
+          source "${RUNNER_TEMP}/external-fts.sh"
+
+          filter cdw 2380
+          no_leader() {
+              [ "$(docker exec cdw curl -s -m 15 -o /dev/null -w '%{http_code}' -X POST -d '{"key":"YQ=="}' \
+                  "http://${ADDRESS[cdw]}:2379/v3beta/kv/range")" = 503 ]
+          }
+          wait_for 60 "the member on cdw answers 503" no_leader
+          rows=$(query "SELECT count(*) FROM t" "-c gp_etcd_enable_cache=off") ||
+              fail "the coordinator does not use another etcd member"
+          [ "${rows}" = 1000 ] || fail "the table has ${rows} rows"
+          echo "ok: the coordinator uses another etcd member"
+          wait_for 60 "one gpfts is active" one_active
+          unfilter cdw
+          wait_for 60 "all etcd members are healthy" etcd_healthy
+
+      - name: "Test: the etcd leader fails"
+        shell: bash --noprofile --norc -euo pipefail {0}
+        run: |
+          source "${RUNNER_TEMP}/external-fts.sh"
+
+          # leader_host: the host of the etcd leader.
+          leader_host() {
+              local address
+              address=$(on sdw1 "etcdctl --endpoints=${ETCD_CLIENTS} endpoint status -w json" |
+                  python3 -c 'import json, sys
+          for member in json.load(sys.stdin):
+              status = member["Status"]
+              if status["leader"] == status["header"]["member_id"]:
+                  print(member["Endpoint"].split(":")[0])')
+              for host in "${FTS_HOSTS[@]}"; do
+                  [ "${ADDRESS[${host}]}" != "${address}" ] || echo "${host}"
+              done
+          }
+          leader=$(leader_host)
+          [ -n "${leader}" ] || fail "etcd has no leader"
+          first=$(active)
+          echo "leader: ${leader}, active gpfts: ${first}"
+          docker exec "${leader}" pkill -KILL -x etcd
+          # Longer than the lock lasts without renewal, which is 30 seconds.
+          sleep 45
+          holds_lock "${first}" || fail "gpfts on ${first} lost the lock"
+          [ "$(active)" = "${first}" ] || fail "active: $(active), not only ${first}"
+          rounds=$(docker exec "${first}" tail -n 40 "${FTS_LOG}" | awk -F, \
+              -v since="$(docker exec "${first}" date -d '-20 seconds' '+%F %T')" \
+              '$1 >= since && /starting scan/' | wc -l)
+          [ "${rounds}" -ge 1 ] || fail "gpfts on ${first} does not probe anymore"
+          echo "ok: the active gpfts keeps its lock and goes on"
+          start_etcd "${leader}"
+          check_rows 1000
+
+      - name: "Test: the active gpfts is cut off from etcd"
+        shell: bash --noprofile --norc -euo pipefail {0}
+        run: |
+          source "${RUNNER_TEMP}/external-fts.sh"
+
+          wait_for 60 "one gpfts is active" one_active
+          first=$(active)
+          echo "active: ${first}"
+          pid=$(docker exec "${first}" pgrep -xo gpfts)
+          filter "${first}" 2379,2380
+          wait_for 60 "another gpfts is active" other_active "${first}"
+          sleep 15
+          unfilter "${first}"
+          wait_for 60 "all etcd members are healthy" etcd_healthy
+          # Before that, gpfts can wait minutes for its requests to etcd.
+          wait_for 120 "gpfts on ${first} notices that it lost the lock" inactive "${first}" "${pid}"
+          # Long enough for it to try to get the lock again.
+          sleep 15
+          second=$(active)
+          [[ "${second}" =~ ^[a-z0-9]+$ ]] || fail "active after the reconnection: ${second}"
+          echo "ok: only ${second} is active after the reconnection"
+          since=$(docker exec "${second}" grep 'this gpfts holds the FTS lock' "${FTS_LOG}" |
+              tail -n 1 | cut -d, -f1)
+          docker exec "${first}" awk -F, -v since="${since}" '
+              $1 > since && /starting scan|promotion triggered|Already updated/ { print; found = 1 }
+              END { exit found }' "${FTS_LOG}" ||
+              fail "gpfts on ${first} went on after ${second} took over at ${since}"
+          echo "ok: gpfts on ${first} did nothing after ${second} took over"
+          check_rounds
+          check_rows 1000
+
+      - name: "Test: all etcd members hang while a primary is down"
+        shell: bash --noprofile --norc -euo pipefail {0}
+        run: |
+          source "${RUNNER_TEMP}/external-fts.sh"
+
+          for host in "${FTS_HOSTS[@]}"; do
+              docker exec "${host}" pkill -STOP -x etcd
+          done
+          # The lease has 30 seconds.  Stop the primary once nobody can have the lock.
+          sleep 35
+          on sdw1 "pg_ctl stop -m immediate -D /data/primary/gpseg0" > /dev/null
+          sleep 20
+          on sdw2 "psql -p 7000 -d postgres -c 'SELECT 1'" > /dev/null 2>&1 &&
+              fail "the mirror was promoted without the FTS lock"
+          docker exec sdw2 test -f /data/mirror/gpseg0/standby.signal ||
+              fail "the mirror was promoted without the FTS lock"
+          echo "ok: no failover without etcd"
+          for host in "${FTS_HOSTS[@]}"; do
+              docker exec "${host}" pkill -CONT -x etcd
+          done
+          wait_for 120 "the mirror is promoted after etcd is back" is sdw2 \
+              "SELECT hostname FROM gp_segment_configuration WHERE content = 0 AND role = 'p' AND status = 'u'"
+          wait_for 60 "one gpfts is active" one_active
+          check_rounds
+          check_rows 1000
+          recover_segments
+
+      - name: "Test: a segment host is lost"
+        shell: bash --noprofile --norc -euo pipefail {0}
+        run: |
+          source "${RUNNER_TEMP}/external-fts.sh"
+
+          docker kill sdw1 > /dev/null
+          FTS_HOSTS=(cdw scdw)
+          wait_for 180 "all primaries are on sdw2" is 4 \
+              "SELECT count(*) FROM gp_segment_configuration
+               WHERE content >= 0 AND role = 'p' AND status = 'u' AND hostname = 'sdw2'"
+          wait_for 60 "one gpfts is active" one_active
+          query "INSERT INTO t SELECT generate_series(1001, 1100)" || fail "cannot write"
+          check_rows 1100
+          docker start sdw1 > /dev/null
+          start_etcd sdw1
+          start_gpfts sdw1
+          FTS_HOSTS=(cdw scdw sdw1)
+          recover_segments
+          check_rows 1100
+
+      - name: "Test: the coordinator host is lost"
+        shell: bash --noprofile --norc -euo pipefail {0}
+        run: |
+          source "${RUNNER_TEMP}/external-fts.sh"
+
+          restart_gpfts -T 5
+          wait_for 60 "the standby can be promoted" standby_ready
+          # The standby does not respond at first.
+          docker exec scdw bash -c 'kill -STOP "$(head -n 1 /data/coordinator/gpseg-1/postmaster.pid)"'
+          docker kill cdw > /dev/null
+          FTS_HOSTS=(scdw sdw1)
+          coordinator=scdw
+          wait_for 240 "the promotion of the standby failed" promotion_failed
+          docker exec scdw bash -c 'kill -CONT "$(head -n 1 /data/coordinator/gpseg-1/postmaster.pid)"'
+          wait_for 240 "the standby is the coordinator" is scdw \
+              "SELECT hostname FROM gp_segment_configuration WHERE content = -1 AND role = 'p'"
+          wait_for 60 "one gpfts is active" one_active
+          query "INSERT INTO t SELECT generate_series(1101, 1200)" || fail "cannot write"
+          query "CREATE TABLE t2 AS SELECT * FROM t DISTRIBUTED BY (i)" || fail "cannot create a table"
+          check_rows 1200
+          docker start cdw > /dev/null
+          start_etcd cdw
+          start_gpfts cdw
+          FTS_HOSTS=(cdw scdw sdw1)
+          docker exec cdw rm -rf /data/coordinator/gpseg-1
+          on scdw "gpinitstandby -a -s cdw -S /data/coordinator/gpseg-1" > "${LOG_DIR}/gpinitstandby.log" 2>&1 ||
+              { tail -n 30 "${LOG_DIR}/gpinitstandby.log"; fail "gpinitstandby"; }
+          wait_for 120 "the old coordinator host is the standby" is cdw \
+              "SELECT hostname FROM gp_segment_configuration
+               WHERE content = -1 AND role = 'm' AND mode = 's' AND status = 'u'"
+
+      - name: "Test: gpstop and gpstart on the new coordinator"
+        shell: bash --noprofile --norc -euo pipefail {0}
+        run: |
+          source "${RUNNER_TEMP}/external-fts.sh"
+
+          coordinator=scdw
+          on scdw "gpstop -a -M fast" > "${LOG_DIR}/gpstop.log" 2>&1 ||
+              { tail -n 30 "${LOG_DIR}/gpstop.log"; fail "gpstop"; }
+          # gpfts must not take the shutdown for a failure.
+          awk '/kill all FTS processes successfully/ { stopped = 1 }
+               /Commencing Coordinator instance shutdown/ { ok = stopped }
+               END { exit !ok }' "${LOG_DIR}/gpstop.log" ||
+              fail "gpstop stopped the coordinator before gpfts"
+          for host in "${FTS_HOSTS[@]}"; do
+              not_running "${host}" gpfts || fail "gpstop left gpfts on ${host} running"
+          done
+          on scdw "gpstart -a" > "${LOG_DIR}/gpstart.log" 2>&1 ||
+              { tail -n 30 "${LOG_DIR}/gpstart.log"; fail "gpstart"; }
+          wait_for 60 "one gpfts is active" one_active
+          check_rows 1200
+          wait_for 120 "the segments have their preferred roles" segments_balanced
+          show_segments
+
+      # Without a coordinator, gpfts may only store the failover of a primary whose
+      # mirror was promoted: gpstart starts gpfts last, so nothing would promote
+      # the other mirrors.
+      - name: "Test: the whole database is lost, but not gpfts"
+        shell: bash --noprofile --norc -euo pipefail {0}
+        run: |
+          source "${RUNNER_TEMP}/external-fts.sh"
+
+          coordinator=scdw
+          restart_gpfts -T 5
+          wait_for 120 "the standby is in sync" is cdw \
+              "SELECT hostname FROM gp_segment_configuration
+               WHERE content = -1 AND role = 'm' AND mode = 's' AND status = 'u'"
+          wait_for 120 "the segments are in sync" segments_in_sync
+          config() { on sdw1 "gpfts -F /tmp/cbdb_etcd.conf -d /tmp/fts/tools -W 2"; }
+          on sdw1 "mkdir -p /tmp/fts/tools"
+          first=$(active)
+
+          # lose NAME COMMAND: gpfts sees all that COMMAND does at the same time.  Wait
+          # until it has finished a round that began after that, and noticed it.
+          lose() {
+              local lines
+              docker exec "${first}" pkill -STOP -x gpfts
+              lines=$(docker exec "${first}" cat "${FTS_LOG}" | wc -l)
+              "$2"
+              resume_gpfts "${first}"
+              round_finished() {
+                  docker exec "${first}" tail -n "+$((lines + 1))" "${FTS_LOG}" |
+                      awk '/starting scan/ { rounds++; if (noticed) finished = 1 }
+                           rounds && /retries exhausted \(content=-1,/ { noticed = 1 }
+                           END { exit !finished }'
+              }
+              wait_for 180 "gpfts noticed the loss of $1" round_finished
+              config > "${LOG_DIR}/config-$1"
+              cat "${LOG_DIR}/config-$1"
+          }
+
+          coordinators_and_primary() {
+              docker exec cdw pkill -KILL -x postgres
+              docker exec scdw pkill -KILL -x postgres
+              on sdw1 "pg_ctl stop -m immediate -D /data/primary/gpseg0" > /dev/null
+          }
+
+          segments() {
+              docker exec sdw1 pkill -KILL -x postgres
+              docker exec sdw2 pkill -KILL -x postgres
+          }
+
+          config > "${LOG_DIR}/config-before"
+          lose coordinators coordinators_and_primary
+          # Fields: dbid, content, role, preferred role.
+          diff <(awk '$2 != 0' "${LOG_DIR}/config-before") <(awk '$2 != 0' "${LOG_DIR}/config-coordinators") ||
+              fail "gpfts changed the entries of other segments"
+          awk '$2 == 0 && $3 == "p" && $4 == "m" { found = 1 } END { exit !found }' "${LOG_DIR}/config-coordinators" ||
+              fail "gpfts did not store the failover of content 0"
+          echo "ok: only the failover of content 0 is stored"
+
+          lose everything segments
+          # The new primary of content 0 has no mirror in sync, so gpfts may mark it
+          # down (field 6).
+          diff <(awk '$2 == 0 { $6 = "" } 1' "${LOG_DIR}/config-coordinators") \
+              <(awk '$2 == 0 { $6 = "" } 1' "${LOG_DIR}/config-everything") ||
+              fail "gpfts changed the segment configuration"
+          echo "ok: no other failover is stored"
+
+          # All probes fail now.  gpfts must sleep between the retries.
+          cpu_ticks() {
+              docker exec "${first}" bash -c \
+                  'cat /proc/$(pgrep -xo gpfts)/stat' | awk '{ print $14 + $15 }'
+          }
+          retries() { docker exec "${first}" grep -c "retrying attempt" "${FTS_LOG}"; }
+          ticks=$(cpu_ticks) retried=$(retries)
+          sleep 20
+          ticks=$(($(cpu_ticks) - ticks)) retried=$(($(retries) - retried))
+          echo "gpfts: ${retried} retries in 20 seconds, ${ticks} ticks (1/100 s) of CPU time"
+          [ "${retried}" -gt 0 ] || fail "gpfts did not retry a probe"
+          [ "${ticks}" -lt 100 ] || fail "gpfts uses too much CPU time"
+          echo "ok: gpfts uses little CPU time while all probes fail"
+
+          for host in "${FTS_HOSTS[@]}"; do
+              docker exec "${host}" pkill -x gpfts
+          done
+          on scdw "gpstart -a" > "${LOG_DIR}/gpstart-lost.log" 2>&1 ||
+              { tail -n 30 "${LOG_DIR}/gpstart-lost.log"; fail "gpstart"; }
+          wait_for 60 "one gpfts is active" one_active
+          check_rows 1200
+          recover_segments
+
+      - name: "Test: the coordinator hangs while a primary is down"
+        shell: bash --noprofile --norc -euo pipefail {0}
+        run: |
+          source "${RUNNER_TEMP}/external-fts.sh"
+
+          coordinator=scdw
+          # With a short probe interval, unlike gpstart.  A short probe timeout does
+          # not shorten the time to wait for the coordinator to store a change.
+          restart_gpfts -T 5
+          wait_for 120 "the standby is in sync" is cdw \
+              "SELECT hostname FROM gp_segment_configuration
+               WHERE content = -1 AND role = 'm' AND mode = 's' AND status = 'u'"
+          wait_for 60 "the standby can be promoted" standby_ready
+          first=$(active)
+          lines=$(docker exec "${first}" cat "${FTS_LOG}" | wc -l)
+          # gpfts must see both failures in the same round.
+          docker exec "${first}" pkill -STOP -x gpfts
+          # The kernel still accepts connections, but nobody answers.
+          docker exec scdw bash -c 'kill -STOP "$(head -n 1 /data/coordinator/gpseg-1/postmaster.pid)"'
+          on sdw1 "pg_ctl stop -m immediate -D /data/primary/gpseg0" > /dev/null
+          resume_gpfts "${first}"
+          coordinator=cdw
+          wait_for 300 "the standby is the coordinator" is cdw \
+              "SELECT hostname FROM gp_segment_configuration WHERE content = -1 AND role = 'p'"
+          wait_for 60 "the mirror is promoted" is sdw2 \
+              "SELECT hostname FROM gp_segment_configuration WHERE content = 0 AND role = 'p' AND status = 'u'"
+          docker exec "${first}" tail -n "+$((lines + 1))" "${FTS_LOG}" > "${LOG_DIR}/hang.log"
+          grep -E 'fail to update segment.*timeout expired' "${LOG_DIR}/hang.log" ||
+              fail "gpfts did not wait for the coordinator, so this tested nothing"
+          [ "$(active)" = "${first}" ] || fail "active: $(active), not ${first}"
+          echo "ok: gpfts on ${first} did not hang"
+          check_rows 1200
+
+      - name: Collect the logs
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          source "${RUNNER_TEMP}/external-fts.sh"
+          for host in "${HOSTS[@]}"; do
+              mkdir -p "${LOG_DIR}/${host}"
+              # docker cp also reads the files of a stopped container.
+              for path in /tmp/fts/log /tmp/etcd.log /home/gpadmin/gpAdminLogs \
+                          /data/coordinator/gpseg-1/log; do
+                  docker cp "${host}:${path}" "${LOG_DIR}/${host}/" > /dev/null 2>&1 || true
+              done
+          done
+
+      # upload-artifact rejects names with a colon, such as
+      # gpsegstart.py_sdw1:gpadmin_20261223.log.
+      - name: Rename the logs
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          mkdir -p multihost-logs
+          find multihost-logs -depth -name '*:*' | while read -r path; do
+              name=${path##*/}
+              mv "${path}" "${path%/*}/${name//:/_}"
+          done
+
+      - name: Upload logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: external-fts-multihost-logs
+          path: multihost-logs/
+          retention-days: ${{ env.LOG_RETENTION_DAYS }}
+          if-no-files-found: ignore

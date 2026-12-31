@@ -241,6 +241,31 @@ class GpStop(GpTestCase):
 
         self.assertIn("Successfully shutdown 4 of 8 segment instances ", log_messages)
 
+    def _run_and_record_order(self, args):
+        sys.argv = ["gpstop", "-a"] + args
+        parser = self.subject.GpStop.createParser()
+        options, args = parser.parse_args()
+        with patch('gpstop.is_external_fts', return_value=True):
+            gpstop = self.subject.GpStop.createProgram(options, args)
+
+        order = Mock()
+        for name in ('_clean_fts', '_stop_coordinator', '_stop_standby', '_stop_segments', '_clean_etcd'):
+            setattr(gpstop, name, getattr(order, name))
+        gpstop.run()
+        return [c[0] for c in order.mock_calls]
+
+    def test_external_fts_is_stopped_before_the_database(self):
+        self.assertEqual(['_clean_fts', '_stop_coordinator', '_stop_standby', '_stop_segments'],
+                         self._run_and_record_order([]))
+
+    def test_external_fts_is_stopped_before_the_coordinator(self):
+        self.assertEqual(['_clean_fts', '_stop_coordinator'],
+                         self._run_and_record_order(['-m']))
+
+    def test_external_fts_keeps_running_if_one_host_is_stopped(self):
+        self.assertEqual(['_stop_segments'],
+                         self._run_and_record_order(['--host', 'sdw1', '-E', 'etcd_hosts']))
+
     def test_host_option_segment_in_change_tracking_mode_fails(self):
         sys.argv = ["gpstop", "-a", "--host", "sdw1"]
         parser = self.subject.GpStop.createParser()

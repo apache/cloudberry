@@ -2034,6 +2034,12 @@ CREATE_ETCD() {
             if [ ! -x ${GPHOME}/bin/etcd ];then
                 ERROR_EXIT "[FATAL]: No mgmt executables(etcd) found for Cloudberry installation in ${GPHOME}/bin"
             fi
+            for etcd in ${ETCD_HOST_MACHINE_LIST[*]}
+            do
+                if [ -z "`RESOLVE_HOSTNAME $etcd`" ];then
+                    ERROR_EXIT "[FATAL]: ETCD HOST $etcd has no IPv4 address"
+                fi
+            done
         fi
         local etcd_url=`GENERATE_ETCD_URL 2380`
         local etcd_num=0

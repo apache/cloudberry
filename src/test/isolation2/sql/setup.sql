@@ -230,6 +230,15 @@ create or replace function master() returns setof gp_segment_configuration as $$
 	select * from gp_segment_configuration where role='p' and content=-1; /* in func */
 $$ language sql;
 
+-- Cloudberry: with external FTS, gp_request_fts_probe_scan() does not reach the
+-- prober, but "gpfts -A" runs one round of probes. In other builds "gpfts -A"
+-- does nothing. This runs no query: in a session that has gangs, the first one
+-- after a failover fails.
+create or replace function run_gpfts_probe() returns void as $$
+    import subprocess
+    subprocess.call(['gpfts', '-A', '-D'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+$$ language plpython3u;
+
 create or replace function wait_until_segment_synchronized(segment_number int) returns text as $$
 begin
 	for i in 1..6000 loop
@@ -238,6 +247,7 @@ begin
 		end if; /* in func */
 		perform pg_sleep(0.1); /* in func */
 		perform gp_request_fts_probe_scan(); /* in func */
+		perform run_gpfts_probe(); /* in func */
 	end loop; /* in func */
 	return 'Fail'; /* in func */
 end; /* in func */
@@ -251,6 +261,7 @@ begin
 		end if; /* in func */
 		perform pg_sleep(0.1); /* in func */
 		perform gp_request_fts_probe_scan(); /* in func */
+		perform run_gpfts_probe(); /* in func */
  	end loop; /* in func */
 	return 'Fail'; /* in func */
 end; /* in func */
@@ -448,6 +459,7 @@ begin /* in func */
     i := 0; /* in func */
     loop /* in func */
         perform gp_request_fts_probe_scan(); /* in func */
+        perform run_gpfts_probe(); /* in func */
         if (select count(1) from gp_segment_configuration where role='m' and content=$1 and status='d') = 1 then /* in func */
             return true; /* in func */
         end if; /* in func */

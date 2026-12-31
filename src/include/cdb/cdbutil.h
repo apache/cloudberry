@@ -158,7 +158,7 @@ void writeSegmentConfigsCacheBuff(char * config_buff, int buff_length, int total
 /* segment configurations ops */ 
 void addSegment(GpSegConfigEntry *new_segment_information);
 void delSegment(int16 dbid);
-void rewriteSegments(char *rewrite_string, bool allow_diff_db_counts);
+bool rewriteSegments(char *rewrite_string, bool allow_diff_db_counts);
 void cleanSegments(void);
 void activateStandby(int16 standby_dbid, int16 master_dbid);
 void updateSegmentModeStatus(int16 dbid, char mode, char status);

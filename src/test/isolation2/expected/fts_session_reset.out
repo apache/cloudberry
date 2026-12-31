@@ -45,20 +45,17 @@ ERROR:  gang was lost due to cluster reconfiguration (cdbgang_async.c:98)
 ERROR:  current transaction is aborted, commands ignored until end of transaction block
 1:END;
 END
-1:select pg_sleep(30);
- pg_sleep 
-----------
-          
-(1 row)
+-- Gang creation retries while the promoted mirror finishes recovery, so this
+-- also waits for the promotion before the fault is reset below.
+-- Allow it 120 seconds, the default 10 may not be enough on a slow machine.
+1:set gp_gang_creation_retry_count = 120;
+SET
+1:set gp_gang_creation_retry_timer = 1000;
+SET
 1:select count(*) from test_fts_session_reset;
  count 
 -------
  0     
-(1 row)
-2:select pg_sleep(30);
- pg_sleep 
-----------
-          
 (1 row)
 2:select gp_inject_fault('fts_conn_startup_packet', 'reset', dbid) from gp_segment_configuration where content=0;
  gp_inject_fault 
