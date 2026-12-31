@@ -326,6 +326,64 @@ CPartInfo::PpartinfoWithRemappedKeys(CMemoryPool *mp, CColRefArray *pdrgpcrSrc,
 
 //---------------------------------------------------------------------------
 //	@function:
+//		CPartInfo::PpartinfoWithKeysIncludedIn
+//
+//	@doc:
+//		Return a new part info object with only those consumers whose partition
+//		keys are all included in the given columns
+//
+//---------------------------------------------------------------------------
+CPartInfo *
+CPartInfo::PpartinfoWithKeysIncludedIn(CMemoryPool *mp, CColRefSet *pcrs) const
+{
+	GPOS_ASSERT(nullptr != pcrs);
+
+	CPartInfoEntryArray *pdrgppartentries =
+		GPOS_NEW(mp) CPartInfoEntryArray(mp);
+
+	const ULONG size = m_pdrgppartentries->Size();
+	for (ULONG ul = 0; ul < size; ul++)
+	{
+		CPartInfoEntry *ppartinfoentry = (*m_pdrgppartentries)[ul];
+		CPartKeysArray *pdrgppartkeys = ppartinfoentry->Pdrgppartkeys();
+
+		// each element has the keys of all levels, with equivalent columns
+		CPartKeysArray *pdrgppartkeysIncluded = GPOS_NEW(mp) CPartKeysArray(mp);
+		for (ULONG ulKeys = 0; ulKeys < pdrgppartkeys->Size(); ulKeys++)
+		{
+			CPartKeys *ppartkeys = (*pdrgppartkeys)[ulKeys];
+			BOOL fIncluded = true;
+			for (ULONG ulLevel = 0;
+				 fIncluded && ulLevel < ppartkeys->GetPartitioningLevel();
+				 ulLevel++)
+			{
+				fIncluded = pcrs->FMember(ppartkeys->PcrKey(ulLevel));
+			}
+			if (fIncluded)
+			{
+				ppartkeys->AddRef();
+				pdrgppartkeysIncluded->Append(ppartkeys);
+			}
+		}
+
+		if (0 < pdrgppartkeysIncluded->Size())
+		{
+			ppartinfoentry->MDId()->AddRef();
+			pdrgppartentries->Append(GPOS_NEW(mp) CPartInfoEntry(
+				ppartinfoentry->ScanId(), ppartinfoentry->MDId(),
+				pdrgppartkeysIncluded));
+		}
+		else
+		{
+			pdrgppartkeysIncluded->Release();
+		}
+	}
+
+	return GPOS_NEW(mp) CPartInfo(pdrgppartentries);
+}
+
+//---------------------------------------------------------------------------
+//	@function:
 //		CPartInfo::PpartinfoCombine
 //
 //	@doc:

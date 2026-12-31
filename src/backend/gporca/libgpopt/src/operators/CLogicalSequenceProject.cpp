@@ -18,6 +18,8 @@
 #include "gpopt/base/CDistributionSpecHashed.h"
 #include "gpopt/base/CDistributionSpecSingleton.h"
 #include "gpopt/base/CKeyCollection.h"
+#include "gpopt/base/CPartInfo.h"
+#include "gpopt/base/CUtils.h"
 #include "gpopt/operators/CExpression.h"
 #include "gpopt/operators/CExpressionHandle.h"
 
@@ -304,6 +306,37 @@ CLogicalSequenceProject::DeriveMaxCard(CMemoryPool *,  // mp
 	return exprhdl.DeriveMaxCard(0);
 }
 
+
+//---------------------------------------------------------------------------
+//	@function:
+//		CLogicalSequenceProject::DerivePartitionInfo
+//
+//	@doc:
+//		Derive partition consumer info. Partitions below a window function can
+//		only be pruned if that removes whole PARTITION BY groups, otherwise the
+//		function is computed over an incomplete set of rows. This is the same
+//		rule as in CNormalizer::FPushableThruSeqPrjChild.
+//
+//---------------------------------------------------------------------------
+CPartInfo *
+CLogicalSequenceProject::DerivePartitionInfo(CMemoryPool *mp,
+											 CExpressionHandle &exprhdl) const
+{
+	if (CDistributionSpec::EdtHashed != m_pds->Edt())
+	{
+		return GPOS_NEW(mp) CPartInfo(mp);
+	}
+
+	CPartInfo *part_info_child = PpartinfoDeriveCombine(mp, exprhdl);
+	CColRefSet *pcrsPartCols = CUtils::PcrsExtractColumns(
+		mp, CDistributionSpecHashed::PdsConvert(m_pds)->Pdrgpexpr());
+	CPartInfo *part_info =
+		part_info_child->PpartinfoWithKeysIncludedIn(mp, pcrsPartCols);
+	pcrsPartCols->Release();
+	part_info_child->Release();
+
+	return part_info;
+}
 
 //---------------------------------------------------------------------------
 //	@function:

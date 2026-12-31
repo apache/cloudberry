@@ -154,6 +154,11 @@ public:
 										 CColRefArray *pdrgpcrSrc,
 										 CColRefArray *pdrgpcrDest) const;
 
+	// return a new part info object with only those consumers whose partition
+	// keys are all included in the given columns
+	CPartInfo *PpartinfoWithKeysIncludedIn(CMemoryPool *mp,
+										   CColRefSet *pcrs) const;
+
 	// print
 	IOstream &OsPrint(IOstream &) const;
 

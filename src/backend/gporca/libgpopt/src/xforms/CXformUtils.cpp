@@ -201,12 +201,12 @@ CXformUtils::FInlinableCTE(ULONG ulCTEId)
 	GPOS_ASSERT(nullptr != pexprProducer);
 	CFunctionProp *pfp = pexprProducer->DeriveFunctionProperties();
 
-	CPartInfo *ppartinfoCTEProducer = pexprProducer->DerivePartitionInfo();
-	GPOS_ASSERT(nullptr != ppartinfoCTEProducer);
-
+	// Inlining copies the scans of partitioned tables with their scan id, which
+	// must be unique
 	return IMDFunction::EfsVolatile > pfp->Efs() &&
 		   !pfp->NeedsSingletonExecution() &&
-		   (0 == ppartinfoCTEProducer->UlConsumers() ||
+		   (!CUtils::FHasPartitionedTable(
+				pexprProducer->DeriveTableDescriptor()) ||
 			1 == pcteinfo->UlConsumers(ulCTEId));
 }
 
