@@ -37,6 +37,7 @@ public:
 	static GPOS_RESULT EresUnittest_AppendFormatLarge();
 #ifndef GPOS_Darwin
 	static GPOS_RESULT EresUnittest_AppendFormatInvalidLocale();
+	static GPOS_RESULT EresUnittest_AppendFormatInvalidLocaleRestoresLocale();
 #endif
 };	// class CWStringTest
 }  // namespace gpos
