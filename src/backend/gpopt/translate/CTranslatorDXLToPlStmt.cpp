@@ -159,6 +159,61 @@ CTranslatorDXLToPlStmt::~CTranslatorDXLToPlStmt()
 
 //---------------------------------------------------------------------------
 //	@function:
+//		apply_targetlist_origins
+//
+//	@doc:
+//		Copy resorigtbl and resorigcol from the original query's non-junk
+//		targetlist entries onto the topmost plan node's targetlist, mirroring
+//		PostgreSQL's apply_tlist_labeling(). Bottom-up propagation in
+//		TranslateDXLProjList loses column origins when ORCA folds a false
+//		predicate to a ConstTableGet Result node or passes columns through
+//		operators that rebuild targetlists without preserving origins.
+//
+//---------------------------------------------------------------------------
+static void
+apply_targetlist_origins(List *plan_tlist, List *query_tlist)
+{
+	ListCell *lc_plan = gpdb::ListHead(plan_tlist);
+	ListCell *lc_query = gpdb::ListHead(query_tlist);
+
+	while (nullptr != lc_plan && nullptr != lc_query)
+	{
+		TargetEntry *plan_tle = (TargetEntry *) lfirst(lc_plan);
+		if (plan_tle->resjunk)
+		{
+			lc_plan = lnext(plan_tlist, lc_plan);
+			continue;
+		}
+
+		TargetEntry *query_tle = (TargetEntry *) lfirst(lc_query);
+		if (query_tle->resjunk)
+		{
+			lc_query = lnext(query_tlist, lc_query);
+			continue;
+		}
+
+		plan_tle->resorigtbl = query_tle->resorigtbl;
+		plan_tle->resorigcol = query_tle->resorigcol;
+
+		lc_plan = lnext(plan_tlist, lc_plan);
+		lc_query = lnext(query_tlist, lc_query);
+	}
+
+#ifdef GPOS_DEBUG
+	while (nullptr != lc_plan && ((TargetEntry *) lfirst(lc_plan))->resjunk)
+	{
+		lc_plan = lnext(plan_tlist, lc_plan);
+	}
+	while (nullptr != lc_query && ((TargetEntry *) lfirst(lc_query))->resjunk)
+	{
+		lc_query = lnext(query_tlist, lc_query);
+	}
+	GPOS_ASSERT(nullptr == lc_plan && nullptr == lc_query);
+#endif
+}
+
+//---------------------------------------------------------------------------
+//	@function:
 //		CTranslatorDXLToPlStmt::GetPlannedStmtFromDXL
 //
 //	@doc:
@@ -198,6 +253,11 @@ CTranslatorDXLToPlStmt::GetPlannedStmtFromDXL(const CDXLNode *dxlnode,
 	ctxt_translation_prev_siblings->Release();
 
 	GPOS_ASSERT(nullptr != plan);
+
+	if (CMD_SELECT == m_cmd_type && nullptr != orig_query)
+	{
+		apply_targetlist_origins(plan->targetlist, orig_query->targetList);
+	}
 
 	// collect oids from rtable
 	List *oids_list = NIL;

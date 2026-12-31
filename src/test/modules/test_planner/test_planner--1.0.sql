@@ -6,3 +6,14 @@
 CREATE FUNCTION test_planner() RETURNS VOID
 STRICT
 AS 'MODULE_PATHNAME' LANGUAGE C;
+
+CREATE FUNCTION get_plan_targetlist_origins(query text)
+RETURNS TABLE (
+    resno int2,
+    resname text,
+    resorigtbl regclass,
+    resorigcol int2,
+    plan_gen text
+)
+STRICT
+AS 'MODULE_PATHNAME' LANGUAGE C;
