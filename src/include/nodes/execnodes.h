@@ -2843,8 +2843,8 @@ typedef struct GroupState
 typedef struct AggregateInstrumentation
 {
 	Size		hash_mem_peak;	/* peak hash table memory usage */
-	uint64		hash_disk_used; /* kB of disk space used */
-	int			hash_batches_used;	/* batches used during entire execution */
+	uint64		hash_disk_used; /* peak disk usage in kB across scans */
+	int			hash_batches_used;	/* maximum batches used in any scan */
 } AggregateInstrumentation;
 
 /* ----------------
@@ -2936,17 +2936,20 @@ typedef struct AggState
 											 * for first pass */
 	double		hashentrysize;	/* estimate revised during execution */
 	Size		hash_mem_peak;	/* peak hash table memory usage */
+	Size		hash_mem_wanted;	/* work_mem to avoid spilling */
 	uint64		hash_ngroups_current;	/* number of groups currently in
 										 * memory in all hash tables */
-	uint64		hash_disk_used; /* kB of disk space used */
-	int			hash_batches_used;	/* batches used during entire execution */
+	uint64		hash_disk_used; /* disk usage in kB in this cycle */
+	uint64		hash_disk_peak; /* peak disk usage in kB across cycles */
+	int			hash_batches_used;	/* batches used in this cycle */
+	int			hash_batches_peak;	/* maximum batches used across cycles */
 
 	AggStatePerHash perhash;	/* array of per-hashtable data */
 	AggStatePerGroup *hash_pergroup;	/* grouping set indexed array of
 										 * per-group pointers */
 
 	/* support for evaluation of agg input expressions: */
-#define FIELDNO_AGGSTATE_ALL_PERGROUPS 53
+#define FIELDNO_AGGSTATE_ALL_PERGROUPS 56
 	AggStatePerGroup *all_pergroups;	/* array of first ->pergroups, than
 										 * ->hash_pergroup */
 	ProjectionInfo *combinedproj;	/* projection machinery */
