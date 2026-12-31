@@ -1143,8 +1143,7 @@ SH_STAT(SH_TYPE * tb)
 /*
  * Greenplum specific
  *
- * Collect some statistics about the state of the hashtable. Major code was
- * copied from SH_STAT() with some modifications to keep consistent with GPDB6.
+ * Collect some statistics about the state of the hashtable.
  */
 SH_SCOPE void
 SH_COLL_STAT(SH_TYPE * tb,
@@ -1152,55 +1151,30 @@ SH_COLL_STAT(SH_TYPE * tb,
 			 uint32 * total_chain_length,
 			 uint32 * chain_count)
 {
-	*total_chain_length = 0;
-	*chain_count = 0;
-	uint32 last_dist = 0;
+	SH_ITERATOR	iter;
+	SH_ELEMENT_TYPE *elem;
+	uint32		last_optimal = 0;
+	uint32		length = 0;
+	uint32		count = 0;
 
-	for (int i = 0; i < tb->size; i++)
+	SH_START_ITERATE(tb, &iter);
+	while ((elem = SH_ITERATE(tb, &iter)) != NULL)
 	{
-		uint32		hash;
-		uint32		optimal;
-		uint32		dist;
-		SH_ELEMENT_TYPE *elem;
+		uint32		optimal = SH_INITIAL_BUCKET(tb, SH_ENTRY_HASH(tb, elem));
 
-		elem = &tb->data[i];
-
-		if (elem->status != SH_STATUS_IN_USE)
-			continue;
-
-		hash = SH_ENTRY_HASH(tb, elem);
-		optimal = SH_INITIAL_BUCKET(tb, hash);
-		dist = SH_DISTANCE_FROM_OPTIMAL(tb, optimal, i);
-
-		/*
-		 * Different from SH_STAT(), always calculate chain length from 1 but
-		 * not 0, e.g. when there is only one element in bucket, the length
-		 * is 1.
-		 */
-		dist++;
-
-		/*
-		 * In same chain, dist must be always increasing. If dist < last_dist,
-		 * we must hit a new chain; take the length of old chain into account.
-		 */
-		if (dist < last_dist)
+		if (length == 0 || optimal != last_optimal)
 		{
-			if (last_dist > *max_chain_length)
-				*max_chain_length = last_dist;
-			*total_chain_length += last_dist;
-			(*chain_count)++;
+			count++;
+			length = 0;
+			last_optimal = optimal;
 		}
-		last_dist = dist;
+		length++;
+		if (length > *max_chain_length)
+			*max_chain_length = length;
 	}
 
-	/* Count the last chain. */
-	if (last_dist != 0)
-	{
-		if (last_dist > *max_chain_length)
-			*max_chain_length = last_dist;
-		*total_chain_length += last_dist;
-		(*chain_count)++;
-	}
+	*total_chain_length = tb->members;
+	*chain_count = count;
 }
 
 #endif							/* SH_DEFINE */
@@ -1255,6 +1229,7 @@ SH_COLL_STAT(SH_TYPE * tb,
 #undef SH_ALLOCATE
 #undef SH_FREE
 #undef SH_STAT
+#undef SH_COLL_STAT
 
 /* internal function names */
 #undef SH_COMPUTE_PARAMETERS

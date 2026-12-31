@@ -2,7 +2,7 @@ subdir=src/backend/utils/hash
 top_builddir=../../../../..
 include $(top_builddir)/src/Makefile.global
 
-TARGETS=dynahash
+TARGETS=dynahash simplehash
 
 include $(top_srcdir)/src/backend/mock.mk
 
