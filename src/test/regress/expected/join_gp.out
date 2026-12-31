@@ -3293,10 +3293,11 @@ explain (costs off) select * from repli_t1 where exists ( select 1 from dist_t1 
                ->  Nested Loop
                      Join Filter: (repli_t1.a >= dist_t1.b)
                      ->  Broadcast Motion 1:3  (slice3; segments: 1)
-                           ->  Seq Scan on repli_t1
+                           ->  Result
+                                 ->  Seq Scan on repli_t1
                      ->  Seq Scan on dist_t1
  Optimizer: Postgres-based planner
-(11 rows)
+(12 rows)
 
 select * from repli_t1 where exists ( select 1 from dist_t1 where repli_t1.a >= dist_t1.b);
  a 
@@ -3321,10 +3322,11 @@ where exists (select 1 from dist_t1 as t4 where t3.aVal1 >= t4.b);
                            ->  Nested Loop
                                  Join Filter: (t1.a >= t4.b)
                                  ->  Broadcast Motion 1:3  (slice3; segments: 1)
-                                       ->  Seq Scan on repli_t1 t1
+                                       ->  Result
+                                             ->  Seq Scan on repli_t1 t1
                                  ->  Seq Scan on dist_t1 t4
  Optimizer: Postgres-based planner
-(16 rows)
+(17 rows)
 
 select * from (select t1.a as aVal1, t2.a as aVal2 from repli_t1 as t1 , repli_t1 as t2 where t1.a = t2.a) as t3
 where exists (select 1 from dist_t1 as t4 where t3.aVal1 >= t4.b);
@@ -3346,10 +3348,11 @@ explain (costs off) select * from repli_t1 where exists ( select 1 from dist_t1 
                ->  Nested Loop
                      Join Filter: (repli_t1.a >= dist_t1.b)
                      ->  Broadcast Motion 1:3  (slice3; segments: 1)
-                           ->  Seq Scan on repli_t1
+                           ->  Result
+                                 ->  Seq Scan on repli_t1
                      ->  Seq Scan on dist_t1
  Optimizer: Postgres-based planner
-(11 rows)
+(12 rows)
 
 select * from repli_t1 where exists ( select 1 from dist_t1 where repli_t1.a >= dist_t1.b);
  a 
@@ -3517,10 +3520,11 @@ explain (costs off) select * from repli_t1_pk where exists ( select 1 from dist_
                ->  Nested Loop
                      Join Filter: (repli_t1_pk.a >= dist_t1.b)
                      ->  Broadcast Motion 1:3  (slice3; segments: 1)
-                           ->  Seq Scan on repli_t1_pk
+                           ->  Result
+                                 ->  Seq Scan on repli_t1_pk
                      ->  Seq Scan on dist_t1
  Optimizer: Postgres-based planner
-(11 rows)
+(12 rows)
 
 select * from repli_t1_pk where exists ( select 1 from dist_t1 where repli_t1_pk.a >= dist_t1.b);
  a 
@@ -3541,10 +3545,11 @@ explain (costs off) select * from repli_t1_pk where exists ( select 1 from dist_
                ->  Nested Loop
                      Join Filter: (repli_t1_pk.a >= dist_t1.b)
                      ->  Broadcast Motion 1:3  (slice3; segments: 1)
-                           ->  Seq Scan on repli_t1_pk
+                           ->  Result
+                                 ->  Seq Scan on repli_t1_pk
                      ->  Seq Scan on dist_t1
  Optimizer: Postgres-based planner
-(11 rows)
+(12 rows)
 
 select * from repli_t1_pk where exists ( select 1 from dist_t1 where repli_t1_pk.a >= dist_t1.b);
  a 
@@ -3564,10 +3569,11 @@ explain (costs off) select * from repli_t2_pk where exists ( select 1 from dist_
                ->  Nested Loop
                      Join Filter: (repli_t2_pk.a >= dist_t1.b)
                      ->  Broadcast Motion 1:3  (slice3; segments: 1)
-                           ->  Seq Scan on repli_t2_pk
+                           ->  Result
+                                 ->  Seq Scan on repli_t2_pk
                      ->  Seq Scan on dist_t1
  Optimizer: Postgres-based planner
-(11 rows)
+(12 rows)
 
 select * from repli_t2_pk where exists ( select 1 from dist_t1 where repli_t2_pk.a >= dist_t1.b);
  a 

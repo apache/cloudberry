@@ -555,6 +555,31 @@ select j, (select j) AS "Correlated Field" from t;
 explain (costs off) select j, (select 5) AS "Uncorrelated Field" from t;
 select j, (select 5) AS "Uncorrelated Field" from t;
 
+-- Semi join with a replicated outer table and a non-equality condition.  The
+-- replicated table must be scanned on a segment, it has no data on the
+-- coordinator.
+create table semi_r(a int) distributed replicated;
+create table semi_h(b int) distributed by (b);
+insert into semi_r values (1), (2), (3);
+insert into semi_h values (1), (2);
+analyze semi_r;
+analyze semi_h;
+set optimizer = off;
+explain (costs off)
+select count(*) from semi_r r where exists (select 1 from semi_h h where r.a > h.b);
+select count(*) from semi_r r where exists (select 1 from semi_h h where r.a > h.b);
+-- Same, but with the replicated table on the outer side of the join.  An xid key
+-- can be hashed but not redistributed, so the join runs in a single process.
+create table semi_ro(x xid, c int) distributed replicated;
+create table semi_hi(x xid, d int) distributed by (d);
+insert into semi_ro select i::text::xid, i from generate_series(1, 1000) i;
+insert into semi_hi values ('1', 0), ('2', 0), ('2', 1), ('3', 0);
+analyze semi_ro;
+analyze semi_hi;
+select * from semi_ro r
+where exists (select 1 from semi_hi h where r.x = h.x::text::xid and r.c > h.d);
+reset optimizer;
+
 -- start_ignore
 drop schema rpt cascade;
 -- end_ignore

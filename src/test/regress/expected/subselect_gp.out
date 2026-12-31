@@ -2276,10 +2276,12 @@ select * from dedup_reptab r where r.a in (select t.a/10 from dedup_tab t);
                                        Locus: Replicated
                                        ->  Broadcast Motion 1:3  (slice3; segments: 1)
                                              Locus: Replicated
-                                             ->  Seq Scan on dedup_reptab r
+                                             ->  Result
                                                    Locus: SingleQE
+                                                   ->  Seq Scan on dedup_reptab r
+                                                         Locus: SegmentGeneral
  Optimizer: Postgres query optimizer
-(25 rows)
+(27 rows)
 
 select * from dedup_reptab r where r.a in (select t.a/10 from dedup_tab t);
  a 
