@@ -142,14 +142,15 @@ class CgroupValidationVersionOne(CgroupValidation):
             self.die("can't check component mount hierarchy: \
                      file '/proc/1/cgroup' doesn't exist")
 
-        for line in open(path):
-            line = line.strip()
-            compid, compnames, comppath = line.split(":")
-            if not compnames or '=' in compnames:
-                continue
-            complist = compnames.split(',')
-            if "cpu" in complist and "cpuset" in complist:
-                self.die("can't mount 'cpu' and 'cpuset' on the same hierarchy")
+        with open(path) as f:
+            for line in f:
+                line = line.strip()
+                compid, compnames, comppath = line.split(":")
+                if not compnames or '=' in compnames:
+                    continue
+                complist = compnames.split(',')
+                if "cpu" in complist and "cpuset" in complist:
+                    self.die("can't mount 'cpu' and 'cpuset' on the same hierarchy")
 
     @staticmethod
     def detect_comp_dirs():
