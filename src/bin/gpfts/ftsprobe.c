@@ -281,8 +281,87 @@ ftsConnectStart(fts_segment_info *fts_info)
 static bool
 checkIfConnFailedDueToRecoveryInProgress(PGconn *conn)
 {
-	return strstr(PQerrorMessage(conn), _(POSTMASTER_IN_RECOVERY_MSG))
+	return strstr(PQerrorMessage(conn), POSTMASTER_IN_RECOVERY_MSG)
 			&& strstr(PQerrorMessage(conn),POSTMASTER_AFTER_PROMOTE_STANDBY_IN_RECOVERY_DETAIL_MSG);
+}
+
+/*
+ * Cloudberry: the replay location each primary last reported while it was
+ * restarting, and when that location last moved.  This is kept across probe
+ * cycles, so that a short pause in recovery, such as the end-of-recovery
+ * checkpoint, is not taken for a hung recovery.
+ */
+typedef struct RecoveryProgress
+{
+	struct RecoveryProgress *next;
+	int16		dbid;
+	XLogRecPtr	lsn;			/* last replay location reported */
+	pg_time_t	last_progress;	/* when lsn last moved forward */
+} RecoveryProgress;
+
+static RecoveryProgress *recoveryProgress = NULL;
+
+static RecoveryProgress *
+getRecoveryProgress(int16 dbid, bool *found)
+{
+	RecoveryProgress *progress;
+
+	for (progress = recoveryProgress; progress != NULL; progress = progress->next)
+	{
+		if (progress->dbid == dbid)
+		{
+			*found = true;
+			return progress;
+		}
+	}
+
+	progress = (RecoveryProgress *) palloc0(sizeof(RecoveryProgress));
+	progress->dbid = dbid;
+	progress->next = recoveryProgress;
+	recoveryProgress = progress;
+	*found = false;
+	return progress;
+}
+
+/*
+ * At the end of a probe cycle, keep the progress of the primaries that are
+ * still restarting, and drop the rest, so that an old location is not held
+ * against a later restart.  Keep the primaries in reset too, so that a
+ * primary in rolling panics, whose replay location goes back on each
+ * restart, is still marked down after probe_timeout.
+ */
+static void
+pruneRecoveryProgress(fts_context *context)
+{
+	RecoveryProgress **link = &recoveryProgress;
+
+	while (*link != NULL)
+	{
+		RecoveryProgress *progress = *link;
+		bool		restarting = false;
+		int			i;
+
+		for (i = 0; i < context->num_pairs; i++)
+		{
+			fts_segment_info *fts_info = &context->perSegInfos[i];
+
+			if (PRIMARY_CONFIG(fts_info)->dbid == progress->dbid &&
+				(fts_info->restart_state == PM_IN_RECOVERY_MAKING_PROGRESS ||
+				 fts_info->restart_state == PM_IN_RESETTING))
+			{
+				restarting = true;
+				break;
+			}
+		}
+
+		if (restarting)
+			link = &progress->next;
+		else
+		{
+			*link = progress->next;
+			pfree(progress);
+		}
+	}
 }
 
 /*
@@ -293,16 +372,20 @@ checkIfConnFailedDueToRecoveryInProgress(PGconn *conn)
  * and there's a timeout in postmaster to guard against long wait.
  */
 static void
-checkIfFailedDueToNormalRestart(fts_segment_info *fts_info)
+checkIfFailedDueToNormalRestart(fts_segment_info *fts_info, int probe_timeout)
 {
-	if (strstr(PQerrorMessage(fts_info->conn), _(POSTMASTER_IN_RECOVERY_MSG)) ||
-		strstr(PQerrorMessage(fts_info->conn), _(POSTMASTER_IN_STARTUP_MSG)))
+	if (strstr(PQerrorMessage(fts_info->conn), POSTMASTER_IN_RECOVERY_MSG) ||
+		strstr(PQerrorMessage(fts_info->conn), POSTMASTER_IN_STARTUP_MSG))
 	{
 		XLogRecPtr tmpptr;
 		char *ptr = strstr(PQerrorMessage(fts_info->conn),
-				_(POSTMASTER_IN_RECOVERY_DETAIL_MSG));
+				POSTMASTER_IN_RECOVERY_DETAIL_MSG);
 		uint32		tmp_xlogid;
 		uint32		tmp_xrecoff;
+		RecoveryProgress *progress;
+		bool		found;
+		bool		making_progress;
+		pg_time_t	now;
 
 		if ((ptr == NULL) ||
 		    sscanf(ptr, POSTMASTER_IN_RECOVERY_DETAIL_MSG " %X/%X\n",
@@ -321,14 +404,33 @@ checkIfFailedDueToNormalRestart(fts_segment_info *fts_info)
 
 		/*
 		 * If the xlog record returned from the primary is less than or
-		 * equal to the xlog record we had saved from the last probe
-		 * then we assume that recovery is not making progress. In the
-		 * case of rolling panics on the primary the returned xlog
-		 * location can be less than the recorded xlog location. In
-		 * these cases of rolling panic or recovery hung we want to
-		 * mark the primary as down.
+		 * equal to the xlog record we had saved from an earlier probe,
+		 * recovery has not moved since then. In the case of rolling
+		 * panics on the primary the returned xlog location can be less
+		 * than the recorded xlog location.
+		 *
+		 * Cloudberry: recovery also stops moving the replay location
+		 * while it writes the end-of-recovery checkpoint, which can take
+		 * several seconds.  So only when the location has not moved for
+		 * probe_timeout do we assume that recovery is hung, or the
+		 * primary is in rolling panics, and mark the primary as down.
+		 *
+		 * With --one-round nothing is kept from an earlier run, so the
+		 * retries of that round must last longer than probe_timeout to
+		 * detect a hung recovery.
 		 */
-		if (tmpptr <= fts_info->xlogrecptr)
+		now = (pg_time_t) time(NULL);
+		progress = getRecoveryProgress(PRIMARY_CONFIG(fts_info)->dbid, &found);
+		if (!found || tmpptr > progress->lsn)
+		{
+			progress->lsn = tmpptr;
+			progress->last_progress = now;
+			making_progress = true;
+		}
+		else
+			making_progress = (now - progress->last_progress < probe_timeout);
+
+		if (!making_progress)
 		{
 			fts_info->restart_state = PM_IN_RECOVERY_NOT_MAKING_PROGRESS;
 			cbdb_log_debug("detected segment is in recovery mode and not making progress (content=%d) "
@@ -340,7 +442,6 @@ checkIfFailedDueToNormalRestart(fts_segment_info *fts_info)
 		else
 		{
 			fts_info->restart_state = PM_IN_RECOVERY_MAKING_PROGRESS;
-			fts_info->xlogrecptr = tmpptr;
 
 			cbdb_log_debug("detected segment is in recovery mode replayed (%X/%X) (content=%d) "
 				   "primary dbid=%d, mirror dbid=%d",
@@ -351,7 +452,7 @@ checkIfFailedDueToNormalRestart(fts_segment_info *fts_info)
 				   fts_info->has_mirror_configured ? MIRROR_CONFIG(fts_info)->dbid : -1);
 		}
 	}
-	else if (strstr(PQerrorMessage(fts_info->conn), _(POSTMASTER_IN_RESET_MSG)))
+	else if (strstr(PQerrorMessage(fts_info->conn), POSTMASTER_IN_RESET_MSG))
 	{
 		fts_info->restart_state = PM_IN_RESETTING;
 		cbdb_log_debug("FTS: detected segment is in RESET state (content=%d) "
@@ -445,7 +546,8 @@ ftsConnect(fts_context *context)
 
 						case PGRES_POLLING_FAILED:
 							fts_info->state = nextFailedState(fts_info->state);
-							checkIfFailedDueToNormalRestart(fts_info); 
+							checkIfFailedDueToNormalRestart(fts_info,
+															context->config->probe_timeout);
 							cbdb_log_debug("cannot establish libpq connection "
 								 "(content=%d, dbid=%d): %s, retry_count=%d",
 								 PRIMARY_CONFIG(fts_info)->segindex,
@@ -1290,7 +1392,7 @@ processResponse(fts_context *context)
 				/* If primary is in resetting or making progress in recovery, do not mark it down and promote mirror */
 				if (fts_info->restart_state == PM_IN_RESETTING)
 				{
-					Assert(strstr(PQerrorMessage(fts_info->conn), _(POSTMASTER_IN_RESET_MSG)));
+					Assert(strstr(PQerrorMessage(fts_info->conn), POSTMASTER_IN_RESET_MSG));
 					cbdb_log_debug(
 						 "FTS: detected segment is in resetting mode "
 						 "(content=%d) primary dbid=%d, mirror dbid=%d",
@@ -1301,8 +1403,8 @@ processResponse(fts_context *context)
 				}
 				else if (fts_info->restart_state == PM_IN_RECOVERY_MAKING_PROGRESS)
 				{
-					assert(strstr(PQerrorMessage(fts_info->conn), _(POSTMASTER_IN_RECOVERY_MSG)) ||
-						   strstr(PQerrorMessage(fts_info->conn), _(POSTMASTER_IN_STARTUP_MSG)));
+					assert(strstr(PQerrorMessage(fts_info->conn), POSTMASTER_IN_RECOVERY_MSG) ||
+						   strstr(PQerrorMessage(fts_info->conn), POSTMASTER_IN_STARTUP_MSG));
 					cbdb_log_debug(
 						 "detected segment is in recovery mode and making "
 						 "progress (content=%d) primary dbid=%d, mirror dbid=%d",
@@ -1497,7 +1599,6 @@ FtsWalRepInitProbeContext(CdbComponentDatabases *cdbs, fts_context *context, fts
 		else
 			fts_info->state = FTS_PROBE_SEGMENT;
 		fts_info->restart_state = PM_NOT_IN_RESTART;
-		fts_info->xlogrecptr = InvalidXLogRecPtr;
 
 		fts_info->primary_cdbinfo = primary;
 		fts_info->mirror_cdbinfo = mirror;
@@ -1525,7 +1626,6 @@ FtsWalRepInitProbeContext(CdbComponentDatabases *cdbs, fts_context *context, fts
 	else
 		fts_info->state = FTS_PROBE_SEGMENT;
 	fts_info->restart_state = PM_NOT_IN_RESTART;
-	fts_info->xlogrecptr = InvalidXLogRecPtr;
 
 	fts_info->primary_cdbinfo = master;
 	fts_info->mirror_cdbinfo = standby;
@@ -1567,6 +1667,7 @@ FtsWalRepMessageSegments(CdbComponentDatabases *cdbs, fts_config * context_confi
 		}
 	}
 
+	pruneRecoveryProgress(&context);
 	pfree(context.perSegInfos);
 	pfree(PollFds);
 	return is_updated;

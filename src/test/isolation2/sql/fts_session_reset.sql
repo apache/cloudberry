@@ -23,9 +23,12 @@ create table test_fts_session_reset(c1 int);
 1:insert into test_fts_session_reset select * from generate_series(21,40);
 1:select count(*) from test_fts_session_reset;
 1:END;
-1:select pg_sleep(30);
+-- Gang creation retries while the promoted mirror finishes recovery, so this
+-- also waits for the promotion before the fault is reset below.
+-- Allow it 120 seconds, the default 10 may not be enough on a slow machine.
+1:set gp_gang_creation_retry_count = 120;
+1:set gp_gang_creation_retry_timer = 1000;
 1:select count(*) from test_fts_session_reset;
-2:select pg_sleep(30);
 2:select gp_inject_fault('fts_conn_startup_packet', 'reset', dbid) from gp_segment_configuration where content=0;
 1q:
 2q:
