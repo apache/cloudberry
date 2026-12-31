@@ -2316,10 +2316,12 @@ lookup_hash_entries(AggState *aggstate)
 			TupleTableSlot *slot = aggstate->tmpcontext->ecxt_outertuple;
 
 			if (spill->partitions == NULL)
+			{
 				hashagg_spill_init(aggstate, spill, aggstate->hash_tapeset, 0,
 								   perhash->aggnode->numGroups,
 								   aggstate->hashentrysize);
-			perhash->num_spill_parts += spill->npartitions;
+				perhash->num_spill_parts += spill->npartitions;
+			}
 
 			hashagg_spill_tuple(aggstate, spill, slot, hash);
 			pergroup[setno] = NULL;
