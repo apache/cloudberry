@@ -8,6 +8,9 @@ import mock
 
 from gppylib.commands.base import Command, ExecutionError, WorkerPool, \
                                   join_and_indicate_progress
+from gppylib.commands.base import OperationWorkerPool
+from gppylib.operations import Operation
+from gppylib.operations.utils import ParallelOperation
 
 class WorkerPoolTest(unittest.TestCase):
     def setUp(self):
@@ -307,3 +310,41 @@ class WorkerPoolTest(unittest.TestCase):
             # Every written dot should be followed by a flush().
             if call == mock.call.write('.'):
                 self.assertEqual(stdout.mock_calls[i + 1], mock.call.flush())
+
+
+class _ReturnOperation(Operation):
+    def __init__(self, value):
+        super(_ReturnOperation, self).__init__()
+        self.value = value
+
+    def execute(self):
+        return self.value
+
+
+class OperationWorkerPoolTest(unittest.TestCase):
+    """
+    Cloudberry: OperationWorkerPool once passed its operations to WorkerPool
+    as the second positional argument, which is should_stop, not items.  No
+    operation was queued, so ParallelOperation silently ran nothing.  gpexpand
+    then logged "'SyncPackages' object has no attribute 'ret'".
+    """
+
+    def test_pool_runs_all_operations(self):
+        operations = [_ReturnOperation(i) for i in range(3)]
+        pool = OperationWorkerPool(numWorkers=2, operations=operations)
+        try:
+            pool.join()
+            self.assertFalse(pool.should_stop)
+            self.assertEqual(pool.assigned, 3)
+            self.assertEqual(pool.completed, 3)
+        finally:
+            pool.haltWork()
+            pool.joinWorkers()
+
+        self.assertEqual([op.get_ret() for op in operations], [0, 1, 2])
+
+    def test_parallel_operation_runs_all_operations(self):
+        operations = [_ReturnOperation(i) for i in range(3)]
+        ParallelOperation(operations, 2).run()
+
+        self.assertEqual([op.get_ret() for op in operations], [0, 1, 2])
