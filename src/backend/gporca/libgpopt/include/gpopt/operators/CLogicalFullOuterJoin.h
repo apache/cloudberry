@@ -77,6 +77,10 @@ public:
 	CMaxCard DeriveMaxCard(CMemoryPool *mp,
 						   CExpressionHandle &exprhdl) const override;
 
+	// derive key collections
+	CKeyCollection *DeriveKeyCollection(
+		CMemoryPool *mp, CExpressionHandle &exprhdl) const override;
+
 	// derive constraint property
 	CPropConstraint *
 	DerivePropertyConstraint(CMemoryPool *mp,

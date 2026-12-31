@@ -23,6 +23,8 @@
 #include "gpopt/operators/CExpressionHandle.h"
 #include "gpopt/operators/CLogical.h"
 #include "gpopt/operators/CLogicalDynamicGet.h"
+#include "gpopt/operators/CLogicalIndexApply.h"
+#include "gpopt/operators/CLogicalNAryJoin.h"
 
 using namespace gpopt;
 
@@ -452,6 +454,31 @@ CDrvdPropRelational::GetFunctionalDependencies() const
 	return m_pdrgpfd;
 }
 
+// does the operator add rows in which all columns of the given child are NULL?
+static BOOL
+FNullExtendedChild(COperator *pop, ULONG child_index)
+{
+	switch (pop->Eopid())
+	{
+		case COperator::EopLogicalFullOuterJoin:
+			return true;
+		case COperator::EopLogicalRightOuterJoin:
+			return 0 == child_index;
+		case COperator::EopLogicalLeftOuterJoin:
+		case COperator::EopLogicalLeftOuterApply:
+		case COperator::EopLogicalLeftOuterCorrelatedApply:
+			return 1 == child_index;
+		case COperator::EopLogicalIndexApply:
+			return 1 == child_index &&
+				   CLogicalIndexApply::PopConvert(pop)->FouterJoin();
+		case COperator::EopLogicalNAryJoin:
+			return !CLogicalNAryJoin::PopConvert(pop)->IsInnerJoinChild(
+				child_index);
+		default:
+			return false;
+	}
+}
+
 CFunctionalDependencyArray *
 CDrvdPropRelational::DeriveFunctionalDependencies(CExpressionHandle &exprhdl)
 {
@@ -461,14 +488,31 @@ CDrvdPropRelational::DeriveFunctionalDependencies(CExpressionHandle &exprhdl)
 			GPOS_NEW(m_mp) CFunctionalDependencyArray(m_mp);
 		const ULONG arity = exprhdl.Arity();
 
+		// an FD that holds in one child of a union doesn't hold in its result
+		COperator *pop = exprhdl.Pop();
+		BOOL fUnion = COperator::EopLogicalUnion == pop->Eopid() ||
+					  COperator::EopLogicalUnionAll == pop->Eopid();
+
 		// collect applicable FD's from logical children
 		for (ULONG ul = 0; ul < arity; ul++)
 		{
-			if (!exprhdl.FScalarChild(ul))
+			if (!fUnion && !exprhdl.FScalarChild(ul))
 			{
 				CFunctionalDependencyArray *pdrgpfdChild =
 					DeriveChildFunctionalDependencies(m_mp, ul, exprhdl);
-				CUtils::AddRefAppend(pdrgpfd, pdrgpfdChild);
+				BOOL fNullExtended = FNullExtendedChild(pop, ul);
+				for (ULONG ulFd = 0; ulFd < pdrgpfdChild->Size(); ulFd++)
+				{
+					// the null-extended rows of an outer join may have the same
+					// key as a row of the child, unless the key can't be NULL
+					CFunctionalDependency *pfd = (*pdrgpfdChild)[ulFd];
+					if (!fNullExtended || !pfd->PcrsKey()->IsDisjoint(
+											  exprhdl.DeriveNotNullColumns(ul)))
+					{
+						pfd->AddRef();
+						pdrgpfd->Append(pfd);
+					}
+				}
 				pdrgpfdChild->Release();
 			}
 		}
