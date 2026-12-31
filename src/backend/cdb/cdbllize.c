@@ -1182,6 +1182,22 @@ cdbllize_build_slice_table(PlannerInfo *root, Plan *top_plan,
 	top_slice->parentIndex = -1;
 	cxt.slices = list_make1(top_slice);
 
+	if ((top_slice->gangType == GANGTYPE_PRIMARY_WRITER ||
+		 top_slice->gangType == GANGTYPE_PRIMARY_READER) &&
+		top_slice->directDispatch.isDirectDispatch &&
+		top_slice->directDispatch.contentIds == NIL)
+	{
+		/*
+		 * Direct dispatch, but we've already determined that there will be
+		 * no match on any segment. For example, an int4 distribution key is
+		 * compared with a constant that is out of the int4 range. The slice
+		 * still needs a segment to run on, and it doesn't matter which one.
+		 * The slices below a Motion get the same treatment in
+		 * build_slice_table_walker().
+		 */
+		top_slice->directDispatch.contentIds = list_make1_int(0);
+	}
+
 	cxt.currentSliceIndex = 0;
 
 	/*
