@@ -2172,6 +2172,69 @@ commit;
 ERROR:  duplicate key value violates unique constraint "t3_pkey"  (seg1 127.0.0.1:7003 pid=86457)
 DETAIL:  Key (a, b)=(1, 1) already exists.
 drop table  t1, t2, t3, t4, t5, t6;
+-- Cloudberry: CURRENT_USER and friends are folded to constants before dispatch.
+-- The constant must keep the "C" collation of type name, or grouping and
+-- sorting on it fails with "could not determine which collation to use".
+create table svf_collation (id int, n name) distributed by (id);
+insert into svf_collation select i, 'n' || i from generate_series(1, 30) i;
+select distinct current_schema from svf_collation;
+ current_schema 
+----------------
+ bfv_aggregate
+(1 row)
+
+select current_schema, count(*) from svf_collation group by current_schema;
+ current_schema | count 
+----------------+-------
+ bfv_aggregate  |    30
+(1 row)
+
+-- The other variants depend on the environment, so do not print them.
+select u = current_user as matches from (select distinct current_user as u from svf_collation) s;
+ matches 
+---------
+ t
+(1 row)
+
+select count(*) from (
+  select current_user, session_user, user, current_role, current_catalog, current_schema
+  from svf_collation group by 1, 2, 3, 4, 5, 6) s;
+ count 
+-------
+     1
+(1 row)
+
+select count(distinct current_user) from svf_collation;
+ count 
+-------
+     1
+(1 row)
+
+select id from svf_collation order by current_user, id limit 3;
+ id 
+----
+  1
+  2
+  3
+(3 rows)
+
+select max(r) from (select row_number() over (partition by current_user order by id) as r from svf_collation) s;
+ max 
+-----
+  30
+(1 row)
+
+-- GPORCA must not reject the constant as having a non-default collation.
+explain (costs off) select * from svf_collation where n = current_schema;
+                   QUERY PLAN                   
+------------------------------------------------
+ Gather Motion 3:1  (slice1; segments: 3)
+   ->  Seq Scan on svf_collation
+         Filter: (n = 'bfv_aggregate'::name)
+ Optimizer: Postgres query optimizer
+(4 rows)
+
+drop table svf_collation;
 -- CLEANUP
 set client_min_messages='warning';
 drop schema bfv_aggregate cascade;
