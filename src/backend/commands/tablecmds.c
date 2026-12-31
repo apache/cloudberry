@@ -6954,9 +6954,18 @@ ATRewriteTables(AlterTableStmt *parsetree, List **wqueue, LOCKMODE lockmode,
 			 * And fire it only once.
 			 */
 			if (parsetree)
+			{
+				/*
+				 * A trigger may abort a nested transaction and clear the
+				 * DDL assignments pending for dispatch.
+				 */
+				List	   *saved_oid_assignments = SaveOidAssignments();
+
 				EventTriggerTableRewrite((Node *) parsetree,
 										 tab->relid,
 										 tab->rewrite);
+				RestoreOidAssignments(saved_oid_assignments);
+			}
 
 			/*
 			 * Create transient table that will receive the modified data.
