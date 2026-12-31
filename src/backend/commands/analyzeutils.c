@@ -10,6 +10,8 @@
  */
 #include "postgres.h"
 
+#include <math.h>
+
 #include "access/genam.h"
 #include "access/heapam.h"
 #include "catalog/indexing.h"
@@ -29,6 +31,8 @@
 #include "utils/syscache.h"
 #include "utils/hsearch.h"
 
+/* Below this relative gap, leaf colocation evidence is too weak to use. */
+#define NDV_COLOCATION_MIN_GAP 0.01
 
 typedef struct MCVFreqEntry
 {
@@ -743,58 +747,6 @@ getHistogramMCVTuple(AttStatsSlot * *histSlots, MCVFreqPair **mcvRemaining,
 	}
 }
 
-static bool
-getNdvBySegHeapTuple(AttStatsSlot * *ndvbsSlots, HeapTuple *heaptupleStats, float4 *relTuples, int nParts)
-{
-	bool valid = true;
-
-	for (int i = 0; i < nParts; i++)
-	{
-		if (!HeapTupleIsValid(heaptupleStats[i]))
-		{
-			continue;
-		}
-
-		ndvbsSlots[i] = (AttStatsSlot *) palloc(sizeof(AttStatsSlot));
-		(void) get_attstatsslot(ndvbsSlots[i], heaptupleStats[i],
-			STATISTIC_KIND_NDV_BY_SEGMENTS, InvalidOid, ATTSTATSSLOT_VALUES);
-
-		if (ndvbsSlots[i]->valuetype != FLOAT8OID)
-		{
-			/*
-			 * NDV_BY_SEGMENTS slot not found or has unexpected type.
-			 * Non-empty partitions must have valid NDV_BY_SEGMENTS;
-			 * empty partitions (relTuples == 0) can be skipped.
-			 */
-			if (relTuples[i] > 0)
-			{
-				valid = false;
-				break;
-			}
-			free_attstatsslot(ndvbsSlots[i]);	
-			pfree(ndvbsSlots[i]);
-			ndvbsSlots[i] = NULL;
-			continue;
-		}
-
-		Assert(ndvbsSlots[i]->valuetype == FLOAT8OID);
-
-		if (ndvbsSlots[i]->nvalues != 1)
-		{
-			valid = false;
-			break;
-		}
-
-		/* Non-empty partition with zero NDV is suspicious */
-		if (relTuples[i] > 0 && DatumGetFloat8(ndvbsSlots[i]->values[0]) == 0)
-		{
-			valid = false;
-			break;
-		}
-	}
-	return valid;
-}
-
 /*
  * Initialize heap by inserting the second histogram bound from each partition histogram.
  * Input:
@@ -1357,40 +1309,163 @@ leaf_parts_analyzed(Oid attrelid, Oid relid_exclude, List *va_cols, int elevel)
 }
 
 
+/*
+ * Expected distinct (segment, value) pairs under independent placement.
+ * Treat MCVs separately and use a uniform frequency for the non-null tail.
+ * Keep the same model for roots and leaves when estimating colocation.
+ */
+double
+estimate_ndv_by_segments(double ndistinct, double totalrows, double nullfrac,
+						int numsegments, const float4 *mcvfreqs, int nmcv)
+{
+	double		remaining_rows = Max(0.0, totalrows * (1.0 - nullfrac));
+	double		remaining_distinct = ndistinct;
+	double		estimate = 0;
+	double		log_absent;
+
+	if (!isfinite(ndistinct) || !isfinite(totalrows) || !isfinite(nullfrac) ||
+		ndistinct < 0 || totalrows < 0 || nullfrac < 0 || nullfrac > 1)
+		return NAN;
+	if (ndistinct <= 0 || remaining_rows <= 0)
+		return 0;
+	if (numsegments <= 1)
+		return Min(ndistinct, remaining_rows);
+
+	log_absent = log1p(-1.0 / numsegments);
+	for (int i = 0; i < nmcv && remaining_distinct > 0 && remaining_rows > 0; i++)
+	{
+		double		count;
+
+		if (!isfinite(mcvfreqs[i]) || mcvfreqs[i] < 0 || mcvfreqs[i] > 1)
+			return NAN;
+		count = Min(remaining_rows, totalrows * mcvfreqs[i]);
+		estimate -= numsegments * expm1(count * log_absent);
+		remaining_rows -= count;
+		remaining_distinct -= 1.0;
+	}
+	if (remaining_distinct > 0 && remaining_rows > 0)
+		estimate -= numsegments * remaining_distinct *
+			expm1(remaining_rows / remaining_distinct * log_absent);
+
+	return estimate;
+}
+
+/*
+ * Transfer the leaves' evidence of colocation to the root.  Weight a leaf by
+ * the excess over NDV predicted by independent placement, so singleton and
+ * nearly singleton leaves do not suggest colocation.  A relative gap of 1%
+ * also avoids amplifying small discrepancies between estimated statistics;
+ * this is a heuristic guard, not a statistical confidence interval.
+ *
+ * The caller has already validated the leaf NDV slots and root bounds.  The
+ * summaries cannot tell whether a value changes segments between partitions,
+ * or identify a stable subset of segments for each value.  This interpolation
+ * deliberately trades that accuracy for avoiding another inherited sample.
+ */
+double
+estimate_leaf_partition_colocation(int nParts, HeapTuple *heaptupleStats,
+								   float4 *relTuples, int numsegments)
+{
+	double		observed_excess = 0;
+	double		expected_excess = 0;
+
+	for (int i = 0; i < nParts; i++)
+	{
+		Form_pg_statistic stat;
+		AttStatsSlot slot;
+		double		ndistinct;
+		double		expected;
+		double		observed;
+		double		gap;
+
+		CHECK_FOR_INTERRUPTS();
+		if (relTuples[i] == 0)
+			continue;
+		stat = (Form_pg_statistic) GETSTRUCT(heaptupleStats[i]);
+		if (stat->stanullfrac == 1 && stat->stadistinct == 0)
+			continue;
+		ndistinct = stat->stadistinct < 0 ?
+			-stat->stadistinct * relTuples[i] : stat->stadistinct;
+
+		(void) get_attstatsslot(&slot, heaptupleStats[i], STATISTIC_KIND_MCV,
+							  InvalidOid, ATTSTATSSLOT_NUMBERS);
+		expected = estimate_ndv_by_segments(ndistinct, relTuples[i],
+											stat->stanullfrac, numsegments,
+											slot.numbers, slot.nnumbers);
+		free_attstatsslot(&slot);
+		if (!isfinite(expected))
+			return 1.0;
+		gap = expected - ndistinct;
+		if (gap <= Max(1.0, NDV_COLOCATION_MIN_GAP * ndistinct))
+			continue;
+
+		(void) get_attstatsslot(&slot, heaptupleStats[i],
+							  STATISTIC_KIND_NDV_BY_SEGMENTS, InvalidOid,
+							  ATTSTATSSLOT_VALUES);
+		observed = DatumGetFloat8(slot.values[0]);
+		free_attstatsslot(&slot);
+		observed_excess += Max(0.0, observed - ndistinct);
+		expected_excess += gap;
+	}
+
+	/* No evidence of colocation: retain the root frequency estimate. */
+	return expected_excess > 0 ?
+		Min(1.0, observed_excess / expected_excess) : 1.0;
+}
+
+/*
+ * Bound the root's distinct (segment, value) pairs using the leaf statistics.
+ * A missing slot on a non-null, non-empty leaf makes all three aggregates
+ * unusable.  Empty and all-null leaves contribute zero, even if they retain
+ * an old NDV_BY_SEGMENTS slot.
+ */
 bool
 aggregate_leaf_partition_ndvbs(int nParts,
 							   HeapTuple *heaptupleStats,
 							   float4 *relTuples,
-							   float8 *result,
+							   float8 *sum, float8 *maximum,
 							   float8 *ndistinct_sum)
 {
-	bool valid;
 	Assert(nParts > 0);
-	Assert(result);
-	Assert(ndistinct_sum);
+	*sum = *maximum = *ndistinct_sum = 0;
 
-	AttStatsSlot **ndvbsSlots = (AttStatsSlot **) palloc0((nParts) * sizeof(AttStatsSlot *));
-	valid = getNdvBySegHeapTuple(ndvbsSlots, heaptupleStats, relTuples, nParts);
-	if (valid) {
-		for (int i = 0; i < nParts; i++)
+	for (int i = 0; i < nParts; i++)
+	{
+		Form_pg_statistic stat;
+		AttStatsSlot slot;
+		double		ndvbs;
+		double		ndistinct;
+
+		if (relTuples[i] == 0)
+			continue;
+		if (!isfinite(relTuples[i]) || relTuples[i] < 0 ||
+			!HeapTupleIsValid(heaptupleStats[i]))
+			return false;
+
+		stat = (Form_pg_statistic) GETSTRUCT(heaptupleStats[i]);
+		if (stat->stanullfrac == 1 && stat->stadistinct == 0)
+			continue;
+
+		(void) get_attstatsslot(&slot, heaptupleStats[i],
+							  STATISTIC_KIND_NDV_BY_SEGMENTS, InvalidOid,
+							  ATTSTATSSLOT_VALUES);
+		if (slot.valuetype != FLOAT8OID || slot.nvalues != 1)
 		{
-			if (ndvbsSlots[i]) {
-				Form_pg_statistic stat;
-
-				*result += DatumGetFloat8(ndvbsSlots[i]->values[0]);
-
-				/*
-				 * Sum the leaves' own ndistinct as well.  Both sums are over
-				 * the same leaves and on the same (absolute) scale, so their
-				 * ratio tells how many segments a distinct value of this
-				 * column sits on, on average.  See merge_leaf_stats().
-				 */
-				stat = (Form_pg_statistic) GETSTRUCT(heaptupleStats[i]);
-				*ndistinct_sum += stat->stadistinct < 0 ?
-					-stat->stadistinct * relTuples[i] : stat->stadistinct;
-			}
+			free_attstatsslot(&slot);
+			return false;
 		}
+		ndvbs = DatumGetFloat8(slot.values[0]);
+		free_attstatsslot(&slot);
+		ndistinct = stat->stadistinct < 0 ?
+			-stat->stadistinct * relTuples[i] : stat->stadistinct;
+		if (!isfinite(ndvbs) || ndvbs <= 0 ||
+			!isfinite(ndistinct) || ndistinct <= 0)
+			return false;
+
+		*sum += ndvbs;
+		*maximum = Max(*maximum, ndvbs);
+		*ndistinct_sum += ndistinct;
 	}
 
-	return valid;
+	return true;
 }
