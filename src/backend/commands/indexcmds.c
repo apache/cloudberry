@@ -157,10 +157,12 @@ static void reindex_concurrently_create_indexes(MemoryContext oldcontext,
 												int64 *progress_vals);
 static void reindex_concurrently_build_indexes(List *newIndexIds,
 											   List *lockTags,
+											   List *relationLocks,
 											   const int *progress_index,
 											   int64 *progress_vals);
 static void reindex_concurrently_validate_indexes(List *newIndexIds,
 												  List *lockTags,
+												  List *relationLocks,
 												  const int *progress_index,
 												  int64 *progress_vals);
 static void reindex_concurrently_swap_indexes(List *indexIds, List *newIndexIds);
@@ -4432,10 +4434,10 @@ ReindexRelationConcurrently(ReindexStmt *stmt, Oid relationOid, ReindexParams *p
 													progress_vals);
 				break;
 			case REINDEX_CONCURRENTLY_BUILD_INDEX:
-				reindex_concurrently_build_indexes(stmt->newIndexInfo, lockTags, progress_index, progress_vals);
+				reindex_concurrently_build_indexes(stmt->newIndexInfo, lockTags, relationLocks, progress_index, progress_vals);
 				break;
 			case REINDEX_CONCURRENTLY_VALIDATE_INDEX:
-				reindex_concurrently_validate_indexes(stmt->newIndexInfo, lockTags, progress_index, progress_vals);
+				reindex_concurrently_validate_indexes(stmt->newIndexInfo, lockTags, relationLocks, progress_index, progress_vals);
 				break;
 			case REINDEX_CONCURRENTLY_SWAP_INDEX:
 				reindex_concurrently_swap_indexes(stmt->oldIndexInfo, stmt->newIndexInfo);
@@ -4521,7 +4523,7 @@ ReindexRelationConcurrently(ReindexStmt *stmt, Oid relationOid, ReindexParams *p
 	/* Phase 2 of reindex concurrently: build new indexes */
 	StartTransactionCommand();
 	PushActiveSnapshot(GetTransactionSnapshot());
-	reindex_concurrently_build_indexes(newIndexIds, lockTags, progress_index, progress_vals);
+	reindex_concurrently_build_indexes(newIndexIds, lockTags, relationLocks, progress_index, progress_vals);
 
 	if (Gp_role == GP_ROLE_DISPATCH)
 	{
@@ -4541,7 +4543,7 @@ ReindexRelationConcurrently(ReindexStmt *stmt, Oid relationOid, ReindexParams *p
 	 */
 	StartTransactionCommand();
 	PushActiveSnapshot(GetTransactionSnapshot());
-	reindex_concurrently_validate_indexes(newIndexIds, lockTags, progress_index, progress_vals);
+	reindex_concurrently_validate_indexes(newIndexIds, lockTags, relationLocks, progress_index, progress_vals);
 
 	if (Gp_role == GP_ROLE_DISPATCH)
 	{
@@ -4955,6 +4957,7 @@ reindex_concurrently_create_indexes(MemoryContext oldcontext,
 static void
 reindex_concurrently_build_indexes(List	*newIndexIds,
 								   List *lockTags,
+								   List *relationLocks,
 								   const int *progress_index,
 								   int64 *progress_vals)
 {
@@ -5028,6 +5031,7 @@ reindex_concurrently_build_indexes(List	*newIndexIds,
 static void 
 reindex_concurrently_validate_indexes(List *newIndexIds,
 									 List *lockTags,
+									 List *relationLocks,
 									 const int *progress_index,
 									 int64 *progress_vals)
 {
