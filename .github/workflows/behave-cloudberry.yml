@@ -219,6 +219,7 @@ jobs:
                 "gppylib.test.unit.test_unit_gpcheckperf",
                 "gppylib.test.unit.test_unit_gpconfig",
                 "gppylib.test.unit.test_unit_gpdeletesystem",
+                "gppylib.test.unit.test_unit_gpdirtableload",
                 "gppylib.test.unit.test_unit_gpexpand",
                 "gppylib.test.unit.test_unit_gpexpand_status",
                 "gppylib.test.unit.test_unit_gpinitsystem",
