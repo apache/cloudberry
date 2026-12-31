@@ -237,6 +237,7 @@ jobs:
                 "gppylib.test.unit.test_unit_mainUtils",
                 "gppylib.test.unit.test_unit_package",
                 "gppylib.test.unit.test_unit_parseutils",
+                "gppylib.test.unit.test_unit_population_sizes",
                 "gppylib.test.unit.test_unit_rebalance_segment",
                 "gppylib.test.unit.test_unit_recoveryinfo",
                 "gppylib.test.unit.test_unit_repair",
