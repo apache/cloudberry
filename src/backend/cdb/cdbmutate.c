@@ -744,6 +744,153 @@ shareinput_mutator_dag_to_tree(Node *node, PlannerInfo *root, bool fPop)
 	return true;
 }
 
+/*
+ * Working area of unshare_single_auto_shared_scans(): the shared subplans
+ * found so far, how many ShareInputScans scan each of them, and whether the
+ * replacement pass has walked each of them already.
+ */
+typedef struct UnshareContext
+{
+	List	   *shared_plans;
+	List	   *nrefs;
+	List	   *walked;
+} UnshareContext;
+
+static UnshareContext *unshare_ctx = NULL;
+
+static int
+unshare_find_shared_plan(Plan *subplan)
+{
+	ListCell   *lc;
+
+	foreach(lc, unshare_ctx->shared_plans)
+	{
+		if (lfirst(lc) == subplan)
+			return foreach_current_index(lc);
+	}
+	return -1;
+}
+
+static bool
+unshare_count_walker(Node *node, PlannerInfo *root, bool fPop)
+{
+	int			i;
+
+	if (fPop || !IsA(node, ShareInputScan))
+		return true;
+
+	i = unshare_find_shared_plan(((Plan *) node)->lefttree);
+	if (i >= 0)
+	{
+		ListCell   *lc = list_nth_cell(unshare_ctx->nrefs, i);
+
+		lfirst_int(lc)++;
+		/* the shared subplan was walked already */
+		return false;
+	}
+	unshare_ctx->shared_plans = lappend(unshare_ctx->shared_plans,
+										((Plan *) node)->lefttree);
+	unshare_ctx->nrefs = lappend_int(unshare_ctx->nrefs, 1);
+	unshare_ctx->walked = lappend_int(unshare_ctx->walked, false);
+	return true;
+}
+
+static bool
+unshare_replace_walker(Node *node, PlannerInfo *root, bool fPop)
+{
+	SubqueryScan *subqscan;
+	Plan	   *subplan;
+	int			i;
+
+	if (fPop)
+		return true;
+
+	/*
+	 * Until apply_shareinput_dag_to_tree(), all the ShareInputScans of a
+	 * shared subplan point to it. Walk it once, like unshare_count_walker():
+	 * through each of them, nested shared subplans would be walked as many
+	 * times as there are paths to them.
+	 */
+	if (IsA(node, ShareInputScan))
+	{
+		i = unshare_find_shared_plan(((Plan *) node)->lefttree);
+		if (i >= 0)
+		{
+			ListCell   *lc = list_nth_cell(unshare_ctx->walked, i);
+
+			if (lfirst_int(lc))
+				return false;
+			lfirst_int(lc) = true;
+		}
+		return true;
+	}
+
+	if (!IsA(node, SubqueryScan))
+		return true;
+
+	subqscan = (SubqueryScan *) node;
+	if (subqscan->subplan == NULL ||
+		!IsA(subqscan->subplan, ShareInputScan) ||
+		!list_member_ptr(root->glob->share.auto_shared_scans, subqscan->subplan))
+		return true;
+
+	subplan = subqscan->subplan->lefttree;
+	i = unshare_find_shared_plan(subplan);
+	if (i >= 0 && list_nth_int(unshare_ctx->nrefs, i) == 1)
+		subqscan->subplan = subplan;
+	return true;
+}
+
+/*
+ * A CTE reference without quals to push down is shared if another reference
+ * may share it too (see set_cte_pathlist()). But some of them don't make it
+ * into the plan: they are in a different query level, which was planned
+ * separately, or in a UNION ALL branch that turned out to be empty, e.g.
+ * WHERE false. A Shared Scan that is the only one of its CTE would only
+ * materialize it, and keep its unused columns, so scan the CTE plan directly
+ * instead.
+ *
+ * This must be called on the whole plan, the top plan and all the subplans,
+ * as a CTE may be referenced in any of them, before
+ * apply_shareinput_dag_to_tree().
+ */
+void
+unshare_single_auto_shared_scans(PlannerInfo *root, Plan *top_plan)
+{
+	PlannerGlobal *glob = root->glob;
+	UnshareContext ctx = {NIL, NIL, NIL};
+	UnshareContext *save_ctx = unshare_ctx;
+	ListCell   *lp,
+			   *lr;
+	int			pass;
+
+	if (glob->share.auto_shared_scans == NIL)
+		return;
+
+	unshare_ctx = &ctx;
+	for (pass = 0; pass < 2; pass++)
+	{
+		SHAREINPUT_MUTATOR f = (pass == 0) ? unshare_count_walker : unshare_replace_walker;
+
+		forboth(lp, glob->subplans, lr, glob->subroots)
+		{
+			PlannerInfo *subroot = (PlannerInfo *) lfirst(lr);
+
+			glob->share.curr_rtable = subroot->parse->rtable;
+			shareinput_walker(f, (Node *) lfirst(lp), subroot);
+		}
+		glob->share.curr_rtable = root->parse->rtable;
+		shareinput_walker(f, (Node *) top_plan, root);
+	}
+	unshare_ctx = save_ctx;
+
+	list_free(ctx.shared_plans);
+	list_free(ctx.nrefs);
+	list_free(ctx.walked);
+	list_free(glob->share.auto_shared_scans);
+	glob->share.auto_shared_scans = NIL;
+}
+
 Plan *
 apply_shareinput_dag_to_tree(PlannerInfo *root, Plan *plan)
 {

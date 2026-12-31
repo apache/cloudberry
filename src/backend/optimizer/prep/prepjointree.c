@@ -45,8 +45,10 @@
 #include "rewrite/rewriteManip.h"
 #include "cdb/cdbgroup.h"
 #include "cdb/cdbsubselect.h"
+#include "cdb/cdbvars.h"
 
 #include "optimizer/transform.h"
+#include "utils/lsyscache.h"
 
 typedef struct nullingrel_info
 {
@@ -93,6 +95,7 @@ typedef struct reduce_outer_joins_partial_state
 	Relids		unreduced_side; /* relids in its still-nullable side */
 } reduce_outer_joins_partial_state;
 
+static void remove_redundant_in_sublinks(PlannerInfo *root);
 static Node *pull_up_sublinks_jointree_recurse(PlannerInfo *root, Node *jtnode,
 											   Relids *relids);
 static Node *pull_up_sublinks_qual_recurse(PlannerInfo *root, Node *node,
@@ -286,6 +289,306 @@ replace_empty_jointree(Query *parse)
 }
 
 /*
+ * Append the conjuncts of a qual, which needn't be AND-flat yet, to a list.
+ */
+static List *
+append_conjuncts(List *conjuncts, Node *qual)
+{
+	ListCell   *lc;
+
+	check_stack_depth();
+
+	if (qual == NULL)
+		return conjuncts;
+	if (!is_andclause(qual))
+		return lappend(conjuncts, qual);
+	foreach(lc, ((BoolExpr *) qual)->args)
+		conjuncts = append_conjuncts(conjuncts, (Node *) lfirst(lc));
+	return conjuncts;
+}
+
+/*
+ * Collect the relations below a jointree node that aren't on the nullable side
+ * of an outer join within it, and the quals that hold for all rows it produces.
+ */
+static void
+collect_inner_joined_rels(Node *jtnode, Relids *rels, List **quals)
+{
+	check_stack_depth();
+
+	if (jtnode == NULL)
+		return;
+	if (IsA(jtnode, RangeTblRef))
+		*rels = bms_add_member(*rels, ((RangeTblRef *) jtnode)->rtindex);
+	else if (IsA(jtnode, FromExpr))
+	{
+		FromExpr   *f = (FromExpr *) jtnode;
+		ListCell   *lc;
+
+		foreach(lc, f->fromlist)
+			collect_inner_joined_rels((Node *) lfirst(lc), rels, quals);
+		*quals = append_conjuncts(*quals, f->quals);
+	}
+	else if (IsA(jtnode, JoinExpr))
+	{
+		JoinExpr   *j = (JoinExpr *) jtnode;
+
+		if (j->jointype == JOIN_INNER || j->jointype == JOIN_LEFT)
+			collect_inner_joined_rels(j->larg, rels, quals);
+		if (j->jointype == JOIN_INNER || j->jointype == JOIN_RIGHT)
+			collect_inner_joined_rels(j->rarg, rels, quals);
+		if (j->jointype == JOIN_INNER)
+			*quals = append_conjuncts(*quals, j->quals);
+	}
+}
+
+/*
+ * If a query has a single output column that is a plain column of one of its
+ * relations, return that.
+ */
+static Var *
+get_single_output_var(Query *query)
+{
+	Var		   *result = NULL;
+	ListCell   *lc;
+
+	foreach(lc, query->targetList)
+	{
+		TargetEntry *tle = (TargetEntry *) lfirst(lc);
+
+		if (tle->resjunk)
+			continue;
+		if (result != NULL || !IsA(tle->expr, Var))
+			return NULL;
+		result = (Var *) tle->expr;
+	}
+	if (result == NULL || result->varlevelsup != 0 || result->varattno <= 0)
+		return NULL;
+	return result;
+}
+
+/*
+ * If 'node' is "x op ANY (SELECT ...)", i.e. an IN clause with a single column,
+ * return its operator expression, else NULL.
+ */
+static OpExpr *
+get_in_sublink_opexpr(Node *node)
+{
+	SubLink    *sublink = (SubLink *) node;
+	OpExpr	   *op;
+
+	if (!IsA(node, SubLink) || sublink->subLinkType != ANY_SUBLINK ||
+		sublink->testexpr == NULL || !IsA(sublink->testexpr, OpExpr) ||
+		!IsA(sublink->subselect, Query))
+		return NULL;
+	op = (OpExpr *) sublink->testexpr;
+	if (list_length(op->args) != 2 || !IsA(lsecond(op->args), Param) ||
+		((Param *) lsecond(op->args))->paramkind != PARAM_SUBLINK)
+		return NULL;
+	return op;
+}
+
+/*
+ * If the subquery of an IN clause is just "SELECT a FROM cte", return the
+ * column, and the RTE and the CTE it refers to, else NULL.
+ */
+static Var *
+get_in_sublink_cte_column(PlannerInfo *root, SubLink *sublink,
+						  RangeTblEntry **rte_p, CommonTableExpr **cte_p)
+{
+	Query	   *query = (Query *) sublink->subselect;
+	RangeTblEntry *rte;
+	PlannerInfo *cteroot = root;
+	Var		   *var;
+	Index		levelsup;
+	ListCell   *lc;
+
+	if (query->commandType != CMD_SELECT || query->setOperations ||
+		query->cteList || query->hasAggs || query->hasWindowFuncs ||
+		query->hasTargetSRFs || query->groupClause || query->groupingSets ||
+		query->havingQual || query->distinctClause || query->limitCount ||
+		query->limitOffset || query->rowMarks ||
+		query->jointree->quals != NULL ||
+		list_length(query->jointree->fromlist) != 1 ||
+		!IsA(linitial(query->jointree->fromlist), RangeTblRef))
+		return NULL;
+
+	var = get_single_output_var(query);
+	if (var == NULL ||
+		var->varno != ((RangeTblRef *) linitial(query->jointree->fromlist))->rtindex)
+		return NULL;
+
+	rte = rt_fetch(var->varno, query->rtable);
+	if (rte->rtekind != RTE_CTE || rte->self_reference ||
+		rte->ctelevelsup == 0 || rte->securityQuals || rte->tablesample)
+		return NULL;
+
+	/* the levels of the RTE count from the subquery, one below 'root' */
+	for (levelsup = rte->ctelevelsup - 1; levelsup > 0; levelsup--)
+	{
+		cteroot = cteroot->parent_root;
+		if (cteroot == NULL)
+			return NULL;
+	}
+	foreach(lc, cteroot->parse->cteList)
+	{
+		CommonTableExpr *cte = (CommonTableExpr *) lfirst(lc);
+
+		if (strcmp(cte->ctename, rte->ctename) != 0)
+			continue;
+		if (cte->cterecursive || !IsA(cte->ctequery, Query) ||
+			((Query *) cte->ctequery)->commandType != CMD_SELECT ||
+			contain_volatile_functions(cte->ctequery))
+			return NULL;
+		*rte_p = rte;
+		*cte_p = cte;
+		return var;
+	}
+	return NULL;
+}
+
+/*
+ * Is every value that the subquery of an IN clause returns also in column
+ * 'ctevar' of the CTE that 'cterte' refers to?
+ *
+ * That's so if the subquery joins the CTE, and returns that column, or another
+ * one that an operator 'eqop' of the subquery's quals requires to be equal to
+ * it. 'eqop' is the IN clause's own operator, or NULL if it isn't known to be
+ * transitive.
+ */
+static bool
+in_sublink_values_in_cte(SubLink *sublink, OpExpr *eqop,
+						 RangeTblEntry *cterte, Var *ctevar)
+{
+	Query	   *query = (Query *) sublink->subselect;
+	Var		   *outvar;
+	Relids		rels = NULL;
+	List	   *quals = NIL;
+	List	   *candidates;
+	ListCell   *lc;
+
+	if (query->commandType != CMD_SELECT || query->setOperations ||
+		query->groupingSets)
+		return false;
+	outvar = get_single_output_var(query);
+	if (outvar == NULL)
+		return false;
+
+	collect_inner_joined_rels((Node *) query->jointree, &rels, &quals);
+
+	/* the columns known to be equal to the output, which is one itself */
+	candidates = list_make1(outvar);
+	foreach(lc, quals)
+	{
+		OpExpr	   *op = (OpExpr *) lfirst(lc);
+
+		if (eqop == NULL || !IsA(op, OpExpr) || op->opno != eqop->opno ||
+			op->inputcollid != eqop->inputcollid)
+			continue;
+		if (equal(linitial(op->args), outvar))
+			candidates = lappend(candidates, lsecond(op->args));
+		else if (equal(lsecond(op->args), outvar))
+			candidates = lappend(candidates, linitial(op->args));
+	}
+
+	foreach(lc, candidates)
+	{
+		Var		   *var = (Var *) lfirst(lc);
+		RangeTblEntry *rte;
+
+		if (!IsA(var, Var) || var->varlevelsup != 0 ||
+			var->varattno != ctevar->varattno ||
+			!bms_is_member(var->varno, rels))
+			continue;
+		rte = rt_fetch(var->varno, query->rtable);
+		if (rte->rtekind == RTE_CTE && !rte->self_reference &&
+			rte->ctelevelsup == cterte->ctelevelsup &&
+			strcmp(rte->ctename, cterte->ctename) == 0)
+			return true;
+	}
+	return false;
+}
+
+/*
+ * remove_redundant_in_sublinks
+ *		Remove IN clauses that another one of the same WHERE implies.
+ *
+ * In "WHERE x IN (SELECT a FROM cte) AND x IN (SELECT b FROM t, cte WHERE
+ * b = a)", as in TPC-DS Q95, a row that passes the second clause passes the
+ * first one too. Without the first, the query reads the CTE only once, so it
+ * needs neither be computed twice, nor stored to be shared.
+ *
+ * We look only at the top level of WHERE, where it doesn't matter whether a
+ * clause is false or null. 'x' must not be volatile, and it must be compared
+ * with the same operator.
+ */
+static void
+remove_redundant_in_sublinks(PlannerInfo *root)
+{
+	List	   *conjuncts;
+	List	   *keep;
+	ListCell   *lc;
+	ListCell   *lc2;
+
+	conjuncts = append_conjuncts(NIL, root->parse->jointree->quals);
+	if (list_length(conjuncts) < 2)
+		return;
+
+	keep = list_copy(conjuncts);
+	foreach(lc, conjuncts)
+	{
+		Node	   *clause = (Node *) lfirst(lc);
+		OpExpr	   *op = get_in_sublink_opexpr(clause);
+		RangeTblEntry *cterte;
+		CommonTableExpr *cte;
+		Var		   *ctevar;
+		OpExpr	   *eqop = NULL;
+		Oid			lefttype;
+		Oid			righttype;
+
+		if (op == NULL)
+			continue;
+		ctevar = get_in_sublink_cte_column(root, (SubLink *) clause,
+										   &cterte, &cte);
+		if (ctevar == NULL || contain_volatile_functions(linitial(op->args)))
+			continue;
+
+		/*
+		 * Is "x = b AND b = a" enough for "x = a"? It is for the equality
+		 * operator of a btree operator family with a single input type.
+		 */
+		op_input_types(op->opno, &lefttype, &righttype);
+		if (lefttype == righttype && op_mergejoinable(op->opno, lefttype))
+			eqop = op;
+
+		foreach(lc2, keep)
+		{
+			Node	   *other = (Node *) lfirst(lc2);
+			OpExpr	   *otherop;
+
+			if (other == clause)
+				continue;
+			otherop = get_in_sublink_opexpr(other);
+			if (otherop == NULL || !equal(op, otherop) ||
+				!in_sublink_values_in_cte((SubLink *) other, eqop,
+										  cterte, ctevar))
+				continue;
+
+			keep = list_delete_ptr(keep, clause);
+
+			/* the CTE has one reference less, so it may not need sharing */
+			if (cte->cterefcount > 1)
+				cte->cterefcount--;
+			break;
+		}
+	}
+
+	if (list_length(keep) < list_length(conjuncts))
+		root->parse->jointree->quals = list_length(keep) == 1 ?
+			(Node *) linitial(keep) : (Node *) make_andclause(keep);
+}
+
+/*
  * pull_up_sublinks
  *		Attempt to pull up ANY and EXISTS SubLinks to be treated as
  *		semijoins or anti-semijoins.
@@ -318,6 +621,10 @@ pull_up_sublinks(PlannerInfo *root)
 {
 	Node	   *jtnode;
 	Relids		relids;
+
+	/* GPDB: don't make semijoins of IN clauses that others imply */
+	if (gp_enable_redundant_in_removal)
+		remove_redundant_in_sublinks(root);
 
 	/* Begin recursion through the jointree */
 	jtnode = pull_up_sublinks_jointree_recurse(root,

@@ -55,6 +55,7 @@
 #include "partitioning/partprune.h"
 #include "port/pg_bitutils.h"
 #include "rewrite/rewriteManip.h"
+#include "utils/fmgroids.h"
 #include "utils/guc.h"
 #include "utils/lsyscache.h"
 #include "utils/rel.h"
@@ -3370,6 +3371,609 @@ set_tablefunc_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
 }
 
 /*
+ * Can the query stop before reading all the rows of its relations?
+ */
+typedef enum QueryStop
+{
+	QUERY_READS_ALL,			/* no, it reads them all */
+	QUERY_CAN_STOP,				/* yes */
+	QUERY_CAN_STOP_IF_ORDERED	/* only if they come in root->query_pathkeys
+								 * order */
+} QueryStop;
+
+typedef struct
+{
+	PlannerInfo *root;
+	bool		needs_order;	/* does any of them need its input grouped or
+								 * ordered? */
+} window_func_context;
+
+/*
+ * Does a window function in this expression need all the rows of the query
+ * before it can return its first result? If none does, context->needs_order
+ * tells whether any of them needs its input in some order.
+ *
+ * One with a PARTITION BY needs those of a partition at most. Without it, all
+ * the rows are one partition, and it depends on the function, and for an
+ * aggregate or last_value() on where the frame ends: without an ORDER BY, all
+ * the rows are peers, so the default frame has all of them. row_number() and
+ * the like only look at the rows around the current one, or before it.
+ *
+ * An ORDER BY of constants only needs no order. Neither does a PARTITION BY of
+ * constants, but its rows are redistributed to one segment, and all of them
+ * are read, so don't treat it as one that needs no order.
+ */
+static bool
+window_func_reads_all_walker(Node *node, window_func_context *context)
+{
+	if (node == NULL)
+		return false;
+	if (IsA(node, WindowFunc))
+	{
+		PlannerInfo *root = context->root;
+		WindowFunc *wfunc = (WindowFunc *) node;
+		WindowClause *wc = NULL;
+		List	   *order_pathkeys;
+		ListCell   *lc;
+
+		foreach(lc, root->parse->windowClause)
+		{
+			wc = lfirst_node(WindowClause, lc);
+			if (wc->winref == wfunc->winref)
+				break;
+		}
+		if (lc == NULL)			/* shouldn't happen */
+			elog(ERROR, "could not find window clause for winref %u",
+				 wfunc->winref);
+
+		/* window functions can't be nested, so no need to look below */
+		if (wc->partitionClause != NIL)
+		{
+			context->needs_order = true;
+			return false;
+		}
+		order_pathkeys = make_pathkeys_for_sortclauses(root, wc->orderClause,
+													   root->processed_tlist);
+		if (order_pathkeys != NIL)
+			context->needs_order = true;
+
+		/*
+		 * With an ORDER BY and a RANGE or GROUPS frame, the executor looks
+		 * for the last peer of the current row, for any function. If the
+		 * ORDER BY has only constants, that's the last row.
+		 */
+		if (wc->orderClause != NIL && order_pathkeys == NIL &&
+			!(wc->frameOptions & (FRAMEOPTION_ROWS |
+								  FRAMEOPTION_END_UNBOUNDED_FOLLOWING)))
+			return true;
+
+		switch (wfunc->winfnoid)
+		{
+			case F_ROW_NUMBER:
+			case F_RANK_:
+			case F_DENSE_RANK_:
+			case F_LAG_ANYELEMENT:
+			case F_LAG_ANYELEMENT_INT4:
+			case F_LAG_ANYCOMPATIBLE_INT4_ANYCOMPATIBLE:
+			case F_LEAD_ANYELEMENT:
+			case F_LEAD_ANYELEMENT_INT4:
+			case F_LEAD_ANYCOMPATIBLE_INT4_ANYCOMPATIBLE:
+			case F_FIRST_VALUE:
+			case F_NTH_VALUE:
+				return false;
+			case F_LAST_VALUE:
+				break;
+			default:
+				/* percent_rank(), cume_dist() and ntile() count the rows */
+				if (!wfunc->winagg)
+					return true;
+				break;
+		}
+
+		if (wc->frameOptions & FRAMEOPTION_END_UNBOUNDED_FOLLOWING)
+			return true;
+		return wc->orderClause == NIL &&
+			!(wc->frameOptions & FRAMEOPTION_ROWS);
+	}
+	return expression_tree_walker(node, window_func_reads_all_walker,
+								  (void *) context);
+}
+
+/*
+ * With a LIMIT, or as a cursor planned for fast start, only some rows are
+ * fetched (root->tuple_fraction > 0). An aggregate without GROUP BY, or a set
+ * operation, still needs all the rows below it. So do an ORDER BY, GROUP BY,
+ * DISTINCT or window functions, unless the rows come in their order already,
+ * e.g. from an index scan: a Limit above an ordered scan stops it early, with
+ * no Sort in between. That order is root->query_pathkeys, which is set by
+ * now. If it is not the one of the ORDER BY, e.g. with GROUP BY a ORDER BY
+ * count(*), the rows are sorted once more after the grouping, which needs
+ * them all.
+ *
+ * An ORDER BY of constants only, e.g. ORDER BY (1 + 1), has no pathkeys and
+ * needs no Sort, so it doesn't keep the query from stopping early. That's not
+ * so for GROUP BY and DISTINCT: they read all the rows of the one group.
+ *
+ * Window functions over an empty OVER () need no order either, but some of
+ * them, e.g. count(*), need all the rows for their first result.
+ */
+static QueryStop
+query_can_stop_early(PlannerInfo *root)
+{
+	Query	   *parse = root->parse;
+	bool		window_order = false;
+
+	if (root->tuple_fraction <= 0.0)
+		return QUERY_READS_ALL;
+	if (((parse->hasAggs || parse->havingQual) &&
+		 parse->groupClause == NIL && parse->groupingSets == NIL) ||
+		parse->setOperations)
+		return QUERY_READS_ALL;
+	if (parse->hasWindowFuncs)
+	{
+		window_func_context context;
+
+		context.root = root;
+		context.needs_order = false;
+		if (window_func_reads_all_walker((Node *) root->processed_tlist,
+										 &context))
+			return QUERY_READS_ALL;
+		window_order = context.needs_order;
+	}
+	if (root->sort_pathkeys == NIL && parse->groupClause == NIL &&
+		parse->groupingSets == NIL && parse->distinctClause == NIL &&
+		!window_order)
+		return QUERY_CAN_STOP;
+	if (root->query_pathkeys == NIL ||
+		!pathkeys_contained_in(root->sort_pathkeys, root->query_pathkeys))
+		return QUERY_READS_ALL;
+	return QUERY_CAN_STOP_IF_ORDERED;
+}
+
+/*
+ * Can a plan of this CTE produce its rows in an order the query wants, i.e.
+ * with a prefix of root->query_pathkeys, without reading all of them first?
+ * Then a Limit above it, or above an Incremental Sort, can stop it early.
+ *
+ * A plan that sorts the rows, or otherwise reads them all before returning
+ * the first, has a startup cost close to its total cost; one that can stop
+ * early, e.g. an index scan, a much smaller one.
+ */
+static bool
+cte_can_produce_query_order(PlannerInfo *root, RelOptInfo *rel,
+							CtePlanInfo *cteplaninfo)
+{
+	ListCell   *lc;
+
+	foreach(lc, cteplaninfo->ordered_paths)
+	{
+		Path	   *subpath = (Path *) lfirst(lc);
+		List	   *pathkeys;
+		int			n_common;
+
+		if (subpath->startup_cost >= subpath->total_cost / 2)
+			continue;
+
+		pathkeys = convert_subquery_pathkeys(root, rel, subpath->pathkeys,
+											 make_tlist_from_pathtarget(subpath->pathtarget));
+		(void) pathkeys_count_contained_in(root->query_pathkeys, pathkeys,
+										   &n_common);
+		if (n_common > 0)
+			return true;
+	}
+	return false;
+}
+
+/*
+ * Would push_down_restrict() push any of the quals of this CTE reference
+ * into the CTE query? Unlike push_down_restrict(), this doesn't change
+ * anything.
+ */
+static bool
+cte_ref_has_pushable_quals(RelOptInfo *rel, RangeTblEntry *rte, Query *subquery)
+{
+	pushdown_safety_info safetyInfo;
+	bool		result = false;
+	ListCell   *l;
+
+	if (rel->baserestrictinfo == NIL)
+		return false;
+
+	memset(&safetyInfo, 0, sizeof(safetyInfo));
+	safetyInfo.unsafeFlags = (unsigned char *)
+		palloc0((list_length(subquery->targetList) + 1) * sizeof(unsigned char));
+	safetyInfo.unsafeLeaky = rte->security_barrier;
+
+	if (subquery_is_pushdown_safe(subquery, subquery, &safetyInfo))
+	{
+		foreach(l, rel->baserestrictinfo)
+		{
+			RestrictInfo *rinfo = (RestrictInfo *) lfirst(l);
+
+			if (!rinfo->pseudoconstant &&
+				qual_is_pushdown_safe(subquery, rel->relid, rinfo, &safetyInfo) == PUSHDOWN_SAFE)
+			{
+				result = true;
+				break;
+			}
+		}
+	}
+	pfree(safetyInfo.unsafeFlags);
+
+	return result;
+}
+
+/*
+ * Does this CTE, planned at the level of 'cteroot', depend on query levels
+ * above it? If so, its plan needs outer params, e.g. from a LATERAL subquery
+ * or a correlated sublink, and a Shared Scan with those is not supported (see
+ * finalize_plan()).
+ *
+ * Besides its own outer references, those of the CTEs it reads count too, as
+ * they end up in its plan. The ones defined inside the CTE query are part of
+ * it; the ones defined at its level or above are looked up from 'cteroot'.
+ *
+ * The answer is kept in the CTE's CtePlanInfo: a CTE may be read many times by
+ * the ones after it, and walking it again for each of those references would
+ * take exponential time if they are nested.
+ */
+typedef struct
+{
+	PlannerInfo *cteroot;
+	Index		depth;			/* 1 in the CTE query itself */
+} cte_outer_refs_context;
+
+static bool cte_has_outer_refs(PlannerInfo *cteroot, int ndx);
+
+static bool
+cte_has_outer_refs_walker(Node *node, cte_outer_refs_context *context)
+{
+	if (node == NULL)
+		return false;
+	if (IsA(node, Var))
+		return ((Var *) node)->varlevelsup >= context->depth;
+	if (IsA(node, Aggref) &&
+		((Aggref *) node)->agglevelsup >= context->depth)
+		return true;
+	if (IsA(node, GroupingFunc) &&
+		((GroupingFunc *) node)->agglevelsup >= context->depth)
+		return true;
+	if (IsA(node, PlaceHolderVar) &&
+		((PlaceHolderVar *) node)->phlevelsup >= context->depth)
+		return true;
+	if (IsA(node, RangeTblEntry))
+	{
+		RangeTblEntry *rte = (RangeTblEntry *) node;
+
+		if (rte->rtekind == RTE_CTE && !rte->self_reference &&
+			rte->ctelevelsup >= context->depth)
+		{
+			PlannerInfo *root = context->cteroot;
+			Index		levelsup;
+			ListCell   *lc;
+
+			for (levelsup = rte->ctelevelsup - context->depth;
+				 levelsup > 0 && root; levelsup--)
+				root = root->parent_root;
+			if (root == NULL)	/* shouldn't happen */
+				elog(ERROR, "bad levelsup for CTE \"%s\"", rte->ctename);
+
+			foreach(lc, root->parse->cteList)
+			{
+				CommonTableExpr *cte = (CommonTableExpr *) lfirst(lc);
+
+				if (strcmp(cte->ctename, rte->ctename) == 0)
+					return cte_has_outer_refs(root, foreach_current_index(lc));
+			}
+		}
+		return false;			/* allow range_table_walker to continue */
+	}
+	if (IsA(node, Query))
+	{
+		bool		result;
+
+		context->depth++;
+		result = query_tree_walker((Query *) node, cte_has_outer_refs_walker,
+								   (void *) context, QTW_EXAMINE_RTES_BEFORE);
+		context->depth--;
+		return result;
+	}
+	return expression_tree_walker(node, cte_has_outer_refs_walker,
+								  (void *) context);
+}
+
+/* 'ndx' is the CTE's index in the cteList of 'cteroot' */
+static bool
+cte_has_outer_refs(PlannerInfo *cteroot, int ndx)
+{
+	CommonTableExpr *cte = list_nth_node(CommonTableExpr,
+										 cteroot->parse->cteList, ndx);
+	CtePlanInfo *cteplaninfo = list_nth(cteroot->list_cteplaninfo, ndx);
+
+	if (!cteplaninfo->outer_refs_checked)
+	{
+		cte_outer_refs_context context;
+
+		context.cteroot = cteroot;
+		context.depth = 0;
+		cteplaninfo->has_outer_refs =
+			cte_has_outer_refs_walker(cte->ctequery, &context);
+		cteplaninfo->outer_refs_checked = true;
+	}
+	return cteplaninfo->has_outer_refs;
+}
+
+/*
+ * Count the references to CTE 'cte' of 'cteroot' in this query level: all of
+ * them in *nrefs, and in *nshare those not planned yet that have no quals to
+ * push down into it, and would be shared if gp_cte_sharing is off (see
+ * set_cte_pathlist()). 'subquery' is the CTE query.
+ *
+ * Those already planned don't count in *nshare: if one of them was shared,
+ * so is the CTE now, and if not, its quals were pushed down and taken off its
+ * rel.
+ */
+static void
+count_cte_refs_to_share(PlannerInfo *root, PlannerInfo *cteroot,
+						CommonTableExpr *cte, Query *subquery,
+						int *nrefs, int *nshare)
+{
+	int			i;
+
+	*nrefs = 0;
+	*nshare = 0;
+	for (i = 1; i < root->simple_rel_array_size; i++)
+	{
+		RelOptInfo *rel = root->simple_rel_array[i];
+		RangeTblEntry *rte = root->simple_rte_array[i];
+		PlannerInfo *refroot = root;
+		Index		levelsup;
+
+		if (rte == NULL || rte->rtekind != RTE_CTE || rte->self_reference ||
+			strcmp(rte->ctename, cte->ctename) != 0)
+			continue;
+		for (levelsup = rte->ctelevelsup; levelsup > 0 && refroot; levelsup--)
+			refroot = refroot->parent_root;
+		if (refroot != cteroot)
+			continue;
+		(*nrefs)++;
+		if (rel != NULL && rel->subroot == NULL &&
+			(rel->reloptkind == RELOPT_BASEREL ||
+			 rel->reloptkind == RELOPT_OTHER_MEMBER_REL) &&
+			!cte_ref_has_pushable_quals(rel, rte, subquery))
+			(*nshare)++;
+	}
+}
+
+/* Does the expression contain a Param that is set during execution? */
+static bool
+contain_exec_param_walker(Node *node, void *context)
+{
+	if (node == NULL)
+		return false;
+	if (IsA(node, Param))
+		return ((Param *) node)->paramkind != PARAM_EXTERN;
+	return expression_tree_walker(node, contain_exec_param_walker, context);
+}
+
+/*
+ * Is output column 'attno' a constant in all the component queries of a set
+ * operation?
+ */
+static bool
+setop_column_is_const(Query *query, Node *setOp, AttrNumber attno)
+{
+	if (IsA(setOp, RangeTblRef))
+	{
+		Query	   *component = rt_fetch(((RangeTblRef *) setOp)->rtindex,
+										 query->rtable)->subquery;
+		TargetEntry *tle;
+
+		if (component->setOperations)
+			return setop_column_is_const(component, component->setOperations, attno);
+		tle = get_tle_by_resno(component->targetList, attno);
+		return tle != NULL &&
+			IsA(strip_implicit_coercions((Node *) tle->expr), Const);
+	}
+	return setop_column_is_const(query, ((SetOperationStmt *) setOp)->larg, attno) &&
+		setop_column_is_const(query, ((SetOperationStmt *) setOp)->rarg, attno);
+}
+
+/*
+ * Combine the quals of all references to CTE 'cte' that could be pushed down
+ * into it: a row of the CTE is needed if it passes those of any reference, so
+ * that's (quals of reference 1) OR (quals of reference 2) OR ... With that
+ * pushed down, the CTE can be shared without computing rows that no reference
+ * needs, e.g. those of other years. Each reference still has to check its own
+ * quals.
+ *
+ * That OR can only be checked where all its columns are known, e.g. after the
+ * grouping if one is an aggregate, and then the rows aren't filtered before
+ * it. So for each column that all references have quals on, e.g. the year, add
+ * the OR of only those, which follows from the whole one.
+ *
+ * Also returns NIL if a reference has a qual on a column that is a constant in
+ * every branch of a UNION, e.g. sale_type = 'web', to select some of the
+ * branches. If inlined, it doesn't compute the others at all, and the
+ * references run in parallel. As they mostly select different branches, there
+ * is little work to share, but a shared CTE computes the branches one after
+ * another.
+ *
+ * Returns NIL if some reference may need all the rows, or if we don't know
+ * the quals of all of them, because one is in another query level, or was
+ * inlined already. The Vars of the result are numbered 'rti'.
+ *
+ * A Shared Scan can't use Params set during execution, so quals with them are
+ * left out. Leaving out some of the ANDed quals of a reference is always
+ * safe: that only keeps more rows.
+ */
+static List *
+combine_cte_ref_quals(PlannerInfo *root, PlannerInfo *cteroot,
+					  CommonTableExpr *cte, Query *subquery, Index rti)
+{
+	List	   *orargs = NIL;
+	List	   *result;
+	int			ncols = list_length(subquery->targetList);
+	List	  **col_orargs = palloc0((ncols + 1) * sizeof(List *));
+	int		   *col_nrefs = palloc0((ncols + 1) * sizeof(int));
+	int			col;
+	int			nrefs = 0;
+	int			i;
+
+	for (i = 1; i < root->simple_rel_array_size; i++)
+	{
+		RelOptInfo *rel = root->simple_rel_array[i];
+		RangeTblEntry *rte = root->simple_rte_array[i];
+		PlannerInfo *refroot = root;
+		pushdown_safety_info safetyInfo;
+		List	   *andargs = NIL;
+		List	  **col_andargs;
+		Index		levelsup;
+		ListCell   *l;
+
+		if (rte == NULL || rte->rtekind != RTE_CTE || rte->self_reference ||
+			strcmp(rte->ctename, cte->ctename) != 0)
+			continue;
+		for (levelsup = rte->ctelevelsup; levelsup > 0 && refroot; levelsup--)
+			refroot = refroot->parent_root;
+		if (refroot != cteroot)
+			continue;
+
+		/* The quals of an appendrel member may not be known yet */
+		if (rel == NULL || rel->reloptkind != RELOPT_BASEREL)
+			return NIL;
+		nrefs++;
+		col_andargs = palloc0((ncols + 1) * sizeof(List *));
+
+		memset(&safetyInfo, 0, sizeof(safetyInfo));
+		safetyInfo.unsafeFlags = (unsigned char *)
+			palloc0((list_length(subquery->targetList) + 1) * sizeof(unsigned char));
+		safetyInfo.unsafeLeaky = rte->security_barrier;
+
+		if (!subquery_is_pushdown_safe(subquery, subquery, &safetyInfo))
+			return NIL;
+		foreach(l, rel->baserestrictinfo)
+		{
+			RestrictInfo *rinfo = (RestrictInfo *) lfirst(l);
+
+			if (!rinfo->pseudoconstant &&
+				!contain_exec_param_walker((Node *) rinfo->clause, NULL) &&
+				qual_is_pushdown_safe(subquery, i, rinfo, &safetyInfo) == PUSHDOWN_SAFE)
+			{
+				Node	   *qual = (Node *) copyObject(rinfo->clause);
+				ListCell   *l2;
+
+				if (i != rti)
+					ChangeVarNodes(qual, i, rti, 0);
+				andargs = lappend(andargs, qual);
+
+				/* Is it on a single column? */
+				col = 0;
+				foreach(l2, pull_var_clause(qual, PVC_RECURSE_PLACEHOLDERS))
+				{
+					AttrNumber	attno = ((Var *) lfirst(l2))->varattno;
+
+					if (attno <= 0 || attno > ncols || (col > 0 && col != attno))
+					{
+						col = -1;
+						break;
+					}
+					col = attno;
+				}
+				if (col > 0 && subquery->setOperations &&
+					setop_column_is_const(subquery, subquery->setOperations, col))
+					return NIL;
+				if (col > 0)
+					col_andargs[col] = lappend(col_andargs[col],
+											   copyObject(qual));
+			}
+		}
+		pfree(safetyInfo.unsafeFlags);
+
+		if (andargs == NIL)
+			return NIL;
+		orargs = list_append_unique(orargs, make_ands_explicit(andargs));
+		for (col = 1; col <= ncols; col++)
+		{
+			if (col_andargs[col] == NIL)
+				continue;
+			col_orargs[col] = list_append_unique(col_orargs[col],
+												 make_ands_explicit(col_andargs[col]));
+			col_nrefs[col]++;
+		}
+	}
+
+	if (nrefs < 2 || nrefs != cte->cterefcount)
+		return NIL;
+
+	result = list_make1(list_length(orargs) == 1 ?
+						linitial(orargs) : (void *) make_orclause(orargs));
+	for (col = 1; col <= ncols; col++)
+	{
+		if (col_nrefs[col] == nrefs && !equal(orargs, col_orargs[col]))
+			result = lappend(result, list_length(col_orargs[col]) == 1 ?
+							 linitial(col_orargs[col]) :
+							 (void *) make_orclause(col_orargs[col]));
+	}
+
+	return result;
+}
+
+/*
+ * Plan CTE 'cte' for sharing among its references, if that hasn't been done
+ * yet, and return its PlannerInfo. 'subquery' is a copy of the CTE query, which
+ * subquery_planner() may scribble on.
+ */
+static PlannerInfo *
+plan_shared_cte(PlannerInfo *root, PlannerInfo *cteroot, CtePlanInfo *cteplaninfo,
+				CommonTableExpr *cte, Query *subquery, double tuple_fraction)
+{
+	PlannerConfig *config;
+	PlannerInfo *subroot;
+	RelOptInfo *sub_final_rel;
+	ListCell   *lc;
+
+	if (cteplaninfo->subroot != NULL)
+		return cteplaninfo->subroot;
+
+	config = CopyPlannerConfig(root->config);
+
+	/*
+	 * Having multiple SharedScans can lead to deadlocks. For now, disallow
+	 * sharing of ctes at lower levels.
+	 */
+	config->gp_cte_sharing = false;
+	config->cte_sharing_auto = false;
+
+	config->honor_order_by = false;
+
+	subroot = subquery_planner(cteroot->glob, subquery, cteroot, cte->cterecursive,
+							   tuple_fraction, config);
+
+	/* Select best Path and turn it into a Plan */
+	sub_final_rel = fetch_upper_rel(subroot, UPPERREL_FINAL, NULL);
+
+	foreach(lc, sub_final_rel->pathlist)
+	{
+		Path	   *path = (Path *) lfirst(lc);
+
+		if (path->pathkeys != NIL)
+			cteplaninfo->ordered_paths = lappend(cteplaninfo->ordered_paths,
+												 path);
+	}
+
+	/*
+	 * we cannot use different plans for different instances of this CTE
+	 * reference, so keep only the cheapest
+	 */
+	sub_final_rel->pathlist = list_make1(sub_final_rel->cheapest_total_path);
+
+	cteplaninfo->subroot = subroot;
+
+	return subroot;
+}
+
+/*
  * set_cte_pathlist
  *		Build the (single) access path for a non-self-reference CTE RTE
  *
@@ -3392,6 +3996,8 @@ set_cte_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
 	RelOptInfo *sub_final_rel;
 	Relids		required_outer;
 	bool		is_shared;
+	bool		shared_by_auto = false;
+	List	   *combined_quals = NIL;
 	Query           *subquery = NULL;
 	bool            contain_volatile_function = false;
 
@@ -3487,6 +4093,79 @@ set_cte_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
 			/* if plan sharing is enabled and contains volatile functions in the CTE query, also generate a shared scan plan */
 			is_shared =  root->config->gp_cte_sharing && (cte->cterefcount > 1 || contain_volatile_function);
 
+			/*
+			 * GPDB: when gp_cte_sharing is off, decide per reference. Sharing
+			 * a CTE computes it once for all references, but then none of the
+			 * references' quals can be pushed down into it. When the
+			 * references filter the CTE differently, e.g. on different years,
+			 * the shared CTE computes all of them, and loses partition pruning
+			 * too, which can be many times slower than computing each filtered
+			 * copy. So share only the references that have no quals that could
+			 * be pushed down; the others are planned as separate subqueries
+			 * with their quals pushed down, as without sharing.
+			 *
+			 * Nor if the query can stop early, at a LIMIT: an inlined CTE
+			 * stops with it, but a shared one is computed whole before any
+			 * reference reads it. Under an ORDER BY, GROUP BY, DISTINCT or
+			 * window functions, it can stop early only if the CTE's rows come
+			 * in their order, which is known once the CTE is planned, below.
+			 *
+			 * Nor if the CTE refers to outer query levels, as a Shared Scan
+			 * with outer params is not supported.
+			 *
+			 * And only if another reference may share it too, as a single
+			 * reference gains nothing from a Shared Scan, which only
+			 * materializes the CTE and keeps its unused columns: another one
+			 * in this query level that would be shared, one that has been
+			 * shared already, or one in another query level. Those in other
+			 * levels are planned separately, so we can't tell yet whether
+			 * they will be shared, and a reference may also be left out of
+			 * the plan, e.g. in a UNION ALL branch that turns out empty; if
+			 * no other one is shared in the end,
+			 * unshare_single_auto_shared_scans() doesn't share this one after
+			 * all.
+			 *
+			 * If all the references have quals to push down, and are in this
+			 * query level, share the CTE with those combined.
+			 */
+			if (!is_shared && root->config->cte_sharing_auto &&
+				query_can_stop_early(root) != QUERY_CAN_STOP &&
+				cte->cterefcount > 1 && !contain_volatile_function &&
+				!cte->cterecursive && subquery->commandType == CMD_SELECT &&
+				cte_ref_has_pushable_quals(rel, rte, subquery))
+			{
+				if (gp_cte_sharing_combine_quals &&
+					(cteplaninfo->subroot == NULL ||
+					 cteplaninfo->combined_quals_root == root) &&
+					!cte_has_outer_refs(cteroot, planinfo_id))
+					combined_quals = combine_cte_ref_quals(root, cteroot, cte,
+														   subquery, rel->relid);
+				if (combined_quals != NIL)
+				{
+					is_shared = true;
+					shared_by_auto = true;
+				}
+			}
+			else if (!is_shared && root->config->cte_sharing_auto &&
+				query_can_stop_early(root) != QUERY_CAN_STOP &&
+				cte->cterefcount > 1 && !contain_volatile_function &&
+				!cte->cterecursive && subquery->commandType == CMD_SELECT &&
+				cteplaninfo->combined_quals_root == NULL &&
+				!cte_has_outer_refs(cteroot, planinfo_id))
+			{
+				int			nrefs;
+				int			nshare;
+
+				count_cte_refs_to_share(root, cteroot, cte, subquery,
+										&nrefs, &nshare);
+				if (cteplaninfo->nrefs_shared_by_auto > 0 || nshare >= 2 ||
+					cte->cterefcount > nrefs)
+				{
+					is_shared = true;
+					shared_by_auto = true;
+				}
+			}
+
 	}
 
 	/*
@@ -3495,6 +4174,49 @@ set_cte_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
 	 */
 	if (is_shared && contain_outer_selfref(cte->ctequery))
 		is_shared = false;
+
+	/*
+	 * GPDB: a CTE that is shared because the reference has no quals to push
+	 * down is shared only if its result is spread across the segments. That
+	 * is where sharing pays off, and otherwise a reference executed in the
+	 * QD, e.g. on a CTE without a FROM, and one executed in the segments, e.g.
+	 * joined with gp_dist_random(), would need the same Shared Scan in the QD
+	 * and in a primary gang, which is not supported. Plan the shared CTE from
+	 * a fresh copy, as subquery_planner() may scribble on it, and 'subquery'
+	 * is still needed if we inline it.
+	 */
+	if (shared_by_auto)
+	{
+		PlannerInfo *shared_root;
+		Path	   *shared_path;
+		Query	   *shared_query = (Query *) copyObject(cte->ctequery);
+
+		if (combined_quals != NIL && cteplaninfo->subroot == NULL)
+		{
+			foreach(lc, combined_quals)
+				subquery_push_qual(shared_query, rte, rel->relid, lfirst(lc));
+			cteplaninfo->combined_quals_root = root;
+		}
+		shared_root = plan_shared_cte(root, cteroot, cteplaninfo, cte,
+									  shared_query, tuple_fraction);
+		shared_path = fetch_upper_rel(shared_root, UPPERREL_FINAL, NULL)->cheapest_total_path;
+		if (!CdbPathLocus_IsPartitioned(shared_path->locus))
+			is_shared = false;
+
+		/*
+		 * At a LIMIT, if a plan of the CTE produces its rows in the order the
+		 * query wants, e.g. "with c as (select id from t order by id) select
+		 * id from c order by id limit 1" with an index on t.id, an inlined
+		 * reference scans the index and stops at the first row; a shared one
+		 * would read the whole of it first.
+		 */
+		if (is_shared &&
+			query_can_stop_early(root) == QUERY_CAN_STOP_IF_ORDERED &&
+			cte_can_produce_query_order(root, rel, cteplaninfo))
+			is_shared = false;
+		if (is_shared)
+			cteplaninfo->nrefs_shared_by_auto++;
+	}
 
 	if (!is_shared)
 	{
@@ -3505,6 +4227,7 @@ set_cte_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
 		 * disallow sharing of ctes at lower levels.
 		 */
 		config->gp_cte_sharing = false;
+		config->cte_sharing_auto = false;
 
 		config->honor_order_by = false;
 
@@ -3554,34 +4277,8 @@ set_cte_pathlist(PlannerInfo *root, RelOptInfo *rel, RangeTblEntry *rte)
 		 * subplan will not be used by InitPlans, so that they can be shared
 		 * if this CTE is referenced multiple times (excluding in InitPlans).
 		 */
-		if (cteplaninfo->subroot == NULL)
-		{
-			PlannerConfig *config = CopyPlannerConfig(root->config);
-
-			/*
-			 * Having multiple SharedScans can lead to deadlocks. For now,
-			 * disallow sharing of ctes at lower levels.
-			 */
-			config->gp_cte_sharing = false;
-
-			config->honor_order_by = false;
-
-			subroot = subquery_planner(cteroot->glob, subquery, cteroot, cte->cterecursive,
-									   tuple_fraction, config);
-
-			/* Select best Path and turn it into a Plan */
-			sub_final_rel = fetch_upper_rel(subroot, UPPERREL_FINAL, NULL);
-
-			/*
-			 * we cannot use different plans for different instances of this CTE
-			 * reference, so keep only the cheapest
-			 */
-			sub_final_rel->pathlist = list_make1(sub_final_rel->cheapest_total_path);
-
-			cteplaninfo->subroot = subroot;
-		}
-		else
-			subroot = cteplaninfo->subroot;
+		subroot = plan_shared_cte(root, cteroot, cteplaninfo, cte, subquery,
+								  tuple_fraction);
 	}
 	rel->subroot = subroot;
 

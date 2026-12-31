@@ -2405,3 +2405,1163 @@ SELECT EXISTS(
 (1 row)
 
 DROP TABLE foo_issue_1204_test;
+-- The rows of a shared CTE scan are estimated per segment, like those of an
+-- inlined one: 1000 rows over 3 segments.
+create table cte_scan_rows_t (a int, b int) distributed by (a);
+insert into cte_scan_rows_t select i, i % 10 from generate_series(1, 1000) i;
+analyze cte_scan_rows_t;
+set optimizer = off;
+create function cte_scan_rows(query text) returns int language plpgsql as $$
+declare
+  l text;
+begin
+  for l in execute query loop
+    if l ~ 'Subquery Scan on c1' then
+      return substring(l from 'rows=(\d+)')::int;
+    end if;
+  end loop;
+  return null;
+end $$;
+set gp_cte_sharing = off;
+select cte_scan_rows('explain with c as (select a, b from cte_scan_rows_t) select count(*) from c c1 join c c2 on c1.b = c2.a') as inlined;
+ inlined 
+---------
+     333
+(1 row)
+
+set gp_cte_sharing = on;
+select cte_scan_rows('explain with c as (select a, b from cte_scan_rows_t) select count(*) from c c1 join c c2 on c1.b = c2.a') as shared;
+ shared 
+--------
+    333
+(1 row)
+
+drop function cte_scan_rows(text);
+reset gp_cte_sharing;
+reset optimizer;
+drop table cte_scan_rows_t;
+--
+-- With gp_cte_sharing_auto on and gp_cte_sharing off, a CTE referenced more
+-- than once is shared by the references that have no quals to push down into
+-- it, and inlined, with the quals pushed down, for those that have.
+--
+create table cte_auto (a int, b int) distributed by (a);
+insert into cte_auto select i, i % 10 from generate_series(1, 1000) i;
+analyze cte_auto;
+set optimizer = off;
+set gp_cte_sharing = off;
+set gp_cte_sharing_auto = off;
+-- both off: never shared
+explain (costs off)
+with c as (select b, count(*) n from cte_auto group by b)
+select count(*) from cte_auto where b in (select b from c)
+union all
+select count(*) from cte_auto where a in (select b from c);
+                                              QUERY PLAN                                              
+------------------------------------------------------------------------------------------------------
+ Append
+   ->  Finalize Aggregate
+         ->  Gather Motion 3:1  (slice1; segments: 3)
+               ->  Partial Aggregate
+                     ->  Hash Semi Join
+                           Hash Cond: (cte_auto.b = c.b)
+                           ->  Seq Scan on cte_auto
+                           ->  Hash
+                                 ->  Broadcast Motion 3:3  (slice2; segments: 3)
+                                       ->  Subquery Scan on c
+                                             ->  Finalize HashAggregate
+                                                   Group Key: cte_auto_1.b
+                                                   ->  Redistribute Motion 3:3  (slice3; segments: 3)
+                                                         Hash Key: cte_auto_1.b
+                                                         ->  Streaming Partial HashAggregate
+                                                               Group Key: cte_auto_1.b
+                                                               ->  Seq Scan on cte_auto cte_auto_1
+   ->  Finalize Aggregate
+         ->  Gather Motion 3:1  (slice4; segments: 3)
+               ->  Partial Aggregate
+                     ->  Hash Semi Join
+                           Hash Cond: (cte_auto_2.a = c_1.b)
+                           ->  Seq Scan on cte_auto cte_auto_2
+                           ->  Hash
+                                 ->  Subquery Scan on c_1
+                                       ->  Finalize HashAggregate
+                                             Group Key: cte_auto_3.b
+                                             ->  Redistribute Motion 3:3  (slice5; segments: 3)
+                                                   Hash Key: cte_auto_3.b
+                                                   ->  Streaming Partial HashAggregate
+                                                         Group Key: cte_auto_3.b
+                                                         ->  Seq Scan on cte_auto cte_auto_3
+ Optimizer: Postgres query optimizer
+(33 rows)
+
+set gp_cte_sharing_auto = on;
+-- no quals on the references: shared
+explain (costs off)
+with c as (select b, count(*) n from cte_auto group by b)
+select count(*) from cte_auto where b in (select b from c)
+union all
+select count(*) from cte_auto where a in (select b from c);
+                                                 QUERY PLAN                                                 
+------------------------------------------------------------------------------------------------------------
+ Append
+   ->  Finalize Aggregate
+         ->  Gather Motion 3:1  (slice1; segments: 3)
+               ->  Partial Aggregate
+                     ->  Hash Semi Join
+                           Hash Cond: (cte_auto.b = c.b)
+                           ->  Seq Scan on cte_auto
+                           ->  Hash
+                                 ->  Broadcast Motion 3:3  (slice2; segments: 3)
+                                       ->  Subquery Scan on c
+                                             ->  Shared Scan (share slice:id 2:0)
+                                                   ->  Finalize HashAggregate
+                                                         Group Key: cte_auto_1.b
+                                                         ->  Redistribute Motion 3:3  (slice3; segments: 3)
+                                                               Hash Key: cte_auto_1.b
+                                                               ->  Streaming Partial HashAggregate
+                                                                     Group Key: cte_auto_1.b
+                                                                     ->  Seq Scan on cte_auto cte_auto_1
+   ->  Finalize Aggregate
+         ->  Gather Motion 3:1  (slice4; segments: 3)
+               ->  Partial Aggregate
+                     ->  Hash Semi Join
+                           Hash Cond: (cte_auto_2.a = c_1.b)
+                           ->  Seq Scan on cte_auto cte_auto_2
+                           ->  Hash
+                                 ->  Subquery Scan on c_1
+                                       ->  Shared Scan (share slice:id 4:0)
+ Optimizer: Postgres query optimizer
+(28 rows)
+
+with c as (select b, count(*) n from cte_auto group by b)
+select count(*) from cte_auto where b in (select b from c)
+union all
+select count(*) from cte_auto where a in (select b from c);
+ count 
+-------
+  1000
+     9
+(2 rows)
+
+-- each reference filters differently: shared, with the filters combined with OR
+-- pushed down, and each reference still checking its own
+explain (costs off)
+with c as (select b, count(*) n from cte_auto group by b)
+select c1.n, c2.n from c c1, c c2 where c1.b = 1 and c2.b = 2;
+                                        QUERY PLAN                                        
+------------------------------------------------------------------------------------------
+ Gather Motion 3:1  (slice1; segments: 3)
+   ->  Nested Loop
+         ->  Subquery Scan on c1
+               Filter: (c1.b = 1)
+               ->  Shared Scan (share slice:id 1:0)
+         ->  Materialize
+               ->  Broadcast Motion 3:3  (slice2; segments: 3)
+                     ->  Subquery Scan on c2
+                           Filter: (c2.b = 2)
+                           ->  Shared Scan (share slice:id 2:0)
+                                 ->  Finalize HashAggregate
+                                       Group Key: cte_auto.b
+                                       ->  Redistribute Motion 3:3  (slice3; segments: 3)
+                                             Hash Key: cte_auto.b
+                                             ->  Streaming Partial HashAggregate
+                                                   Group Key: cte_auto.b
+                                                   ->  Seq Scan on cte_auto
+                                                         Filter: ((b = 1) OR (b = 2))
+ Optimizer: Postgres query optimizer
+(19 rows)
+
+with c as (select b, count(*) n from cte_auto group by b)
+select c1.n, c2.n from c c1, c c2 where c1.b = 1 and c2.b = 2;
+  n  |  n  
+-----+-----
+ 100 | 100
+(1 row)
+
+-- with gp_cte_sharing_combine_quals off: inlined, with the quals pushed down
+set gp_cte_sharing_combine_quals = off;
+explain (costs off)
+with c as (select b, count(*) n from cte_auto group by b)
+select c1.n, c2.n from c c1, c c2 where c1.b = 1 and c2.b = 2;
+                          QUERY PLAN                           
+---------------------------------------------------------------
+ Nested Loop
+   ->  Finalize GroupAggregate
+         ->  Gather Motion 3:1  (slice1; segments: 3)
+               ->  Partial GroupAggregate
+                     ->  Seq Scan on cte_auto
+                           Filter: (b = 1)
+   ->  Materialize
+         ->  Finalize GroupAggregate
+               ->  Gather Motion 3:1  (slice2; segments: 3)
+                     ->  Partial GroupAggregate
+                           ->  Seq Scan on cte_auto cte_auto_1
+                                 Filter: (b = 2)
+ Optimizer: Postgres query optimizer
+(13 rows)
+
+with c as (select b, count(*) n from cte_auto group by b)
+select c1.n, c2.n from c c1, c c2 where c1.b = 1 and c2.b = 2;
+  n  |  n  
+-----+-----
+ 100 | 100
+(1 row)
+
+reset gp_cte_sharing_combine_quals;
+-- the combined quals can only be checked after the grouping, if one is on an
+-- aggregate, but those on the column that both filter on are before it too
+explain (costs off)
+with c as (select a, b, count(*) n from cte_auto group by a, b)
+select count(*), sum(c1.n + c2.n) from c c1 join c c2 on c1.a + 1 = c2.a
+where c1.b = 1 and c1.n > 0 and c2.b = 2 and c2.n < 99;
+                                                                                QUERY PLAN                                                                                 
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Hash Join
+               Hash Cond: ((c1.a + 1) = c2.a)
+               ->  Redistribute Motion 3:3  (slice2; segments: 3)
+                     Hash Key: (c1.a + 1)
+                     ->  Subquery Scan on c1
+                           Filter: ((c1.n > 0) AND (c1.b = 1))
+                           ->  Shared Scan (share slice:id 2:0)
+               ->  Hash
+                     ->  Subquery Scan on c2
+                           Filter: ((c2.n < 99) AND (c2.b = 2))
+                           ->  Shared Scan (share slice:id 1:0)
+                                 ->  HashAggregate
+                                       Group Key: cte_auto.a, cte_auto.b
+                                       Filter: (((count(*) > 0) OR (count(*) < 99)) AND (((count(*) > 0) AND (cte_auto.b = 1)) OR ((count(*) < 99) AND (cte_auto.b = 2))))
+                                       ->  Seq Scan on cte_auto
+                                             Filter: ((b = 1) OR (b = 2))
+ Optimizer: Postgres query optimizer
+(19 rows)
+
+with c as (select a, b, count(*) n from cte_auto group by a, b)
+select count(*), sum(c1.n + c2.n) from c c1 join c c2 on c1.a + 1 = c2.a
+where c1.b = 1 and c1.n > 0 and c2.b = 2 and c2.n < 99;
+ count | sum 
+-------+-----
+   100 | 200
+(1 row)
+
+-- a qual with the result of a subquery isn't known when the shared CTE is
+-- computed, and is left out
+explain (costs off)
+with c as (select a, b, count(*) n from cte_auto group by a, b)
+select count(*), sum(c1.n + c2.n) from c c1 join c c2 on c1.a + 1 = c2.a
+where c1.b = 1 and c1.n >= (select min(b) from cte_auto) and c2.b = 2;
+                                QUERY PLAN                                
+--------------------------------------------------------------------------
+ Aggregate
+   InitPlan 1 (returns $0)  (slice3)
+     ->  Finalize Aggregate
+           ->  Gather Motion 3:1  (slice4; segments: 3)
+                 ->  Partial Aggregate
+                       ->  Seq Scan on cte_auto cte_auto_1
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Hash Join
+               Hash Cond: ((c1.a + 1) = c2.a)
+               ->  Redistribute Motion 3:3  (slice2; segments: 3)
+                     Hash Key: (c1.a + 1)
+                     ->  Subquery Scan on c1
+                           Filter: ((c1.n >= $0) AND (c1.b = 1))
+                           ->  Shared Scan (share slice:id 2:0)
+               ->  Hash
+                     ->  Subquery Scan on c2
+                           Filter: (c2.b = 2)
+                           ->  Shared Scan (share slice:id 1:0)
+                                 ->  HashAggregate
+                                       Group Key: cte_auto.a, cte_auto.b
+                                       ->  Seq Scan on cte_auto
+                                             Filter: ((b = 1) OR (b = 2))
+ Optimizer: Postgres query optimizer
+(23 rows)
+
+with c as (select a, b, count(*) n from cte_auto group by a, b)
+select count(*), sum(c1.n + c2.n) from c c1 join c c2 on c1.a + 1 = c2.a
+where c1.b = 1 and c1.n >= (select min(b) from cte_auto) and c2.b = 2;
+ count | sum 
+-------+-----
+   100 | 200
+(1 row)
+
+-- a reference that has only such a qual may need all the rows: inlined
+explain (costs off)
+with c as (select a, b, count(*) n from cte_auto group by a, b)
+select count(*), sum(c1.n + c2.n) from c c1 join c c2 on c1.a + 1 = c2.a
+where c1.b = (select min(b) from cte_auto) and c2.b = 2;
+                                QUERY PLAN                                 
+---------------------------------------------------------------------------
+ Finalize Aggregate
+   InitPlan 1 (returns $0)  (slice3)
+     ->  Finalize Aggregate
+           ->  Gather Motion 3:1  (slice4; segments: 3)
+                 ->  Partial Aggregate
+                       ->  Seq Scan on cte_auto cte_auto_2
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Partial Aggregate
+               ->  Hash Join
+                     Hash Cond: ((c1.a + 1) = c2.a)
+                     ->  Redistribute Motion 3:3  (slice2; segments: 3)
+                           Hash Key: (c1.a + 1)
+                           ->  Subquery Scan on c1
+                                 ->  HashAggregate
+                                       Group Key: cte_auto.a
+                                       ->  Seq Scan on cte_auto
+                                             Filter: (b = $0)
+                     ->  Hash
+                           ->  Subquery Scan on c2
+                                 ->  HashAggregate
+                                       Group Key: cte_auto_1.a
+                                       ->  Seq Scan on cte_auto cte_auto_1
+                                             Filter: (b = 2)
+ Optimizer: Postgres query optimizer
+(24 rows)
+
+-- the references select different branches of a UNION: inlined, to not compute
+-- the other branch
+explain (costs off)
+with c as (select a, count(*) n, 's' t from cte_auto group by a
+           union all
+           select b, count(*) n, 'w' t from cte_auto group by b)
+select count(*), sum(c1.n + c2.n) from c c1 join c c2 on c1.a = c2.a
+where c1.t = 's' and c2.t = 'w';
+                                              QUERY PLAN                                              
+------------------------------------------------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Partial Aggregate
+               ->  Hash Join
+                     Hash Cond: (cte_auto.a = c2.a)
+                     ->  Append
+                           ->  HashAggregate
+                                 Group Key: cte_auto.a
+                                 ->  Seq Scan on cte_auto
+                           ->  Result
+                                 One-Time Filter: (gp_execution_segment() = 2)
+                                 ->  HashAggregate
+                                       Group Key: b
+                                       ->  Result
+                                             One-Time Filter: false
+                     ->  Hash
+                           ->  Broadcast Motion 3:3  (slice2; segments: 3)
+                                 ->  Subquery Scan on c2
+                                       ->  Append
+                                             ->  Result
+                                                   One-Time Filter: (gp_execution_segment() = 2)
+                                                   ->  HashAggregate
+                                                         Group Key: a
+                                                         ->  Result
+                                                               One-Time Filter: false
+                                             ->  Finalize HashAggregate
+                                                   Group Key: cte_auto_1.b
+                                                   ->  Redistribute Motion 3:3  (slice3; segments: 3)
+                                                         Hash Key: cte_auto_1.b
+                                                         ->  Streaming Partial HashAggregate
+                                                               Group Key: cte_auto_1.b
+                                                               ->  Seq Scan on cte_auto cte_auto_1
+ Optimizer: Postgres query optimizer
+(33 rows)
+
+with c as (select a, count(*) n, 's' t from cte_auto group by a
+           union all
+           select b, count(*) n, 'w' t from cte_auto group by b)
+select count(*), sum(c1.n + c2.n) from c c1 join c c2 on c1.a = c2.a
+where c1.t = 's' and c2.t = 'w';
+ count | sum 
+-------+-----
+     9 | 909
+(1 row)
+
+-- the filters are in different query levels, and are not all known when the
+-- first reference is planned: inlined
+explain (costs off)
+with c as (select a, b from cte_auto)
+select count(*) from c c1 join (select b, count(*) n from c where b > 5 group by b) s on c1.b = s.b
+where c1.a < 50;
+                                  QUERY PLAN                                  
+------------------------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Partial Aggregate
+               ->  Hash Join
+                     Hash Cond: (c.b = c1.b)
+                     ->  HashAggregate
+                           Group Key: c.b
+                           ->  Redistribute Motion 3:3  (slice2; segments: 3)
+                                 Hash Key: c.b
+                                 ->  Subquery Scan on c
+                                       ->  Seq Scan on cte_auto
+                                             Filter: (b > 5)
+                     ->  Hash
+                           ->  Redistribute Motion 3:3  (slice3; segments: 3)
+                                 Hash Key: c1.b
+                                 ->  Subquery Scan on c1
+                                       ->  Seq Scan on cte_auto cte_auto_1
+                                             Filter: (a < 50)
+ Optimizer: Postgres query optimizer
+(19 rows)
+
+with c as (select a, b from cte_auto)
+select count(*) from c c1 join (select b, count(*) n from c where b > 5 group by b) s on c1.b = s.b
+where c1.a < 50;
+ count 
+-------
+    20
+(1 row)
+
+-- one reference filters, the other doesn't: the first is inlined, and so is
+-- the second, as no other reference would share it
+explain (costs off)
+with c as (select b, count(*) n from cte_auto group by b)
+select c1.b, c1.n, c2.n from c c1 join c c2 on c1.b = c2.b where c1.n > 99
+order by 1;
+                                  QUERY PLAN                                  
+------------------------------------------------------------------------------
+ Gather Motion 3:1  (slice1; segments: 3)
+   Merge Key: cte_auto_1.b
+   ->  Sort
+         Sort Key: cte_auto_1.b
+         ->  Hash Join
+               Hash Cond: (cte_auto.b = cte_auto_1.b)
+               ->  Finalize HashAggregate
+                     Group Key: cte_auto.b
+                     ->  Redistribute Motion 3:3  (slice2; segments: 3)
+                           Hash Key: cte_auto.b
+                           ->  Streaming Partial HashAggregate
+                                 Group Key: cte_auto.b
+                                 ->  Seq Scan on cte_auto
+               ->  Hash
+                     ->  Finalize HashAggregate
+                           Group Key: cte_auto_1.b
+                           Filter: (count(*) > 99)
+                           ->  Redistribute Motion 3:3  (slice3; segments: 3)
+                                 Hash Key: cte_auto_1.b
+                                 ->  Streaming Partial HashAggregate
+                                       Group Key: cte_auto_1.b
+                                       ->  Seq Scan on cte_auto cte_auto_1
+ Optimizer: Postgres query optimizer
+(23 rows)
+
+with c as (select b, count(*) n from cte_auto group by b)
+select c1.b, c1.n, c2.n from c c1 join c c2 on c1.b = c2.b where c1.n > 99
+order by 1;
+ b |  n  |  n  
+---+-----+-----
+ 0 | 100 | 100
+ 1 | 100 | 100
+ 2 | 100 | 100
+ 3 | 100 | 100
+ 4 | 100 | 100
+ 5 | 100 | 100
+ 6 | 100 | 100
+ 7 | 100 | 100
+ 8 | 100 | 100
+ 9 | 100 | 100
+(10 rows)
+
+-- references in different query levels, here the query and a grouped
+-- subquery, are shared too
+explain (costs off)
+with c as (select a, b from cte_auto)
+select count(*) from c c1 join (select b, count(*) n from c group by b) s on c1.b = s.b;
+                                        QUERY PLAN                                        
+------------------------------------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Partial Aggregate
+               ->  Hash Join
+                     Hash Cond: (c1.b = s.b)
+                     ->  Redistribute Motion 3:3  (slice2; segments: 3)
+                           Hash Key: c1.b
+                           ->  Subquery Scan on c1
+                                 ->  Shared Scan (share slice:id 2:0)
+                     ->  Hash
+                           ->  Subquery Scan on s
+                                 ->  HashAggregate
+                                       Group Key: c.b
+                                       ->  Redistribute Motion 3:3  (slice3; segments: 3)
+                                             Hash Key: c.b
+                                             ->  Subquery Scan on c
+                                                   ->  Shared Scan (share slice:id 3:0)
+                                                         ->  Seq Scan on cte_auto
+ Optimizer: Postgres query optimizer
+(19 rows)
+
+with c as (select a, b from cte_auto)
+select count(*) from c c1 join (select b, count(*) n from c group by b) s on c1.b = s.b;
+ count 
+-------
+  1000
+(1 row)
+
+-- but not if the one in the subquery filters: it's inlined, and the other
+-- one, planned to be shared before that was known, is not shared either
+explain (costs off)
+with c as (select a, b from cte_auto)
+select count(*) from c c1 join (select b, count(*) n from c where b > 5 group by b) s on c1.b = s.b;
+                                        QUERY PLAN                                        
+------------------------------------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Partial Aggregate
+               ->  Hash Join
+                     Hash Cond: (c1.b = s.b)
+                     ->  Redistribute Motion 3:3  (slice2; segments: 3)
+                           Hash Key: c1.b
+                           ->  Subquery Scan on c1
+                                 ->  Seq Scan on cte_auto
+                     ->  Hash
+                           ->  Subquery Scan on s
+                                 ->  HashAggregate
+                                       Group Key: c.b
+                                       ->  Redistribute Motion 3:3  (slice3; segments: 3)
+                                             Hash Key: c.b
+                                             ->  Subquery Scan on c
+                                                   ->  Seq Scan on cte_auto cte_auto_1
+                                                         Filter: (b > 5)
+ Optimizer: Postgres query optimizer
+(19 rows)
+
+with c as (select a, b from cte_auto)
+select count(*) from c c1 join (select b, count(*) n from c where b > 5 group by b) s on c1.b = s.b;
+ count 
+-------
+   400
+(1 row)
+
+-- nor if the other reference is in a UNION ALL branch that turns out empty:
+-- the one left is not shared
+explain (costs off)
+with c as (select b, count(*) n from cte_auto group by b)
+select count(*), sum(n) from (
+  select c.n from c join cte_auto t on c.b = t.a where 0 != 0
+  union all
+  select c.n from c join cte_auto t on c.b = t.a) s;
+                                        QUERY PLAN                                        
+------------------------------------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Partial Aggregate
+               ->  Hash Join
+                     Hash Cond: (t.a = c.b)
+                     ->  Seq Scan on cte_auto t
+                     ->  Hash
+                           ->  Subquery Scan on c
+                                 ->  Finalize HashAggregate
+                                       Group Key: cte_auto.b
+                                       ->  Redistribute Motion 3:3  (slice2; segments: 3)
+                                             Hash Key: cte_auto.b
+                                             ->  Streaming Partial HashAggregate
+                                                   Group Key: cte_auto.b
+                                                   ->  Seq Scan on cte_auto
+ Optimizer: Postgres query optimizer
+(16 rows)
+
+with c as (select b, count(*) n from cte_auto group by b)
+select count(*), sum(n) from (
+  select c.n from c join cte_auto t on c.b = t.a where 0 != 0
+  union all
+  select c.n from c join cte_auto t on c.b = t.a) s;
+ count | sum 
+-------+-----
+     9 | 900
+(1 row)
+
+-- a CTE whose result isn't spread across the segments is not shared: here one
+-- reference is executed in the QD, because of the volatile function, and the
+-- other in the segments, and they couldn't share a Shared Scan
+explain (costs off)
+with c as (select 1 as x)
+select x, random() >= 0 as r from c
+union all
+select x, random() >= 0 from c, gp_dist_random('gp_id');
+                   QUERY PLAN                   
+------------------------------------------------
+ Append
+   ->  Subquery Scan on c
+         ->  Result
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Nested Loop
+               ->  Result
+               ->  Seq Scan on gp_id
+ Optimizer: Postgres query optimizer
+(8 rows)
+
+with c as (select 1 as x)
+select x, random() >= 0 as r from c
+union all
+select x, random() >= 0 from c, gp_dist_random('gp_id');
+ x | r 
+---+---
+ 1 | t
+ 1 | t
+ 1 | t
+ 1 | t
+(4 rows)
+
+-- a LIMIT that can stop early: inlined, as a shared CTE would be computed
+-- whole first
+explain (costs off)
+with c as (select a, b from cte_auto)
+select * from c c1 join c c2 using (a) limit 5;
+                             QUERY PLAN                              
+---------------------------------------------------------------------
+ Limit
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Limit
+               ->  Hash Join
+                     Hash Cond: (cte_auto.a = c2.a)
+                     ->  Seq Scan on cte_auto
+                     ->  Hash
+                           ->  Subquery Scan on c2
+                                 ->  Seq Scan on cte_auto cte_auto_1
+ Optimizer: Postgres query optimizer
+(10 rows)
+
+-- but not below an ORDER BY that needs all the rows, as the CTE's rows
+-- don't come in its order: shared
+explain (costs off)
+with c as (select a, b from cte_auto)
+select * from c c1 join c c2 using (a) order by a limit 5;
+                                 QUERY PLAN                                 
+----------------------------------------------------------------------------
+ Limit
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         Merge Key: share0_ref2.a
+         ->  Limit
+               ->  Sort
+                     Sort Key: share0_ref2.a
+                     ->  Hash Join
+                           Hash Cond: (share0_ref2.a = c2.a)
+                           ->  Shared Scan (share slice:id 1:0)
+                           ->  Hash
+                                 ->  Subquery Scan on c2
+                                       ->  Shared Scan (share slice:id 1:0)
+                                             ->  Seq Scan on cte_auto
+ Optimizer: Postgres query optimizer
+(14 rows)
+
+with c as (select a, b from cte_auto)
+select * from c c1 join c c2 using (a) order by a limit 5;
+ a | b | b 
+---+---+---
+ 1 | 1 | 1
+ 2 | 2 | 2
+ 3 | 3 | 3
+ 4 | 4 | 4
+ 5 | 5 | 5
+(5 rows)
+
+-- nor if they come sorted, which needs them all too: shared
+explain (costs off)
+with c as (select a from cte_auto order by a)
+(select a from c order by a limit 1)
+union all
+(select a from c order by a limit 1);
+                        QUERY PLAN                        
+----------------------------------------------------------
+ Append
+   ->  Limit
+         ->  Gather Motion 3:1  (slice1; segments: 3)
+               Merge Key: share0_ref1.a
+               ->  Limit
+                     ->  Shared Scan (share slice:id 1:0)
+                           ->  Sort
+                                 Sort Key: cte_auto.a
+                                 ->  Seq Scan on cte_auto
+   ->  Limit
+         ->  Gather Motion 3:1  (slice2; segments: 3)
+               Merge Key: share0_ref2.a
+               ->  Limit
+                     ->  Shared Scan (share slice:id 2:0)
+ Optimizer: Postgres query optimizer
+(15 rows)
+
+-- but if they come from an index scan, the LIMIT stops it early: inlined
+create table cte_ordered (id int) distributed by (id);
+insert into cte_ordered select i from generate_series(1, 3000) i;
+create index on cte_ordered (id);
+analyze cte_ordered;
+explain (costs off)
+with c as (select id from cte_ordered order by id)
+(select id from c order by id limit 1)
+union all
+(select id from c order by id limit 1);
+                                          QUERY PLAN                                           
+-----------------------------------------------------------------------------------------------
+ Append
+   ->  Limit
+         ->  Gather Motion 3:1  (slice1; segments: 3)
+               Merge Key: cte_ordered.id
+               ->  Limit
+                     ->  Index Only Scan using cte_ordered_id_idx on cte_ordered
+   ->  Limit
+         ->  Gather Motion 3:1  (slice2; segments: 3)
+               Merge Key: cte_ordered_1.id
+               ->  Limit
+                     ->  Index Only Scan using cte_ordered_id_idx on cte_ordered cte_ordered_1
+ Optimizer: Postgres query optimizer
+(12 rows)
+
+with c as (select id from cte_ordered order by id)
+(select id from c order by id limit 1)
+union all
+(select id from c order by id limit 1);
+ id 
+----
+  1
+  1
+(2 rows)
+
+-- the same for a GROUP BY on the ordered rows
+explain (costs off)
+with c as (select id from cte_ordered order by id)
+(select id, count(*) from c group by id order by id limit 1)
+union all
+(select id, count(*) from c group by id order by id limit 1);
+                                             QUERY PLAN                                              
+-----------------------------------------------------------------------------------------------------
+ Append
+   ->  Limit
+         ->  Gather Motion 3:1  (slice1; segments: 3)
+               Merge Key: cte_ordered.id
+               ->  Limit
+                     ->  GroupAggregate
+                           Group Key: cte_ordered.id
+                           ->  Index Only Scan using cte_ordered_id_idx on cte_ordered
+   ->  Limit
+         ->  Gather Motion 3:1  (slice2; segments: 3)
+               Merge Key: cte_ordered_1.id
+               ->  Limit
+                     ->  GroupAggregate
+                           Group Key: cte_ordered_1.id
+                           ->  Index Only Scan using cte_ordered_id_idx on cte_ordered cte_ordered_1
+ Optimizer: Postgres query optimizer
+(16 rows)
+
+-- but an ORDER BY on the groups' counts needs all of them: shared
+explain (costs off)
+with c as (select id from cte_ordered order by id)
+(select id, count(*) from c group by id order by count(*), id limit 1)
+union all
+(select id, count(*) from c group by id order by count(*), id limit 1);
+                                            QUERY PLAN                                             
+---------------------------------------------------------------------------------------------------
+ Append
+   ->  Limit
+         ->  Gather Motion 3:1  (slice1; segments: 3)
+               Merge Key: (count(*)), share0_ref1.id
+               ->  Limit
+                     ->  Sort
+                           Sort Key: (count(*)), share0_ref1.id
+                           ->  GroupAggregate
+                                 Group Key: share0_ref1.id
+                                 ->  Shared Scan (share slice:id 1:0)
+                                       ->  Index Only Scan using cte_ordered_id_idx on cte_ordered
+   ->  Limit
+         ->  Gather Motion 3:1  (slice2; segments: 3)
+               Merge Key: (count(*)), share0_ref2.id
+               ->  Limit
+                     ->  Sort
+                           Sort Key: (count(*)), share0_ref2.id
+                           ->  GroupAggregate
+                                 Group Key: share0_ref2.id
+                                 ->  Shared Scan (share slice:id 2:0)
+ Optimizer: Postgres query optimizer
+(21 rows)
+
+drop table cte_ordered;
+-- row_number() over an empty OVER () needs no order, so the LIMIT stops the
+-- scan early: inlined
+explain (costs off)
+with c as (select a, b from cte_auto)
+(select row_number() over () r from c limit 1)
+union all
+(select row_number() over () r from c limit 1);
+                          QUERY PLAN                           
+---------------------------------------------------------------
+ Append
+   ->  Limit
+         ->  WindowAgg
+               ->  Gather Motion 3:1  (slice1; segments: 3)
+                     ->  Subquery Scan on c
+                           ->  Seq Scan on cte_auto
+   ->  Limit
+         ->  WindowAgg
+               ->  Gather Motion 3:1  (slice2; segments: 3)
+                     ->  Subquery Scan on c_1
+                           ->  Seq Scan on cte_auto cte_auto_1
+ Optimizer: Postgres query optimizer
+(12 rows)
+
+with c as (select a, b from cte_auto)
+(select row_number() over () r from c limit 1)
+union all
+(select row_number() over () r from c limit 1);
+ r 
+---
+ 1
+ 1
+(2 rows)
+
+-- so does an aggregate with a frame that ends at the current row
+explain (costs off)
+with c as (select a, b from cte_auto)
+(select count(*) over (rows unbounded preceding) r from c limit 1)
+union all
+(select count(*) over (rows unbounded preceding) r from c limit 1);
+                          QUERY PLAN                           
+---------------------------------------------------------------
+ Append
+   ->  Limit
+         ->  WindowAgg
+               ->  Gather Motion 3:1  (slice1; segments: 3)
+                     ->  Subquery Scan on c
+                           ->  Seq Scan on cte_auto
+   ->  Limit
+         ->  WindowAgg
+               ->  Gather Motion 3:1  (slice2; segments: 3)
+                     ->  Subquery Scan on c_1
+                           ->  Seq Scan on cte_auto cte_auto_1
+ Optimizer: Postgres query optimizer
+(12 rows)
+
+-- but with the default frame it needs all the rows: shared
+explain (costs off)
+with c as (select a, b from cte_auto)
+(select count(*) over () r from c limit 1)
+union all
+(select count(*) over () r from c limit 1);
+                           QUERY PLAN                           
+----------------------------------------------------------------
+ Append
+   ->  Limit
+         ->  WindowAgg
+               ->  Gather Motion 3:1  (slice1; segments: 3)
+                     ->  Subquery Scan on c
+                           ->  Shared Scan (share slice:id 1:0)
+                                 ->  Seq Scan on cte_auto
+   ->  Limit
+         ->  WindowAgg
+               ->  Gather Motion 3:1  (slice2; segments: 3)
+                     ->  Subquery Scan on c_1
+                           ->  Shared Scan (share slice:id 2:0)
+ Optimizer: Postgres query optimizer
+(13 rows)
+
+with c as (select a, b from cte_auto)
+(select count(*) over () r from c limit 1)
+union all
+(select count(*) over () r from c limit 1);
+  r   
+------
+ 1000
+ 1000
+(2 rows)
+
+-- and so does ntile(), which counts them
+explain (costs off)
+with c as (select a, b from cte_auto)
+(select ntile(2) over () r from c limit 1)
+union all
+(select ntile(2) over () r from c limit 1);
+                           QUERY PLAN                           
+----------------------------------------------------------------
+ Append
+   ->  Limit
+         ->  WindowAgg
+               ->  Gather Motion 3:1  (slice1; segments: 3)
+                     ->  Subquery Scan on c
+                           ->  Shared Scan (share slice:id 1:0)
+                                 ->  Seq Scan on cte_auto
+   ->  Limit
+         ->  WindowAgg
+               ->  Gather Motion 3:1  (slice2; segments: 3)
+                     ->  Subquery Scan on c_1
+                           ->  Shared Scan (share slice:id 2:0)
+ Optimizer: Postgres query optimizer
+(13 rows)
+
+-- an ORDER BY of a constant needs no Sort, so the LIMIT stops the scan early:
+-- inlined
+explain (costs off)
+with c as (select a, b from cte_auto)
+(select a from c order by (1+1) limit 1)
+union all
+(select a from c order by (1+1) limit 1);
+                             QUERY PLAN                              
+---------------------------------------------------------------------
+ Append
+   ->  Subquery Scan on "*SELECT* 1_1"
+         ->  Limit
+               ->  Gather Motion 3:1  (slice1; segments: 3)
+                     ->  Limit
+                           ->  Subquery Scan on c
+                                 ->  Seq Scan on cte_auto
+   ->  Subquery Scan on "*SELECT* 2"
+         ->  Limit
+               ->  Gather Motion 3:1  (slice2; segments: 3)
+                     ->  Limit
+                           ->  Subquery Scan on c_1
+                                 ->  Seq Scan on cte_auto cte_auto_1
+ Optimizer: Postgres query optimizer
+(14 rows)
+
+-- the same in a window
+explain (costs off)
+with c as (select a, b from cte_auto)
+(select row_number() over (order by (1+1)) r from c limit 1)
+union all
+(select row_number() over (order by (1+1)) r from c limit 1);
+                             QUERY PLAN                              
+---------------------------------------------------------------------
+ Append
+   ->  Subquery Scan on "*SELECT* 1_1"
+         ->  Limit
+               ->  WindowAgg
+                     Order By: 2
+                     ->  Gather Motion 3:1  (slice1; segments: 3)
+                           ->  Subquery Scan on c
+                                 ->  Seq Scan on cte_auto
+   ->  Subquery Scan on "*SELECT* 2"
+         ->  Limit
+               ->  WindowAgg
+                     Order By: 2
+                     ->  Gather Motion 3:1  (slice2; segments: 3)
+                           ->  Subquery Scan on c_1
+                                 ->  Seq Scan on cte_auto cte_auto_1
+ Optimizer: Postgres query optimizer
+(16 rows)
+
+-- but not for lag(), which keeps the default frame: its end is the last peer
+-- of the current row, and here all the rows are peers: shared
+explain (costs off)
+with c as (select a, b from cte_auto)
+(select lag(a) over (order by (1+1)) r from c limit 1)
+union all
+(select lag(a) over (order by (1+1)) r from c limit 1);
+                              QUERY PLAN                              
+----------------------------------------------------------------------
+ Append
+   ->  Subquery Scan on "*SELECT* 1_1"
+         ->  Limit
+               ->  WindowAgg
+                     Order By: 2
+                     ->  Gather Motion 3:1  (slice1; segments: 3)
+                           ->  Subquery Scan on c
+                                 ->  Shared Scan (share slice:id 1:0)
+                                       ->  Seq Scan on cte_auto
+   ->  Subquery Scan on "*SELECT* 2"
+         ->  Limit
+               ->  WindowAgg
+                     Order By: 2
+                     ->  Gather Motion 3:1  (slice2; segments: 3)
+                           ->  Subquery Scan on c_1
+                                 ->  Shared Scan (share slice:id 2:0)
+ Optimizer: Postgres query optimizer
+(17 rows)
+
+-- and a DISTINCT of a constant reads all the rows: shared
+explain (costs off)
+with c as (select a, b from cte_auto)
+(select distinct 1+1 from c limit 1)
+union all
+(select distinct 1+1 from c limit 1);
+                                    QUERY PLAN                                    
+----------------------------------------------------------------------------------
+ Append
+   ->  Limit
+         ->  Gather Motion 3:1  (slice1; segments: 3)
+               ->  Limit
+                     ->  GroupAggregate
+                           Group Key: 2
+                           ->  Redistribute Motion 3:3  (slice2; segments: 3)
+                                 Hash Key: 2
+                                 ->  GroupAggregate
+                                       Group Key: 2
+                                       ->  Subquery Scan on c
+                                             ->  Shared Scan (share slice:id 2:0)
+                                                   ->  Seq Scan on cte_auto
+   ->  Limit
+         ->  Gather Motion 3:1  (slice3; segments: 3)
+               ->  Limit
+                     ->  GroupAggregate
+                           Group Key: 2
+                           ->  Redistribute Motion 3:3  (slice4; segments: 3)
+                                 Hash Key: 2
+                                 ->  GroupAggregate
+                                       Group Key: 2
+                                       ->  Subquery Scan on c_1
+                                             ->  Shared Scan (share slice:id 4:0)
+ Optimizer: Postgres query optimizer
+(25 rows)
+
+-- a shared CTE in a shared CTE: c1 is shared in the plan of c2, which is
+-- shared too
+explain (costs off)
+with c1 as materialized (select a, b from cte_auto),
+     c2 as (select x.a, y.b from c1 x join c1 y using (a))
+select count(*) from c2 p join c2 q using (a);
+                                          QUERY PLAN                                          
+----------------------------------------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Partial Aggregate
+               ->  Hash Join
+                     Hash Cond: (share0_ref2.a = q.a)
+                     ->  Shared Scan (share slice:id 1:0)
+                     ->  Hash
+                           ->  Subquery Scan on q
+                                 ->  Shared Scan (share slice:id 1:0)
+                                       ->  Hash Join
+                                             Hash Cond: (share1_ref2.a = y.a)
+                                             ->  Shared Scan (share slice:id 1:1)
+                                             ->  Hash
+                                                   ->  Subquery Scan on y
+                                                         ->  Shared Scan (share slice:id 1:1)
+                                                               ->  Seq Scan on cte_auto
+ Optimizer: Postgres query optimizer
+(17 rows)
+
+with c1 as materialized (select a, b from cte_auto),
+     c2 as (select x.a, y.b from c1 x join c1 y using (a))
+select count(*) from c2 p join c2 q using (a);
+ count 
+-------
+  1000
+(1 row)
+
+-- a CTE that refers to an outer query level is not shared, as a Shared Scan
+-- can't have outer params
+create table cte_outer (a int) distributed by (a);
+insert into cte_outer values (1), (2);
+explain (costs off)
+select o.a, s.v from cte_outer o, lateral (
+  with c as (select b + o.a as v from cte_auto where a <= 3)
+  select v from c union all select v from c) s
+order by 1, 2;
+                          QUERY PLAN                           
+---------------------------------------------------------------
+ Gather Motion 3:1  (slice1; segments: 3)
+   Merge Key: o.a, ((cte_auto.b + o.a))
+   ->  Sort
+         Sort Key: o.a, ((cte_auto.b + o.a))
+         ->  Nested Loop
+               ->  Broadcast Motion 3:3  (slice2; segments: 3)
+                     ->  Seq Scan on cte_outer o
+               ->  Materialize
+                     ->  Append
+                           ->  Seq Scan on cte_auto
+                                 Filter: (a <= 3)
+                           ->  Seq Scan on cte_auto cte_auto_1
+                                 Filter: (a <= 3)
+ Optimizer: Postgres query optimizer
+(14 rows)
+
+select o.a, s.v from cte_outer o, lateral (
+  with c as (select b + o.a as v from cte_auto where a <= 3)
+  select v from c union all select v from c) s
+order by 1, 2;
+ a | v 
+---+---
+ 1 | 2
+ 1 | 2
+ 1 | 3
+ 1 | 3
+ 1 | 4
+ 1 | 4
+ 2 | 3
+ 2 | 3
+ 2 | 4
+ 2 | 4
+ 2 | 5
+ 2 | 5
+(12 rows)
+
+-- also if it does so only in an aggregate's FILTER
+select o.a, s.v from cte_outer o, lateral (
+  with c as (select b, count(*) filter (where a > o.a) as v
+             from cte_auto where a <= 3 group by b)
+  select v from c union all select v from c) s
+order by 1, 2;
+ a | v 
+---+---
+ 1 | 0
+ 1 | 0
+ 1 | 1
+ 1 | 1
+ 1 | 1
+ 1 | 1
+ 2 | 0
+ 2 | 0
+ 2 | 0
+ 2 | 0
+ 2 | 1
+ 2 | 1
+(12 rows)
+
+-- nor is one that does so only through another CTE, at its level or above
+select o.a, s.v from cte_outer o, lateral (
+  with c1 as (select b + o.a as v from cte_auto where a <= 3),
+       c2 as (select v from c1)
+  select v from c2 union all select v from c2) s
+order by 1, 2;
+ a | v 
+---+---
+ 1 | 2
+ 1 | 2
+ 1 | 3
+ 1 | 3
+ 1 | 4
+ 1 | 4
+ 2 | 3
+ 2 | 3
+ 2 | 4
+ 2 | 4
+ 2 | 5
+ 2 | 5
+(12 rows)
+
+select o.a, s.v from cte_outer o, lateral (
+  with c1 as (select b + o.a as v from cte_auto where a <= 3)
+  select v from (
+    with c2 as (select v from c1)
+    select v from c2 union all select v from c2) ss) s
+order by 1, 2;
+ a | v 
+---+---
+ 1 | 2
+ 1 | 2
+ 1 | 3
+ 1 | 3
+ 1 | 4
+ 1 | 4
+ 2 | 3
+ 2 | 3
+ 2 | 4
+ 2 | 4
+ 2 | 5
+ 2 | 5
+(12 rows)
+
+drop table cte_outer;
+-- CTEs that each read the previous one twice: looking for outer references in
+-- them must not take exponential time
+set statement_timeout = '10s';
+do $$
+begin
+  execute (
+    select 'explain with c0 as materialized (select a, b from cte_auto)'
+      || string_agg(format(', c%s as materialized (select x.a, y.b from c%s x join c%s y using (a))',
+                           i, i - 1, i - 1), '' order by i)
+      || ', z as (select a, b from c26) select count(*) from z p join z q using (a)'
+    from generate_series(1, 26) i);
+end
+$$;
+reset statement_timeout;
+reset gp_cte_sharing_auto;
+reset gp_cte_sharing;
+reset optimizer;
+drop table cte_auto;

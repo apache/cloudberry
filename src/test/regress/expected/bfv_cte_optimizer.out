@@ -384,7 +384,9 @@ END;
 $$ LANGUAGE plpgsql;
 -- Setup tables
 CREATE TABLE sisc_t1(a int, b int) DISTRIBUTED BY (a);
-INSERT INTO sisc_t1 VALUES (1, 1), (2, 2), (5, 5);
+-- Have more rows in sisc_t1 than in sisc_t2, so that the hash side of the joins
+-- below is sisc_t2, and the SISC is on the probe side
+INSERT INTO sisc_t1 SELECT i, i FROM generate_series(1, 30) i;
 ANALYZE sisc_t1;
 CREATE TABLE sisc_t2(c int, d int) DISTRIBUTED BY (c);
 -- Ensure that sisc_t2 has 0 tuple on seg2
@@ -856,3 +858,155 @@ select ((with cte as (select * from jazz) select 1 from cte cte1, cte cte2 limit
 (1 row)
 
 reset optimizer_trace_fallback;
+-- The Postgres planner removes an IN clause that just reads a CTE if another
+-- IN clause of the same WHERE joins the CTE and so implies the first one.
+set optimizer = off;
+create table redundant_in_o (k int, w int) distributed by (k);
+create table redundant_in_r (k int, b bigint) distributed by (k);
+insert into redundant_in_o select nullif(i % 10, 0), i % 4 from generate_series(1, 40) i;
+insert into redundant_in_r select nullif(i % 6, 0), i % 3 from generate_series(1, 12) i;
+analyze redundant_in_o;
+analyze redundant_in_r;
+-- removed
+explain (costs off)
+with c as (select k from redundant_in_o where w > 1)
+select count(*) from redundant_in_o o
+where o.k in (select k from c)
+  and o.k in (select r.k from redundant_in_r r, c where r.k = c.k);
+                               QUERY PLAN                               
+------------------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Partial Aggregate
+               ->  Hash Semi Join
+                     Hash Cond: (o.k = r.k)
+                     ->  Seq Scan on redundant_in_o o
+                     ->  Hash
+                           ->  Hash Join
+                                 Hash Cond: (redundant_in_o.k = r.k)
+                                 ->  Seq Scan on redundant_in_o
+                                       Filter: (w > 1)
+                                 ->  Hash
+                                       ->  Seq Scan on redundant_in_r r
+ Optimizer: Postgres query optimizer
+(14 rows)
+
+with c as (select k from redundant_in_o where w > 1)
+select count(*) from redundant_in_o o
+where o.k in (select k from c)
+  and o.k in (select r.k from redundant_in_r r, c where r.k = c.k);
+ count 
+-------
+    20
+(1 row)
+
+-- the same without the removal
+set gp_enable_redundant_in_removal = off;
+explain (costs off)
+with c as (select k from redundant_in_o where w > 1)
+select count(*) from redundant_in_o o
+where o.k in (select k from c)
+  and o.k in (select r.k from redundant_in_r r, c where r.k = c.k);
+                                  QUERY PLAN                                  
+------------------------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Partial Aggregate
+               ->  Hash Semi Join
+                     Hash Cond: (o.k = share0_ref1.k)
+                     ->  Hash Semi Join
+                           Hash Cond: (o.k = r.k)
+                           ->  Seq Scan on redundant_in_o o
+                           ->  Hash
+                                 ->  Hash Join
+                                       Hash Cond: (share0_ref2.k = r.k)
+                                       ->  Shared Scan (share slice:id 1:0)
+                                       ->  Hash
+                                             ->  Seq Scan on redundant_in_r r
+                     ->  Hash
+                           ->  Shared Scan (share slice:id 1:0)
+                                 ->  Seq Scan on redundant_in_o
+                                       Filter: (w > 1)
+ Optimizer: Postgres query optimizer
+(19 rows)
+
+with c as (select k from redundant_in_o where w > 1)
+select count(*) from redundant_in_o o
+where o.k in (select k from c)
+  and o.k in (select r.k from redundant_in_r r, c where r.k = c.k);
+ count 
+-------
+    20
+(1 row)
+
+reset gp_enable_redundant_in_removal;
+-- one of two identical clauses must stay
+with c as (select k from redundant_in_o where w > 2)
+select count(*) from redundant_in_o o
+where o.k in (select k from c) and o.k in (select k from c);
+ count 
+-------
+    20
+(1 row)
+
+-- not removed: the CTE is on the nullable side of an outer join
+explain (costs off)
+with c as (select k from redundant_in_o where w > 2)
+select count(*) from redundant_in_o o
+where o.k in (select k from c)
+  and o.k in (select r.k from redundant_in_r r left join c on r.k = c.k);
+                                    QUERY PLAN                                    
+----------------------------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather Motion 3:1  (slice1; segments: 3)
+         ->  Partial Aggregate
+               ->  Hash Semi Join
+                     Hash Cond: (o.k = share0_ref1.k)
+                     ->  Hash Semi Join
+                           Hash Cond: (o.k = r.k)
+                           ->  Seq Scan on redundant_in_o o
+                           ->  Hash
+                                 ->  Hash Left Join
+                                       Hash Cond: (r.k = share0_ref2.k)
+                                       ->  Seq Scan on redundant_in_r r
+                                       ->  Hash
+                                             ->  Shared Scan (share slice:id 1:0)
+                     ->  Hash
+                           ->  Shared Scan (share slice:id 1:0)
+                                 ->  Seq Scan on redundant_in_o
+                                       Filter: (w > 2)
+ Optimizer: Postgres query optimizer
+(19 rows)
+
+with c as (select k from redundant_in_o where w > 2)
+select count(*) from redundant_in_o o
+where o.k in (select k from c)
+  and o.k in (select r.k from redundant_in_r r left join c on r.k = c.k);
+ count 
+-------
+    12
+(1 row)
+
+-- not removed: the second clause refers to another CTE of the same name
+with c as (select k from redundant_in_o where w > 2)
+select count(*) from redundant_in_o o
+where o.k in (select k from c)
+  and o.k in (with c as (select k from redundant_in_o)
+              select r.k from redundant_in_r r, c where r.k = c.k);
+ count 
+-------
+    12
+(1 row)
+
+-- not removed: the clauses are not ANDed
+with c as (select k from redundant_in_o where w > 2)
+select count(*) from redundant_in_o o
+where o.k in (select k from c)
+   or o.k in (select r.k from redundant_in_r r, c where r.k = c.k);
+ count 
+-------
+    20
+(1 row)
+
+drop table redundant_in_o, redundant_in_r;
+reset optimizer;
