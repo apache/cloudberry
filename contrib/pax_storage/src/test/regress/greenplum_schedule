@@ -216,7 +216,8 @@ test: disable_autovacuum
 # the end of VACUUM FULL.
 
 # uao_catalog_tables/uaocs_catalog_tables/uao_compaction/threshold/uaocs_compaction/threshold
-# should always be below disable_autovacuum, don't change the order.
+# are not run here.  They also need a restart after disable_autovacuum, see
+# restart_cluster in src/test/regress.
 test: freeze_aux_tables
 
 # cbdb parallel test
