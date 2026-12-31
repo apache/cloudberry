@@ -700,7 +700,8 @@ public:
 	// create Equivalence Class based on the breakpoints
 	static CColRefSetArray *createEquivalenceClasses(CMemoryPool *mp,
 													 CColRefSet *pcrs,
-													 const INT setBoundary[]);
+													 const INT setBoundary[],
+													 ULONG numBoundaries);
 };	// class CTestUtils
 
 

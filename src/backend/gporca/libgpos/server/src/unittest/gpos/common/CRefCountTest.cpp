@@ -17,6 +17,15 @@
 #include "gpos/task/CAutoTraceFlag.h"
 #include "gpos/test/CUnittest.h"
 
+// GCC and Clang report AddressSanitizer in different ways
+#if defined(__SANITIZE_ADDRESS__)
+#define GPOS_TEST_ASAN
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define GPOS_TEST_ASAN
+#endif
+#endif
+
 using namespace gpos;
 
 //---------------------------------------------------------------------------
@@ -47,7 +56,9 @@ CRefCountTest::EresUnittest()
 // to 0. The header is part of the allocation block so that's probably
 // legal.  Although Mac sets this to 0, it's not necessarily something we
 // can assume.
-#ifndef __APPLE__
+//
+// The test reads freed memory on purpose, so skip it with AddressSanitizer.
+#if !defined(__APPLE__) && !defined(GPOS_TEST_ASAN)
 		GPOS_UNITTEST_FUNC_ASSERT(CRefCountTest::EresUnittest_Check)
 #endif
 #endif	// GPOS_DEBUG

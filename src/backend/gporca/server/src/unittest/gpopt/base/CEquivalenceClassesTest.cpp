@@ -145,15 +145,18 @@ CEquivalenceClassesTest::EresUnittest_IntersectEquivalanceClasses()
 	// Generate equivalence classes
 	INT setBoundaryFirst[] = {2, 5, 7};
 	CColRefSetArray *pdrgpFirst =
-		CTestUtils::createEquivalenceClasses(mp, pcrs, setBoundaryFirst);
+		CTestUtils::createEquivalenceClasses(
+			mp, pcrs, setBoundaryFirst, GPOS_ARRAY_SIZE(setBoundaryFirst));
 
 	INT setBoundarySecond[] = {1, 4, 5, 6};
 	CColRefSetArray *pdrgpSecond =
-		CTestUtils::createEquivalenceClasses(mp, pcrs, setBoundarySecond);
+		CTestUtils::createEquivalenceClasses(
+			mp, pcrs, setBoundarySecond, GPOS_ARRAY_SIZE(setBoundarySecond));
 
 	INT setBoundaryExpected[] = {1, 2, 4, 5, 6, 7};
 	CColRefSetArray *pdrgpIntersectExpectedOp =
-		CTestUtils::createEquivalenceClasses(mp, pcrs, setBoundaryExpected);
+		CTestUtils::createEquivalenceClasses(
+			mp, pcrs, setBoundaryExpected, GPOS_ARRAY_SIZE(setBoundaryExpected));
 
 	CColRefSetArray *pdrgpResult =
 		CUtils::PdrgpcrsIntersectEquivClasses(mp, pdrgpFirst, pdrgpSecond);
