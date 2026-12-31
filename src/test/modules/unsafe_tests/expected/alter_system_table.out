@@ -7,6 +7,8 @@
 -- The "on" tests should where possible be wrapped in BEGIN/ROLLBACK
 -- blocks so as to not leave a mess around.
 CREATE USER regress_user_ast;
+-- Cloudberry: CREATE TRIGGER rejects statement-level triggers by default
+SET gp_enable_statement_trigger = on;
 SET allow_system_table_mods = off;
 -- create new table in pg_catalog
 CREATE TABLE pg_catalog.test (a int);
@@ -19,13 +21,14 @@ ERROR:  column "b" has pseudo-type anyarray
 ALTER TABLE pg_namespace ADD CONSTRAINT foo UNIQUE USING INDEX pg_namespace_nspname_index;
 ERROR:  permission denied: "pg_namespace" is a system catalog
 -- write to system catalog table as superuser
--- (allowed even without allow_system_table_mods)
+-- (Cloudberry: not allowed without allow_system_table_mods)
 INSERT INTO pg_description (objoid, classoid, objsubid, description) VALUES (0, 0, 0, 'foo');
+ERROR:  permission denied: "pg_description" is a system catalog
 -- write to system catalog table as normal user
 GRANT INSERT ON pg_description TO regress_user_ast;
 SET ROLE regress_user_ast;
 INSERT INTO pg_description (objoid, classoid, objsubid, description) VALUES (0, 0, 1, 'foo');
-ERROR:  permission denied for table pg_description
+ERROR:  permission denied: "pg_description" is a system catalog
 RESET ROLE;
 -- policy on system catalog
 CREATE POLICY foo ON pg_description FOR SELECT USING (description NOT LIKE 'secret%');

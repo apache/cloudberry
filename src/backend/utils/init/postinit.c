@@ -78,6 +78,7 @@
 #include "utils/builtins.h"
 #include "utils/fmgroids.h"
 #include "utils/guc_hooks.h"
+#include "utils/guc_tables.h"
 #include "utils/memutils.h"
 #include "utils/pg_locale.h"
 #include "utils/portal.h"
@@ -106,6 +107,8 @@ static void IdleStatsUpdateTimeoutHandler(void);
 static void ClientCheckTimeoutHandler(void);
 static bool ThereIsAtLeastOneRole(void);
 static void process_startup_options(Port *port, bool am_superuser);
+static void process_privileged_option(char *name, const char *value,
+									  GucContext gucctx);
 static void process_settings(Oid databaseid, Oid roleid);
 
 extern bool DoingCommandRead;
@@ -1787,10 +1790,60 @@ process_startup_options(Port *port, bool am_superuser)
 			char *name = NULL;
 			char *val = NULL;
 			ParseLongOption(av[i], &name, &val);
-			SetConfigOption(name, val, gucctx, PGC_S_SESSION);
+			if (strchr(name, '/') != NULL)
+				process_privileged_option(name, val, gucctx);
+			else
+				SetConfigOption(name, val, gucctx, PGC_S_SESSION);
 		}
 		pfree(av);
 	}
+}
+
+/*
+ * Apply a superuser-only GUC that the QD sent for an ordinary role.  See
+ * addPrivilegedOption() for the format of the name.
+ *
+ * Don't trust the QD about the privilege: the role that logged in must be able
+ * to SET ROLE to the role that set the value, and that one needs SET privilege
+ * on the GUC.  That can fail, for example if a SECURITY DEFINER function set the
+ * GUC, or if a privilege was revoked since.  Then log it and keep our own value,
+ * rather than refuse the connection.  Do the same if the value isn't valid here.
+ */
+static void
+process_privileged_option(char *name, const char *value, GucContext gucctx)
+{
+	char	   *suffix = strchr(name, '/');
+	struct config_generic *record;
+	Oid			srole;
+	char		kind;
+
+	if (value == NULL ||
+		sscanf(suffix, "/%u/%c", &srole, &kind) != 2 ||
+		(kind != 'c' && kind != 's'))
+		ereport(FATAL,
+				(errcode(ERRCODE_PROTOCOL_VIOLATION),
+				 errmsg("invalid startup option \"%s\"", name)));
+	*suffix = '\0';
+
+	/* The role that logged in is the one that set a connection option. */
+	if (kind == 'c')
+		srole = GetUserId();
+
+	/* Only a connection option can set a GUC that is fixed after that. */
+	record = find_option(name, false, true, LOG);
+
+	if (!member_can_set_role(GetUserId(), srole) ||
+		(kind == 's' && record && record->context != PGC_SUSET))
+	{
+		ereport(LOG,
+				(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
+				 errmsg("permission denied to set parameter \"%s\"", name)));
+		return;
+	}
+
+	(void) set_config_option_ext(name, value, gucctx,
+								 kind == 'c' ? PGC_S_CLIENT : PGC_S_SESSION,
+								 srole, GUC_ACTION_SET, true, LOG, false);
 }
 
 /*

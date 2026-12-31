@@ -1,8 +1,14 @@
+-- Cloudberry: internal errors end with the source location.  Ignore it.
+-- start_matchsubs
+-- m/ \(pg_walinspect\.c:\d+\)/
+-- s/ \(pg_walinspect\.c:\d+\)//
+-- end_matchsubs
 CREATE EXTENSION pg_walinspect;
 -- Mask DETAIL messages as these could refer to current LSN positions.
 \set VERBOSITY terse
 -- Make sure checkpoints don't interfere with the test.
 SELECT 'init' FROM pg_create_physical_replication_slot('regress_pg_walinspect_slot', true, false);
+WARNING:  replication slot "regress_pg_walinspect_slot" created only on this segment
  ?column? 
 ----------
  init
@@ -93,9 +99,10 @@ SELECT COUNT(*) >= 1 AS ok FROM pg_get_wal_block_info(:'wal_lsn1', :'wal_lsn2');
 -- ===================================================================
 -- Test for filtering out WAL records of a particular table
 -- ===================================================================
-SELECT oid AS sample_tbl_oid FROM pg_class WHERE relname = 'sample_tbl' \gset
+-- Cloudberry: the relfilenode of a new table differs from its OID.
+SELECT relfilenode AS sample_tbl_relfilenode FROM pg_class WHERE relname = 'sample_tbl' \gset
 SELECT COUNT(*) >= 1 AS ok FROM pg_get_wal_records_info(:'wal_lsn1', :'wal_lsn2')
-			WHERE block_ref LIKE concat('%', :'sample_tbl_oid', '%') AND resource_manager = 'Heap';
+			WHERE block_ref LIKE concat('%', :'sample_tbl_relfilenode', '%') AND resource_manager = 'Heap';
  ok 
 ----
  t
@@ -121,7 +128,7 @@ UPDATE sample_tbl SET col1 = col1 + 1 WHERE col1 = 1;
 SELECT pg_current_wal_lsn() AS wal_lsn4 \gset
 -- Check if we get block data from WAL record.
 SELECT COUNT(*) >= 1 AS ok FROM pg_get_wal_block_info(:'wal_lsn3', :'wal_lsn4')
-  WHERE relfilenode = :'sample_tbl_oid' AND block_data IS NOT NULL;
+  WHERE relfilenode = :'sample_tbl_relfilenode' AND block_data IS NOT NULL;
  ok 
 ----
  t
@@ -134,7 +141,7 @@ UPDATE sample_tbl SET col1 = col1 + 1 WHERE col1 = 2;
 SELECT pg_current_wal_lsn() AS wal_lsn6 \gset
 -- Check if we get FPI from WAL record.
 SELECT COUNT(*) >= 1 AS ok FROM pg_get_wal_block_info(:'wal_lsn5', :'wal_lsn6')
-  WHERE relfilenode = :'sample_tbl_oid' AND block_fpi_data IS NOT NULL;
+  WHERE relfilenode = :'sample_tbl_relfilenode' AND block_fpi_data IS NOT NULL;
  ok 
 ----
  t

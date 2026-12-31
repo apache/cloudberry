@@ -9,6 +9,9 @@
 
 CREATE USER regress_user_ast;
 
+-- Cloudberry: CREATE TRIGGER rejects statement-level triggers by default
+SET gp_enable_statement_trigger = on;
+
 SET allow_system_table_mods = off;
 
 -- create new table in pg_catalog
@@ -21,7 +24,7 @@ CREATE TABLE t1x (a int, b anyarray);
 ALTER TABLE pg_namespace ADD CONSTRAINT foo UNIQUE USING INDEX pg_namespace_nspname_index;
 
 -- write to system catalog table as superuser
--- (allowed even without allow_system_table_mods)
+-- (Cloudberry: not allowed without allow_system_table_mods)
 INSERT INTO pg_description (objoid, classoid, objsubid, description) VALUES (0, 0, 0, 'foo');
 
 -- write to system catalog table as normal user

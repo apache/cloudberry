@@ -3681,7 +3681,7 @@ set_config_option_ext(const char *name, const char *value,
 			{
 				ereport(elevel,
 						(errcode(ERRCODE_CANT_CHANGE_RUNTIME_PARAM),
-						 errmsg("parameter \"%s\" cannot be set after connection starts",
+						 errmsg("parameter \"%s\" cannot be set after connection start",
 								name)));
 				return 0;
 			}
@@ -3696,6 +3696,18 @@ set_config_option_ext(const char *name, const char *value,
 				AclResult	aclresult;
 
 				aclresult = pg_parameter_aclcheck(name, srole, ACL_SET);
+
+				/*
+				 * Cloudberry: members of mdb_admin, if that role exists, may
+				 * also set the parameters marked mdb_admin_allowed.
+				 */
+				if (aclresult != ACLCHECK_OK && record->mdb_admin_allowed)
+				{
+					role = get_role_oid("mdb_admin", true);
+					if (is_member_of_role(GetUserId(), role))
+						aclresult = ACLCHECK_OK;
+				}
+
 				if (aclresult != ACLCHECK_OK)
 				{
 					/* No granted privilege */
@@ -3705,15 +3717,6 @@ set_config_option_ext(const char *name, const char *value,
 									name)));
 					return 0;
 				}
-
-				role = get_role_oid("mdb_admin", true /*if nodoby created mdb_admin role in this database*/);
- 				if (!(record->mdb_admin_allowed && is_member_of_role(GetUserId(), role))) {
-					ereport(elevel,
-							(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
-							errmsg("permission denied to set parameter \"%s\"",
-									name)));
-				}
-				return 0;
 			}
 			break;
 		case PGC_USERSET:
@@ -4756,6 +4759,32 @@ AlterSystemSetConfigFile(AlterSystemStmt *altersysstmt)
 			elog(ERROR, "unrecognized alter system stmt type: %d",
 				 altersysstmt->setstmt->kind);
 			break;
+	}
+
+	/*
+	 * Check permission to run ALTER SYSTEM on the target variable
+	 *
+	 * Cloudberry: the FTS message handler also comes here, through
+	 * set_gp_replication_config(), and is always allowed.
+	 */
+	if (!am_ftshandler && !superuser())
+	{
+		if (resetall)
+			ereport(ERROR,
+					(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
+					 errmsg("permission denied to perform ALTER SYSTEM RESET ALL")));
+		else
+		{
+			AclResult	aclresult;
+
+			aclresult = pg_parameter_aclcheck(name, GetUserId(),
+											  ACL_ALTER_SYSTEM);
+			if (aclresult != ACLCHECK_OK)
+				ereport(ERROR,
+						(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
+						 errmsg("permission denied to set parameter \"%s\"",
+								name)));
+		}
 	}
 
 	/*

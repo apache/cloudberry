@@ -120,6 +120,7 @@ CREATE TABLE tenant_table (i integer);
 CREATE INDEX tenant_idx ON tenant_table(i);
 CREATE VIEW tenant_view AS SELECT * FROM pg_catalog.pg_class;
 REVOKE ALL PRIVILEGES ON tenant_table FROM PUBLIC;
+NOTICE:  no privileges could be revoked
 -- fail, these objects belonging to regress_tenant
 SET SESSION AUTHORIZATION regress_createrole;
 DROP INDEX tenant_idx;
@@ -147,6 +148,7 @@ GRANT CREATE ON DATABASE regression TO regress_tenant2;
 SET SESSION AUTHORIZATION regress_tenant2;
 CREATE TABLE tenant2_table (i integer);
 REVOKE ALL PRIVILEGES ON tenant2_table FROM PUBLIC;
+NOTICE:  no privileges could be revoked
 -- ok, because we have SET and INHERIT on regress_tenant2
 SET SESSION AUTHORIZATION regress_createrole;
 CREATE SCHEMA regress_tenant2_schema AUTHORIZATION regress_tenant2;

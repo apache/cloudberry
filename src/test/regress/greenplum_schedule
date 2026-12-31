@@ -70,6 +70,8 @@ test: orca_volatile_aggregate
 test: filter gpctas gpdist gpdist_opclasses gpdist_legacy_opclasses matrix sublink table_functions olap_setup complex opclass_ddl information_schema guc_env_var gp_explain distributed_transactions explain_format olap_plans gp_copy_dtx
 # below test(s) inject faults so each of them need to be in a separate group
 test: guc_gp
+# guc_privs_gp uses ALTER SYSTEM, so run it on its own
+test: guc_privs_gp
 test: toast
 test: misc_jiras
 test: statement_mem_for_windowagg
