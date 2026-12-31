@@ -284,6 +284,70 @@ INFO:  (slice 1) Dispatch command to ALL contents: 0 1 2
 (3 rows)
 
 ------------------------
+-- The distribution key is compared with a constant of another type. The
+-- constant can't be passed to the hash function of the key's type, so there
+-- must be no direct dispatch, except between integer types.
+create table direct_test_float4 (key float4, value int) distributed by (key);
+INFO:  Distributed transaction command 'Distributed Prepare' to ALL contents: 0 1 2
+INFO:  Distributed transaction command 'Distributed Commit Prepared' to ALL contents: 0 1 2
+insert into direct_test_float4 select i + 0.5, i from generate_series(1, 6) i;
+INFO:  (slice 0) Dispatch command to ALL contents: 0 1 2
+INFO:  (slice 1) Dispatch command to SINGLE content
+INFO:  Distributed transaction command 'Distributed Prepare' to ALL contents: 0 1 2
+INFO:  Distributed transaction command 'Distributed Commit Prepared' to ALL contents: 0 1 2
+delete from direct_test_float4 where key = 2.5;
+INFO:  (slice 0) Dispatch command to ALL contents: 0 1 2
+INFO:  Distributed transaction command 'Distributed Prepare' to ALL contents: 0 1 2
+INFO:  Distributed transaction command 'Distributed Commit Prepared' to ALL contents: 0 1 2
+delete from direct_test_float4 where key = 3.5::float8;
+INFO:  (slice 0) Dispatch command to ALL contents: 0 1 2
+INFO:  Distributed transaction command 'Distributed Prepare' to ALL contents: 0 1 2
+INFO:  Distributed transaction command 'Distributed Commit Prepared' to ALL contents: 0 1 2
+-- same type: DO direct dispatch
+delete from direct_test_float4 where key = 4.5::float4;
+INFO:  (slice 0) Dispatch command to SINGLE content
+INFO:  Distributed transaction command 'Distributed Commit (one-phase)' to SINGLE content
+select * from direct_test_float4 order by key;
+INFO:  (slice 1) Dispatch command to ALL contents: 0 1 2
+ key | value 
+-----+-------
+ 1.5 |     1
+ 5.5 |     5
+ 6.5 |     6
+(3 rows)
+
+create table direct_test_int4 (key int4, value int) distributed by (key);
+INFO:  Distributed transaction command 'Distributed Prepare' to ALL contents: 0 1 2
+INFO:  Distributed transaction command 'Distributed Commit Prepared' to ALL contents: 0 1 2
+insert into direct_test_int4 select i, i from generate_series(1, 6) i;
+INFO:  (slice 0) Dispatch command to ALL contents: 0 1 2
+INFO:  (slice 1) Dispatch command to SINGLE content
+INFO:  Distributed transaction command 'Distributed Prepare' to ALL contents: 0 1 2
+INFO:  Distributed transaction command 'Distributed Commit Prepared' to ALL contents: 0 1 2
+-- integer types: DO direct dispatch
+delete from direct_test_int4 where key = 2::int8;
+INFO:  (slice 0) Dispatch command to SINGLE content
+INFO:  Distributed transaction command 'Distributed Commit (one-phase)' to SINGLE content
+delete from direct_test_int4 where key = 3::int2;
+INFO:  (slice 0) Dispatch command to SINGLE content
+INFO:  Distributed transaction command 'Distributed Commit (one-phase)' to SINGLE content
+select * from direct_test_int4 order by key;
+INFO:  (slice 1) Dispatch command to ALL contents: 0 1 2
+ key | value 
+-----+-------
+   1 |     1
+   4 |     4
+   5 |     5
+   6 |     6
+(4 rows)
+
+drop table direct_test_float4;
+INFO:  Distributed transaction command 'Distributed Prepare' to ALL contents: 0 1 2
+INFO:  Distributed transaction command 'Distributed Commit Prepared' to ALL contents: 0 1 2
+drop table direct_test_int4;
+INFO:  Distributed transaction command 'Distributed Prepare' to ALL contents: 0 1 2
+INFO:  Distributed transaction command 'Distributed Commit Prepared' to ALL contents: 0 1 2
+------------------------
 -- A subquery
 --
 set test_print_direct_dispatch_info=off;

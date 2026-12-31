@@ -175,6 +175,28 @@ execute test_update(2);
 select * from direct_test;
 
 ------------------------
+-- The distribution key is compared with a constant of another type. The
+-- constant can't be passed to the hash function of the key's type, so there
+-- must be no direct dispatch, except between integer types.
+create table direct_test_float4 (key float4, value int) distributed by (key);
+insert into direct_test_float4 select i + 0.5, i from generate_series(1, 6) i;
+delete from direct_test_float4 where key = 2.5;
+delete from direct_test_float4 where key = 3.5::float8;
+-- same type: DO direct dispatch
+delete from direct_test_float4 where key = 4.5::float4;
+select * from direct_test_float4 order by key;
+
+create table direct_test_int4 (key int4, value int) distributed by (key);
+insert into direct_test_int4 select i, i from generate_series(1, 6) i;
+-- integer types: DO direct dispatch
+delete from direct_test_int4 where key = 2::int8;
+delete from direct_test_int4 where key = 3::int2;
+select * from direct_test_int4 order by key;
+
+drop table direct_test_float4;
+drop table direct_test_int4;
+
+------------------------
 -- A subquery
 --
 set test_print_direct_dispatch_info=off;

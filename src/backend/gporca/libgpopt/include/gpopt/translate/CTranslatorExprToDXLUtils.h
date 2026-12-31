@@ -88,13 +88,13 @@ private:
 		CMemoryPool *mp, CMDAccessor *md_accessor, CExpression *pexprHashed,
 		CConstraint *pcnstr);
 
+public:
 	// check if the given constant value for a particular distribution column can be used
 	// to identify which segment to direct dispatch to.
 	static BOOL FDirectDispatchable(CMDAccessor *md_accessor,
 									const CColRef *pcrDistrCol,
 									const CDXLDatum *dxl_datum);
 
-public:
 	// construct a default properties container
 	static CDXLPhysicalProperties *GetProperties(CMemoryPool *mp);
 
