@@ -3494,6 +3494,26 @@ ON t1.tradingday = t2.tradingday;
 
 DROP TABLE t_clientinstrumentind2, t_clientproductind2;
 
+-- Test that ORCA finds a plan without dynamic partition elimination if both sides
+-- of a join have a partitioned table below a GROUP BY, LIMIT or UNION, or in a CTE
+-- that is used twice.
+CREATE TABLE both_pt1 (k int, c int, v int) DISTRIBUTED BY (c)
+PARTITION BY RANGE (k) (START (0) END (40) EVERY (10));
+CREATE TABLE both_pt2 (LIKE both_pt1) DISTRIBUTED BY (c)
+PARTITION BY RANGE (k) (START (0) END (40) EVERY (10));
+INSERT INTO both_pt1 SELECT g % 40, g % 7, g FROM generate_series(0, 399) g;
+INSERT INTO both_pt2 SELECT * FROM both_pt1;
+ANALYZE both_pt1;
+ANALYZE both_pt2;
+SELECT count(*), sum(n), sum(m) FROM (SELECT k, count(*) n FROM both_pt1 GROUP BY k) x
+JOIN (SELECT k, count(*) m FROM both_pt2 GROUP BY k) y USING (k);
+SELECT count(*) FROM (SELECT k FROM both_pt1 ORDER BY v LIMIT 5) x
+JOIN (SELECT k FROM both_pt2 ORDER BY v LIMIT 5) y USING (k);
+SELECT count(*) FROM (SELECT k FROM both_pt1 UNION SELECT k FROM both_pt2) x
+JOIN (SELECT k FROM both_pt2 UNION SELECT k FROM both_pt1) y USING (k);
+WITH q AS (SELECT k FROM both_pt1) SELECT count(*) FROM q x JOIN q y USING (k);
+DROP TABLE both_pt1, both_pt2;
+
 -- Test ORCA not falling back to Postgres planner during
 -- SimplifySelectOnOuterJoin stage. Previously, we could get assertion error
 -- trying to EberEvaluate() strict function with zero arguments.

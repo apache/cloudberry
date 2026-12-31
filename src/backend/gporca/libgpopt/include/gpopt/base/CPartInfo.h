@@ -111,6 +111,10 @@ private:
 	// partition table consumers
 	CPartInfoEntryArray *m_pdrgppartentries;
 
+	// Is dynamic partition elimination (DPE) from above this operator maybe impossible?
+	// For example, there can be a Motion for a GROUP BY above a consumer.
+	BOOL m_may_block_dpe{false};
+
 	// private ctor
 	explicit CPartInfo(CPartInfoEntryArray *pdrgppartentries);
 
@@ -142,6 +146,18 @@ public:
 
 	// part keys of the entry at the given position
 	CPartKeysArray *Pdrgppartkeys(ULONG ulPos) const;
+
+	BOOL
+	MayBlockDPE() const
+	{
+		return m_may_block_dpe;
+	}
+
+	void
+	SetMayBlockDPE()
+	{
+		m_may_block_dpe = 0 < UlConsumers();
+	}
 
 	// check if part info contains given scan id
 	BOOL FContainsScanId(ULONG scan_id) const;

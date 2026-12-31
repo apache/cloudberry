@@ -164,6 +164,13 @@ public:
 		return m_pdrgpexprOuterKeys;
 	}
 
+	// also optimize the join without dynamic partition elimination (DPE)
+	void
+	AddRequestWithoutDPE()
+	{
+		SetPartPropagateRequests(2);
+	}
+
 	//-------------------------------------------------------------------------------------
 	// Required Plan Properties
 	//-------------------------------------------------------------------------------------

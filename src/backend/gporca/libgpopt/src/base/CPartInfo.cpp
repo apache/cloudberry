@@ -321,7 +321,10 @@ CPartInfo::PpartinfoWithRemappedKeys(CMemoryPool *mp, CColRefArray *pdrgpcrSrc,
 	pcrs->Release();
 	colref_mapping->Release();
 
-	return GPOS_NEW(mp) CPartInfo(pdrgppartentries);
+	CPartInfo *result = GPOS_NEW(mp) CPartInfo(pdrgppartentries);
+	result->m_may_block_dpe = m_may_block_dpe;
+
+	return result;
 }
 
 //---------------------------------------------------------------------------
@@ -371,7 +374,11 @@ CPartInfo::PpartinfoCombine(CMemoryPool *mp, CPartInfo *ppartinfoFst,
 		}
 	}
 
-	return GPOS_NEW(mp) CPartInfo(pdrgppartentries);
+	CPartInfo *result = GPOS_NEW(mp) CPartInfo(pdrgppartentries);
+	result->m_may_block_dpe =
+		ppartinfoFst->m_may_block_dpe || ppartinfoSnd->m_may_block_dpe;
+
+	return result;
 }
 
 //---------------------------------------------------------------------------

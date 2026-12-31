@@ -226,6 +226,12 @@ CLogicalSetOp::DerivePartitionInfo(CMemoryPool *mp,
 		ppartinfo = ppartinfoCombined;
 	}
 
+	if (COperator::EopLogicalUnionAll != Eopid())
+	{
+		// the other set operations are implemented with a GROUP BY or a join
+		ppartinfo->SetMayBlockDPE();
+	}
+
 	return ppartinfo;
 }
 
