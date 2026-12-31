@@ -6229,6 +6229,20 @@ CTranslatorExprToDXL::GetDXLDirectDispatchInfo(CExpression *pexprDML)
 		const CRange *prng = (*pci->Pdrgprng())[0];
 		dxl_datum = CTranslatorExprToDXLUtils::GetDatumVal(m_mp, m_pmda,
 														   prng->PdatumLeft());
+
+		// The constant may come from a cross-type comparison, such as a
+		// float4 distribution key compared with a float8 constant. The
+		// target segment is computed by passing the constant to the hash
+		// function of the distribution key's type, so the two types must
+		// be compatible. Otherwise the statement goes to the wrong segment.
+		if (!CTranslatorExprToDXLUtils::FDirectDispatchable(
+				m_pmda, pcrDistrCol, dxl_datum))
+		{
+			dxl_datum->Release();
+			pdrgpdxldatum->Release();
+			pcnstrDistrCol->Release();
+			return nullptr;
+		}
 	}
 	else
 	{
