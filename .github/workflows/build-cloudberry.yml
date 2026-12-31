@@ -389,6 +389,7 @@ jobs:
                "make_configs":["src/pl/plperl:installcheck",
                                "src/pl/plpgsql/src:installcheck",
                                "src/pl/plpython:installcheck",
+                               "src/pl/tcl:install installcheck TCL_LIB_SPEC=-ltcl",
                                "src/test/modules/dummy_index_am:install installcheck",
                                "src/test/modules/dummy_seclabel:install installcheck",
                                "src/test/modules/parallel_customscan:install installcheck",
@@ -403,7 +404,8 @@ jobs:
                                "src/test/modules/test_planner:install installcheck",
                                "src/test/modules/test_rbtree:install installcheck",
                                "src/test/modules/test_regex:install installcheck",
-                               "src/test/modules/test_shm_mq:install installcheck"]
+                               "src/test/modules/test_shm_mq:install installcheck"],
+               "test_packages":"tcl-devel"
               },
               {"test": "ic-mcxt_mem_tracker",
                "make_configs":["src/test/modules/test_mcxt_mem_tracker:installcheck"]
