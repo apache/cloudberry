@@ -3510,10 +3510,16 @@ ExtractAuthIntervalClause(DefElem *defel, authInterval *interval)
 	}
 	interval->start.day = ExtractAuthInterpretDay(start->day);
 	temp = start->time != NULL ? strVal(start->time) : "00:00:00";
-	interval->start.time = DatumGetTimeADT(DirectFunctionCall1(time_in, CStringGetDatum(temp)));
+	interval->start.time = DatumGetTimeADT(DirectFunctionCall3(time_in,
+													CStringGetDatum(temp),
+													ObjectIdGetDatum(InvalidOid),
+													Int32GetDatum(-1)));
 	interval->end.day = ExtractAuthInterpretDay(end->day);
 	temp = end->time != NULL ? strVal(end->time) : "24:00:00";
-	interval->end.time = DatumGetTimeADT(DirectFunctionCall1(time_in, CStringGetDatum(temp)));
+	interval->end.time = DatumGetTimeADT(DirectFunctionCall3(time_in,
+													CStringGetDatum(temp),
+													ObjectIdGetDatum(InvalidOid),
+													Int32GetDatum(-1)));
 	if (point_cmp(&interval->start, &interval->end) > 0)
 		ereport(ERROR,
 				(errcode(ERRCODE_SYNTAX_ERROR),
