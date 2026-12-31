@@ -1059,9 +1059,6 @@ public:
 
 	static BOOL FContainsScalarIdentNullTest(CExpression *pexpr);
 
-	static CTableDescriptorHashSet *RemoveDuplicateMdids(
-		CMemoryPool *mp, CTableDescriptorHashSet *tabdescs);
-
 	static BOOL FHasCrossSliceReplicatedCTEConsumer(CMemoryPool *mp,
 													CExpression *pexpr);
 

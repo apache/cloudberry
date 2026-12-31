@@ -68,6 +68,17 @@ CPhysicalInnerHashJoin::PdshashedCreateMatching(
 {
 	GPOS_ASSERT(nullptr != pdshashed);
 
+	for (CDistributionSpecHashed *pds = pdshashed;
+		 IsNullAware() && nullptr != pds; pds = pds->PdshashedEquiv())
+	{
+		if (!pds->FNullsColocated())
+		{
+			// NULLs match, so the matching keys can also have NULLs on any segment
+			pdshashed->AddRef();
+			return pdshashed;
+		}
+	}
+
 	CDistributionSpecHashed *pdshashedMatching =
 		PdshashedMatching(mp, pdshashed, ulSourceChild);
 

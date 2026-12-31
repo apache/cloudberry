@@ -448,7 +448,7 @@
         </dxl:Comparison>
       </dxl:LogicalJoin>
     </dxl:Query>
-    <dxl:Plan Id="0" SpaceSize="7600">
+    <dxl:Plan Id="0" SpaceSize="5388">
       <dxl:HashJoin JoinType="Full">
         <dxl:Properties>
           <dxl:Cost StartupCost="0" TotalCost="1299.001538" Rows="3.000000" Width="20"/>
