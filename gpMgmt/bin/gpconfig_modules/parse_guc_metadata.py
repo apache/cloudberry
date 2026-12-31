@@ -29,7 +29,8 @@ change a GUC.  The Makefile in gpMgmt/bin will use this parser to
     def get_source_c_file_paths():
         mypath = os.path.realpath(__file__)
         misc_dir = os.path.join(os.path.dirname(mypath), "../../../src/backend/utils/misc")
-        return [os.path.join(misc_dir, "guc.c"), os.path.join(misc_dir, "guc_gp.c")]
+        # guc_tables.c has the GUCs of PostgreSQL, guc_gp.c those of Cloudberry.
+        return [os.path.join(misc_dir, "guc_tables.c"), os.path.join(misc_dir, "guc_gp.c")]
 
     def parse_gucs(self, guc_path):
         with open(guc_path) as f:
@@ -38,13 +39,19 @@ change a GUC.  The Makefile in gpMgmt/bin will use this parser to
         return self.disallowed_in_file_pattern.finditer(combined)
 
     def write_gucs_to_file(self, filepath):
+        titles = []
+        for guc_source in self.get_source_c_file_paths():
+            found = [match.group(1) for match in self.parse_gucs(guc_source)]
+            # PostgreSQL moves the GUC definitions from time to time: to
+            # guc_tables.c in version 16, to guc_parameters.dat in version 19.
+            # Fail the build then, or gpconfig silently accepts these GUCs.
+            if not found:
+                raise Exception("no GUC with GUC_DISALLOW_IN_FILE found in %s; "
+                                "were the GUC definitions moved?" % guc_source)
+            titles.extend(found)
         with open(filepath, 'w') as f:
-            paths = self.get_source_c_file_paths()
-            for guc_source in paths:
-                hits = self.parse_gucs(guc_source)
-                for match in hits:
-                    title = match.groups()
-                    f.write("%s\n" % title)
+            for title in titles:
+                f.write("%s\n" % title)
 
     def main(self):
         if len(sys.argv) < 2:
