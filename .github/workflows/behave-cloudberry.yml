@@ -100,6 +100,16 @@ permissions:
 env:
   LOG_RETENTION_DAYS: 7
   ENABLE_DEBUG: false
+  # Settings for the test clusters.  Many scenarios stop a mirror and then
+  # wait for FTS to mark it down.  With the default settings, a probe every
+  # 60 seconds and a grace period of 30 seconds, each such wait takes about a
+  # minute.  10 is the lowest probe interval allowed.  The grace period must
+  # leave a healthy mirror time to reconnect after its primary restarts: the
+  # WAL receiver retries every 5 seconds, so 15 allows for two failed attempts.
+  # demo_cluster.sh reads this variable, so the settings also apply to the
+  # clusters that scenarios create with it, but not to those that a scenario
+  # creates by running gpinitsystem itself.
+  BLDWRAP_POSTGRES_CONF_ADDONS: gp_fts_probe_interval=10|gp_fts_mark_mirror_down_grace_period=15
 
 jobs:
   prepare-behave-matrix:
@@ -649,7 +659,7 @@ jobs:
           set -eo pipefail
           chmod +x "${SRC_DIR}"/devops/build/automation/cloudberry/scripts/create-cloudberry-demo-cluster.sh
 
-          if ! time su - gpadmin -c "cd ${SRC_DIR} && NUM_PRIMARY_MIRROR_PAIRS='3' SRC_DIR=${SRC_DIR} ${SRC_DIR}/devops/build/automation/cloudberry/scripts/create-cloudberry-demo-cluster.sh"; then
+          if ! time su - gpadmin -c "cd ${SRC_DIR} && NUM_PRIMARY_MIRROR_PAIRS='3' BLDWRAP_POSTGRES_CONF_ADDONS='${BLDWRAP_POSTGRES_CONF_ADDONS}' SRC_DIR=${SRC_DIR} ${SRC_DIR}/devops/build/automation/cloudberry/scripts/create-cloudberry-demo-cluster.sh"; then
             echo "::error::Demo cluster creation failed"
             exit 1
           fi
@@ -779,7 +789,7 @@ jobs:
               echo "Behave args: $behave_args"
             fi
 
-            if ! time su - gpadmin -c "cd ${SRC_DIR}/gpMgmt && source /usr/local/cloudberry-db/cloudberry-env.sh && source ${SRC_DIR}/gpAux/gpdemo/gpdemo-env.sh && SRC_DIR=${SRC_DIR} PYTHONPATH=${SRC_DIR}/gpMgmt:\$PYTHONPATH behave $behave_args $behave_targets" \
+            if ! time su - gpadmin -c "cd ${SRC_DIR}/gpMgmt && source /usr/local/cloudberry-db/cloudberry-env.sh && source ${SRC_DIR}/gpAux/gpdemo/gpdemo-env.sh && BLDWRAP_POSTGRES_CONF_ADDONS='${BLDWRAP_POSTGRES_CONF_ADDONS}' SRC_DIR=${SRC_DIR} PYTHONPATH=${SRC_DIR}/gpMgmt:\$PYTHONPATH behave $behave_args $behave_targets" \
                  2>&1 | tee -a "$config_log"; then
               echo "::warning::Behave execution reported failures"
               behave_rc=1

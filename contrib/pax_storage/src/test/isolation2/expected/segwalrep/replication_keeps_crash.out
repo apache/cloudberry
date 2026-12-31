@@ -10,11 +10,27 @@
 -- More details please refer to FTSGetReplicationDisconnectTime.
 
 -- modify fts gucs to speed up the test.
-1: select pg_reload_conf();
- pg_reload_conf 
-----------------
- t              
-(1 row)
+-- start_ignore
+-- Cloudberry: external FTS does not have this GUC.
+1: alter system set gp_fts_probe_interval to 10;
+ALTER
+-- end_ignore
+1: alter system set gp_fts_replication_attempt_count to 3;
+ALTER
+-- Cloudberry: the grace period also starts when the primary does, and an
+-- earlier test may have just restarted it. Keep it above the 5 seconds between
+-- two attempts, so that only the attempt count can mark the mirror down.
+1: alter system set gp_fts_mark_mirror_down_grace_period to 10;
+ALTER
+-- Cloudberry: the primary uses these two, so reload the segments too.
+1: select gp_segment_id, pg_reload_conf() from gp_id union select gp_segment_id, pg_reload_conf() from gp_dist_random('gp_id');
+ gp_segment_id | pg_reload_conf 
+---------------+----------------
+ -1            | t              
+ 0             | t              
+ 1             | t              
+ 2             | t              
+(4 rows)
 
 SELECT role, preferred_role, content, status FROM gp_segment_configuration;
  role | preferred_role | content | status 
@@ -108,8 +124,19 @@ SELECT role, preferred_role, content, status FROM gp_segment_configuration;
 drop table mirror_block_t1;
 DROP
 
-1: select pg_reload_conf();
- pg_reload_conf 
-----------------
- t              
-(1 row)
+-- start_ignore
+1: alter system reset gp_fts_probe_interval;
+ALTER
+-- end_ignore
+1: alter system reset gp_fts_replication_attempt_count;
+ALTER
+1: alter system reset gp_fts_mark_mirror_down_grace_period;
+ALTER
+1: select gp_segment_id, pg_reload_conf() from gp_id union select gp_segment_id, pg_reload_conf() from gp_dist_random('gp_id');
+ gp_segment_id | pg_reload_conf 
+---------------+----------------
+ -1            | t              
+ 0             | t              
+ 1             | t              
+ 2             | t              
+(4 rows)
