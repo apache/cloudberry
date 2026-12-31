@@ -4242,7 +4242,8 @@ CTestUtils::EresUnittest_RunTestsWithoutAdditionalTraceFlags(
 // Create Equivalence Class based on the breakpoints
 CColRefSetArray *
 CTestUtils::createEquivalenceClasses(CMemoryPool *mp, CColRefSet *pcrs,
-									 const INT setBoundary[])
+									 const INT setBoundary[],
+									 ULONG numBoundaries)
 {
 	INT i = 0;
 	ULONG bpIndex = 0;
@@ -4254,7 +4255,7 @@ CTestUtils::createEquivalenceClasses(CMemoryPool *mp, CColRefSet *pcrs,
 
 	while (crsi.Advance())
 	{
-		if (i == setBoundary[bpIndex])
+		if (bpIndex < numBoundaries && i == setBoundary[bpIndex])
 		{
 			pdrgcrs->Append(pcrsLoop);
 			CColRefSet *pcrsLoop1 = GPOS_NEW(mp) CColRefSet(mp);

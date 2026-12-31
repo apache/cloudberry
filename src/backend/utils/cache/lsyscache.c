@@ -4524,6 +4524,7 @@ get_cast_func(Oid oidSrc, Oid oidDest, bool *is_binary_coercible, Oid *oidCastFu
 	{
 		*is_binary_coercible = true;
 		*oidCastFunc = 0;
+		*pathtype = COERCION_PATH_RELABELTYPE;
 		return true;
 	}
 	

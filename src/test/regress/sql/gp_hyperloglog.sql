@@ -9,6 +9,14 @@ SELECT gp_hyperloglog_get_estimate(
                'base64')::gp_hyperloglog_estimator)::text
        ::gp_hyperloglog_estimator) IS NOT NULL;
 
+-- The estimate scales with the number of registers up to the largest b.
+SELECT b,
+       round(gp_hyperloglog_get_estimate(
+           encode(decode(lpad(to_hex(b), 2, '0') || '080200ffffffff'
+                         || repeat('01', (2^b)::int) || repeat('00', 65), 'hex'),
+                  'base64')::gp_hyperloglog_estimator)::numeric, 0) AS estimate
+FROM generate_series(15, 18) AS b;
+
 -- Merging two compatible aggregate states still produces a valid estimate.
 WITH left_estimator AS (
     SELECT gp_hyperloglog_accum(i)::text::gp_hyperloglog_estimator AS state

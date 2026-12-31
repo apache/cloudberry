@@ -10,6 +10,8 @@
 //---------------------------------------------------------------------------
 #include "gpos/utils.h"
 
+#include <algorithm>
+
 #include "gpos/types.h"
 
 // using 16 addresses a line fits exactly into 80 characters
@@ -56,22 +58,31 @@ gpos::Print(WCHAR *wsz)
 IOstream &
 gpos::HexDump(IOstream &os, const void *pv, ULLONG size)
 {
-	for (ULONG i = 0; i < 1 + (size / GPOS_MEM_BPL); i++)
+	for (ULLONG offset = 0; offset < size; offset += GPOS_MEM_BPL)
 	{
 		// starting address of line
-		BYTE *buf = ((BYTE *) pv) + (GPOS_MEM_BPL * i);
+		BYTE *buf = ((BYTE *) pv) + offset;
+		// the last line can be shorter
+		const ULLONG len = std::min<ULLONG>(GPOS_MEM_BPL, size - offset);
 		os << (void *) buf << "  ";
 		os << COstream::EsmHex;
 
 		// individual bytes
 		for (ULONG j = 0; j < GPOS_MEM_BPL; j++)
 		{
-			if (buf[j] < 16)
+			if (j >= len)
 			{
-				os << "0";
+				os << "   ";
 			}
+			else
+			{
+				if (buf[j] < 16)
+				{
+					os << "0";
+				}
 
-			os << (ULONG) buf[j] << " ";
+				os << (ULONG) buf[j] << " ";
+			}
 
 			// separator in middle of line
 			if (j + 1 == GPOS_MEM_BPL / 2)
@@ -84,7 +95,7 @@ gpos::HexDump(IOstream &os, const void *pv, ULLONG size)
 		os << " ";
 
 		// text representation
-		for (ULONG j = 0; j < GPOS_MEM_BPL; j++)
+		for (ULONG j = 0; j < len; j++)
 		{
 			// print only 'visible' characters
 			if (buf[j] >= 0x20 && buf[j] <= 0x7f)

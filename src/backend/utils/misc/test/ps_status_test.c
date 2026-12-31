@@ -19,6 +19,7 @@ test__set_ps_display(void **state)
 {
 	ps_buffer = (char *) malloc(64 * sizeof(char));
 	memset(ps_buffer, 0x7F, 64 * sizeof(char));
+	ps_buffer[63] = '\0';
 	ps_buffer_fixed_size = 25;
 	ps_buffer_size = 32;
 	last_status_len = 0;

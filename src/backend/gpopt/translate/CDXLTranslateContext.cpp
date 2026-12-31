@@ -104,7 +104,12 @@ CDXLTranslateContext::CopyParamHashmap(ULongToColParamMap *original)
 		const ULONG colid = colidparamid->GetColId();
 		ULONG *key = GPOS_NEW(m_mp) ULONG(colid);
 		colidparamid->AddRef();
-		m_colid_to_paramid_map->Insert(key, colidparamid);
+		if (!m_colid_to_paramid_map->Insert(key, colidparamid))
+		{
+			// the column is already mapped, keep the existing entry
+			GPOS_DELETE(key);
+			colidparamid->Release();
+		}
 	}
 }
 

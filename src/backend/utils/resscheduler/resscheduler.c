@@ -593,6 +593,7 @@ ResLockPortal(Portal portal, QueryDesc *qDesc)
 				incData.portalId = portal->portalId;
 				incData.increments[RES_COUNT_LIMIT] = 1;
 				incData.increments[RES_COST_LIMIT] = ceil(plan->total_cost);
+				incData.isHold = false;
 
 				if (!IsResManagerMemoryPolicyNone())
 				{
@@ -796,6 +797,7 @@ ResLockUtilityPortal(Portal portal, float4 ignoreCostLimit)
 		incData.portalId = portal->portalId;
 		incData.increments[RES_COUNT_LIMIT] = 1;
 		incData.increments[RES_COST_LIMIT] = ignoreCostLimit;
+		incData.isHold = false;
 		incData.increments[RES_MEMORY_LIMIT] = (Cost) 0.0;
 		shouldReleaseLock = true;
 

@@ -343,6 +343,10 @@ CFileTest::Unittest_WriteInconsistentSize(const CHAR *szTmpFile)
 
 	ULONG ulExpectSize = length - ulShortfall;
 
+	// room for a write that is longer than szData
+	BYTE rgbLarge[length + ulShortfall] = {0};
+	clib::Memcpy(rgbLarge, szData, length);
+
 	CFileWriterInternal wr;
 
 	wr.Open(szTmpFile, ulWdPerms);
@@ -358,7 +362,7 @@ CFileTest::Unittest_WriteInconsistentSize(const CHAR *szTmpFile)
 
 	// try to write data with length larger than buffer size
 	ulExpectSize += (length + ulShortfall);
-	wr.Write(szData, length + ulShortfall);
+	wr.Write(rgbLarge, length + ulShortfall);
 
 	// test file size
 	GPOS_UNITTEST_ASSERT(ulExpectSize == wr.FileSize());
