@@ -228,6 +228,7 @@ jobs:
                 "gppylib.test.unit.test_unit_gpsegrecovery",
                 "gppylib.test.unit.test_unit_gpsegsetuprecovery",
                 "gppylib.test.unit.test_unit_gpsegstart",
+                "gppylib.test.unit.test_unit_gpshrink",
                 "gppylib.test.unit.test_unit_gpssh",
                 "gppylib.test.unit.test_unit_gpstate",
                 "gppylib.test.unit.test_unit_gpstop",
