@@ -1541,6 +1541,68 @@ select c1 from t1_lasj where c1 not in (select c1n from t2_lasj_has_null where 2
 (0 rows)
 
 abort;
+-- A hash anti join that is rescanned: its hash table isn't complete if it found a
+-- NULL, and a NULL that it found in an earlier scan doesn't count. All rows of
+-- rescan_x are on one segment, so that the same join runs for all of them.
+create table rescan_x(k int, d int) distributed by (d);
+create table rescan_o(k int, b int) distributed by (k);
+create table rescan_i(k int, b int) distributed by (k);
+insert into rescan_x select g, 1 from generate_series(0, 2) g;
+insert into rescan_o select g % 3, g from generate_series(1, 30) g;
+insert into rescan_i values (0, 1), (0, null), (1, 2), (2, 3);
+analyze rescan_x;
+analyze rescan_o;
+analyze rescan_i;
+set enable_nestloop = off;
+select k, (select count(*) from rescan_o o where o.k = x.k and o.b not in (select b from rescan_i)) n
+from rescan_x x order by k;
+ k | n 
+---+---
+ 0 | 0
+ 1 | 0
+ 2 | 0
+(3 rows)
+
+explain (costs off)
+select k, (select count(*) from rescan_o o where o.b not in (select b from rescan_i i where i.k = x.k)) n
+from rescan_x x order by k;
+                                                                                                                                                                        QUERY PLAN                                                                                                                                                                         
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Sort Key: x.k
+   ->  Result
+         ->  Gather Motion 3:1  (slice1; segments: 3)
+               ->  Seq Scan on rescan_x x
+         SubPlan 2
+           ->  Aggregate
+                 ->  Result
+                       Filter: (SubPlan 1)
+                       ->  Materialize
+                             ->  Gather Motion 3:1  (slice2; segments: 3)
+                                   ->  Seq Scan on rescan_o o
+                       SubPlan 1
+                         ->  Result
+                               Filter: ((CASE WHEN (sum((CASE WHEN (o.b = i.b) THEN 1 ELSE 0 END)) IS NULL) THEN true WHEN (sum((CASE WHEN (i.b IS NULL) THEN 1 ELSE 0 END)) > '0'::bigint) THEN NULL::boolean WHEN (o.b IS NULL) THEN NULL::boolean WHEN (sum((CASE WHEN (o.b = i.b) THEN 1 ELSE 0 END)) = '0'::bigint) THEN true ELSE false END) = true)
+                               ->  Aggregate
+                                     ->  Result
+                                           Filter: (i.k = x.k)
+                                           ->  Materialize
+                                                 ->  Gather Motion 3:1  (slice3; segments: 3)
+                                                       ->  Seq Scan on rescan_i i
+ Optimizer: GPORCA
+(22 rows)
+
+select k, (select count(*) from rescan_o o where o.b not in (select b from rescan_i i where i.k = x.k)) n
+from rescan_x x order by k;
+ k | n  
+---+----
+ 0 |  0
+ 1 | 29
+ 2 | 29
+(3 rows)
+
+reset enable_nestloop;
+drop table rescan_x, rescan_o, rescan_i;
 reset search_path;
 drop schema notin cascade;
 NOTICE:  drop cascades to 18 other objects
