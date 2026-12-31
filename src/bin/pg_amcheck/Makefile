@@ -45,9 +45,7 @@ clean distclean maintainer-clean:
 	rm -rf tmp_check
 
 check:
-	echo "skip pg_amcheck since contrib/amcheck is not supported well currently."
-#$(prove_check)
+	$(prove_check)
 
 installcheck:
-	echo "skip pg_amcheck since contrib/amcheck is not supported well currently."
-#$(prove_installcheck)
+	$(prove_installcheck)
