@@ -1013,7 +1013,7 @@ sub start
 		# -w is now the default but having it here does no harm and helps
 		# compatibility with older versions.
 		$ret = PostgreSQL::Test::Utils::system_log('pg_ctl', '-w', '-D', $self->data_dir, '-l',
-		$self->logfile, '-o', "--cluster-name=$name -c gp_role=utility --gp_dbid=$self->{_dbid} --gp_contentid=0 -c maintenance_mode=on",
+		$self->logfile, '-o', "--cluster-name=$name -c gp_role=utility --gp_dbid=$self->{_dbid} --gp_contentid=$self->{_contentid} -c maintenance_mode=on",
 			'start');
 	}
 
@@ -1413,6 +1413,12 @@ with different build parameters. The provided path must be the parent of the
 installation's 'bin' and 'lib' directories. In the common case where this is
 not provided, Postgres binaries will be found in the caller's PATH.
 
+=item gp_contentid => -1
+
+Cloudberry: the content ID the node is started with.  It defaults to 0, a
+segment in utility mode; -1 starts the node as a coordinator, which is what
+a single-node (gp_internal_is_singlenode) instance runs as.
+
 =back
 
 =cut
@@ -1473,6 +1479,7 @@ sub new
 		_logfile =>
 		  "$PostgreSQL::Test::Utils::log_path/${testname}_${name}.log",
 		_dbid => $last_dbid,
+		_contentid => $params{gp_contentid} // 0,
 	};
 
 	if ($params{install_path})

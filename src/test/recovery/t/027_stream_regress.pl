@@ -5,22 +5,19 @@ use PostgreSQL::Test::Cluster;
 use PostgreSQL::Test::Utils;
 use Test::More;
 
-# Cloudberry: parallel_schedule regression tests require a full cluster
-# with segments and cannot run on a standalone utility-mode TAP test node.
-# Disable this test entirely.
-plan tests => 1;
-is(-1, -1, "Disable: parallel_schedule requires a full Cloudberry cluster");
-done_testing();
-exit;
-
 use File::Basename;
 
 # Initialize primary node
-my $node_primary = PostgreSQL::Test::Cluster->new('primary');
+# Cloudberry: start the nodes as coordinators (content -1), the way a
+# single-node instance runs; see below.
+my $node_primary =
+  PostgreSQL::Test::Cluster->new('primary', gp_contentid => -1);
 $node_primary->init(allows_streaming => 1);
 
 # Increase some settings that Cluster->new makes too low by default.
-$node_primary->adjust_conf('postgresql.conf', 'max_connections', '25');
+# Cloudberry: 50 rather than 25, since the singlenode_regress schedule used
+# below has groups of up to 22 tests.
+$node_primary->adjust_conf('postgresql.conf', 'max_connections', '50');
 $node_primary->append_conf('postgresql.conf',
 	'max_prepared_transactions = 10');
 
@@ -38,6 +35,32 @@ compute_query_id = 'regress'
 # makes synchronized seqscans more probable, it risks changing the results of
 # some test queries.  Disable synchronized seqscans to prevent that.
 $node_primary->append_conf('postgresql.conf', 'synchronize_seqscans = off');
+# Cloudberry: with 32kB blocks, Cluster->new's 1MB is only 32 buffers, too few
+# for some index builds ("no unpinned buffers available"), and some plans in
+# the singlenode_regress expected output need the larger size ic-singlenode
+# runs with.
+$node_primary->adjust_conf('postgresql.conf', 'shared_buffers', '128MB');
+
+# Cloudberry: a TAP node is a single instance without segments, so the
+# regress parallel_schedule, whose expected output assumes a full cluster,
+# cannot run here.  Run the singlenode_regress parallel_schedule instead and
+# put the node in single-node mode, the way ic-singlenode runs it.  The
+# standby inherits these settings through the base backup.
+$node_primary->append_conf(
+	'postgresql.conf',
+	qq{gp_internal_is_singlenode = on
+gp_appendonly_insert_files = 0
+});
+# Cloudberry: log_line_prefix is defunct, so reading pg_file_settings in the
+# sysviews test warns about the line Cluster->init writes.  Drop it.
+{
+	my $conffile = $node_primary->data_dir . '/postgresql.conf';
+	my $conf = slurp_file($conffile);
+	$conf =~ s/^log_line_prefix\b.*\n//mg;
+	open my $fh, '>', $conffile or die "could not write \"$conffile\": $!";
+	print $fh $conf;
+	close $fh;
+}
 
 # WAL consistency checking is resource intensive so require opt-in with the
 # PG_TEST_EXTRA environment variable.
@@ -60,7 +83,8 @@ my $backup_name = 'my_backup';
 $node_primary->backup($backup_name);
 
 # Create streaming standby linking to primary
-my $node_standby_1 = PostgreSQL::Test::Cluster->new('standby_1');
+my $node_standby_1 =
+  PostgreSQL::Test::Cluster->new('standby_1', gp_contentid => -1);
 $node_standby_1->init_from_backup($node_primary, $backup_name,
 	has_streaming => 1);
 $node_standby_1->append_conf('postgresql.conf',
@@ -72,8 +96,29 @@ $node_standby_1->start;
 my $dlpath = dirname($ENV{REGRESS_SHLIB});
 my $outputdir = $PostgreSQL::Test::Utils::tmp_check;
 
+# Cloudberry: pg_regress looks up the coordinator's hostname in
+# gp_segment_configuration, which is empty on a TAP node.  Register the
+# primary there, as gpinitsystem does.
+$node_primary->safe_psql('postgres',
+	"SELECT pg_catalog.gp_add_segment("
+	  . $node_primary->dbid
+	  . "::int2, -1::int2, 'p', 'p', 's', 'u', "
+	  . $node_primary->port
+	  . ", 'localhost', 'localhost', '"
+	  . $node_primary->data_dir
+	  . "')");
+
+# Cloudberry: pg_regress does not create the tablespace directory; the
+# singlenode_regress Makefile does that before running it.
+mkdir "$outputdir/testtablespace";
+
 # Run the regression tests against the primary.
 my $extra_opts = $ENV{EXTRA_REGRESS_OPTS} || "";
+# Cloudberry: pg_regress queries the server (gp_internal_is_singlenode and
+# gp_segment_configuration) before it applies --host and --port, so point the
+# environment at the primary as well.
+local $ENV{PGHOST} = $node_primary->host;
+local $ENV{PGPORT} = $node_primary->port;
 my $rc =
   system($ENV{PG_REGRESS}
 	  . " $extra_opts "
@@ -83,9 +128,11 @@ my $rc =
 	  . $node_primary->host . " "
 	  . "--port="
 	  . $node_primary->port . " "
-	  . "--schedule=../regress/parallel_schedule "
-	  . "--max-concurrent-tests=20 "
-	  . "--inputdir=../regress "
+	  . "--schedule=../singlenode_regress/parallel_schedule "
+	  . "--max-concurrent-tests=24 "
+	  . "--inputdir=../singlenode_regress "
+	  . "--init-file=../singlenode_regress/init_file "
+	  . "--expecteddir=\"$outputdir\" "
 	  . "--outputdir=\"$outputdir\"");
 if ($rc != 0)
 {
