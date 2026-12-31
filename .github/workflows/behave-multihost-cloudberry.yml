@@ -165,7 +165,6 @@ jobs:
           chown -R gpadmin:gpadmin .
           chmod -R 755 .
           chmod 777 build-logs
-          rm -rf /__t/*
           echo "SRC_DIR=${GITHUB_WORKSPACE}" | tee -a "$GITHUB_ENV"
 
       - name: Run Apache Cloudberry configure script
