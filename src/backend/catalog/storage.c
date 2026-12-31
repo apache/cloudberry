@@ -787,11 +787,17 @@ smgrDoPendingSyncs(bool isCommit, bool isParallelWorker)
 	/*
 	 * Skip syncing nodes that smgrDoPendingDeletes() will delete. Also skip
 	 * the no need sync pending delete item.
+	 *
+	 * Skip append-optimized tables as well.  Their files are not made of
+	 * pages, so the code below cannot read them, and they were already
+	 * fsynced by AppendOnlyStorageWrite_FlushAndCloseFile().
 	 */
 	for (pending = pendingDeletes; pending != NULL; pending = pending->next)
 	{
 		Assert(pending->action);
-		if (pending->atCommit || !(pending->action->flags & PENDING_REL_DELETE_NEED_SYNC))
+		if (pending->atCommit ||
+			!(pending->action->flags & PENDING_REL_DELETE_NEED_SYNC) ||
+			pending->rlocator.smgr_which == SMGR_AO)
 			(void) hash_search(pendingSyncHash, &pending->rlocator,
 							   HASH_REMOVE, NULL);
 	}
