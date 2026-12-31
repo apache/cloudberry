@@ -273,9 +273,11 @@ IsMemoryIntensiveOperator(Node *node, PlannedStmt *stmt)
  * RunsBranchesOneAtATime
  *    Return true if the given node runs its branches one after another.
  *
- * Only one branch of such a node runs at a time, so memory is reserved for
- * its largest branch instead of the sum of all branches.  Otherwise a table
- * with hundreds of partitions needs tens of megabytes just to start a query.
+ * Reserve fixed memory for non-memory-intensive operators in only the largest
+ * branch.  Otherwise a table with hundreds of partitions needs tens of
+ * megabytes just to start a query.  Memory-intensive operators must still be
+ * counted across all branches: for example, a HashAggregate can retain its
+ * hash table after its branch has finished producing tuples.
  *
  * This holds for an Append.  Asynchronous branches run together, and a
  * MergeAppend reads all branches at once, so those do not count.
@@ -346,39 +348,33 @@ static bool PolicyAutoPrelimWalker(Node *node, PolicyAutoContext *context)
 
 /*
  * PolicyAutoPrelimBranches
- *    Count the operators of an Append, keeping only its largest branch.
+ *    Sum memory-intensive operators across Append branches, but take only the
+ *    largest non-memory-intensive operator count.
  *    See RunsBranchesOneAtATime().
  */
 static bool
 PolicyAutoPrelimBranches(Append *append, PolicyAutoContext *context)
 {
-	uint64		baseMemIntense;
 	uint64		baseNonMemIntense;
-	uint64		maxMemIntense = 0;
 	uint64		maxNonMemIntense = 0;
 	ListCell   *lc;
 
 	if (walk_plan_node_fields((Plan *) append, PolicyAutoPrelimWalker_adapter, context))
 		return true;
 
-	baseMemIntense = context->numMemIntensiveOperators;
 	baseNonMemIntense = context->numNonMemIntensiveOperators;
 
 	foreach(lc, append->appendplans)
 	{
-		context->numMemIntensiveOperators = baseMemIntense;
 		context->numNonMemIntensiveOperators = baseNonMemIntense;
 
 		if (PolicyAutoPrelimWalker((Node *) lfirst(lc), context))
 			return true;
 
-		maxMemIntense = Max(maxMemIntense,
-							context->numMemIntensiveOperators - baseMemIntense);
 		maxNonMemIntense = Max(maxNonMemIntense,
 							   context->numNonMemIntensiveOperators - baseNonMemIntense);
 	}
 
-	context->numMemIntensiveOperators = baseMemIntense + maxMemIntense;
 	context->numNonMemIntensiveOperators = baseNonMemIntense + maxNonMemIntense;
 
 	return false;
@@ -840,9 +836,10 @@ PolicyEagerFreePrelimWalker(Node *node, PolicyEagerFreeContext *context)
  * PolicyEagerFreePrelimBranches
  *    Same as PolicyAutoPrelimBranches(), for the eager free policy.
  *
- * Only operators in the Append's own group are counted this way.  A branch
- * that starts its own group, for example with a sort, is still added in full,
- * so we may reserve a little too much, but never too little.
+ * Take the maximum only for non-memory-intensive operators in the Append's
+ * own group.  Child groups are still added in full.  Their memory-intensive
+ * roots also contribute to this group's count and must be summed across
+ * branches, since their memory can remain allocated after a branch finishes.
  *
  * Visit the branches in the same order as plan_tree_walker(), so the groups
  * get the same numbers when the memory is assigned later.
@@ -851,9 +848,7 @@ static bool
 PolicyEagerFreePrelimBranches(Append *append, PolicyEagerFreeContext *context)
 {
 	OperatorGroupNode *groupNode = context->groupNode;
-	uint64		baseMemIntense;
 	uint64		baseNonMemIntense;
-	uint64		maxMemIntense = 0;
 	uint64		maxNonMemIntense = 0;
 	ListCell   *lc;
 
@@ -862,24 +857,19 @@ PolicyEagerFreePrelimBranches(Append *append, PolicyEagerFreeContext *context)
 	if (walk_plan_node_fields((Plan *) append, PolicyEagerFreePrelimWalker_adapter, context))
 		return true;
 
-	baseMemIntense = groupNode->numMemIntenseOps;
 	baseNonMemIntense = groupNode->numNonMemIntenseOps;
 
 	foreach(lc, append->appendplans)
 	{
-		groupNode->numMemIntenseOps = baseMemIntense;
 		groupNode->numNonMemIntenseOps = baseNonMemIntense;
 
 		if (PolicyEagerFreePrelimWalker((Node *) lfirst(lc), context))
 			return true;
 
-		maxMemIntense = Max(maxMemIntense,
-							groupNode->numMemIntenseOps - baseMemIntense);
 		maxNonMemIntense = Max(maxNonMemIntense,
 							   groupNode->numNonMemIntenseOps - baseNonMemIntense);
 	}
 
-	groupNode->numMemIntenseOps = baseMemIntense + maxMemIntense;
 	groupNode->numNonMemIntenseOps = baseNonMemIntense + maxNonMemIntense;
 
 	return false;
