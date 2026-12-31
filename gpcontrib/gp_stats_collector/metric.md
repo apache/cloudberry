@@ -72,7 +72,7 @@ submit -> ExecutorStart() -> start -> ExecutorRun() -> ExecutorFinish() -> end -
 | `nloops`                     | uint64 | E, D    | ABS      | +      | Node    |     +      |    +    | count   | Number of cycles                                    |
 | `tuplecount`                 | uint64 | E, D    | ABS      | +      | Node    |     +      |    +    | tuples  | Accumulated tuples per cycle                        |
 | `firsttuple`                 | double | E, D    | ABS      | +      | Node    |     +      |    +    | seconds | Time for first tuple of this cycle                  |
-| `startup`                    | double | E, D    | ABS      | +      | Node    |     +      |    +    | seconds | Start time of current iteration                     |
+| `startup`                    | double | E, D    | ABS      | +      | Node    |     +      |    +    | seconds | Accumulated startup time across completed loops     |
 | `total`                      | double | E, D    | ABS      | +      | Node    |     +      |    +    | seconds | Total time taken                                    |
 | `shared_blks_hit`            | uint64 | E, D    | ABS      | +      | Node    |     +      |    +    | blocks  | Shared buffer blocks found in cache                 |
 | `shared_blks_read`           | uint64 | E, D    | ABS      | +      | Node    |     +      |    +    | blocks  | Shared buffer blocks read from disk                 |

@@ -824,7 +824,6 @@ cdbexplain_collectStatsFromNode(PlanState *planstate, CdbExplain_SendStatCtx *ct
 	si->workmemused = instr->workmemused;
 	si->workmemwanted = instr->workmemwanted;
 	si->workfileCreated = instr->workfileCreated;
-	si->firststart = instr->firststart;
 	si->numPartScanned = instr->numPartScanned;
         memcpy(&si->walusage, &instr->walusage, sizeof(WalUsage));
 
@@ -884,10 +883,6 @@ typedef struct CdbExplain_DepStatAcc
 	CdbExplain_StatInst *rsimax;
 	/* max's inst in NodeSummary */
 	CdbExplain_StatInst *nsimax;
-	/* max run-time of all the segments */
-	double		max_total;
-	/* start time of the first iteration for node with maximum runtime */
-	instr_time	firststart_of_max_total;
 } CdbExplain_DepStatAcc;
 
 static void
@@ -897,8 +892,6 @@ cdbexplain_depStatAcc_init0(CdbExplain_DepStatAcc *acc)
 	acc->rshmax = NULL;
 	acc->rsimax = NULL;
 	acc->nsimax = NULL;
-	acc->max_total = 0;
-	INSTR_TIME_SET_ZERO(acc->firststart_of_max_total);
 }								/* cdbexplain_depStatAcc_init0 */
 
 static inline void
@@ -913,11 +906,6 @@ cdbexplain_depStatAcc_upd(CdbExplain_DepStatAcc *acc,
 		acc->rshmax = rsh;
 		acc->rsimax = rsi;
 		acc->nsimax = nsi;
-	}
-	if (acc->max_total < nsi->total)
-	{
-		acc->max_total = nsi->total;
-		INSTR_TIME_ASSIGN(acc->firststart_of_max_total, nsi->firststart);
 	}
 }								/* cdbexplain_depStatAcc_upd */
 
@@ -1103,9 +1091,6 @@ cdbexplain_depositStatsToNode(PlanState *planstate, CdbExplain_RecvStatCtx *ctx)
 	ctx->workmemused_max = Max(ctx->workmemused_max, workmemused.agg.vmax);
 	ctx->workmemwanted_max = Max(ctx->workmemwanted_max, workmemwanted.agg.vmax);
 
-	instr->total = ntuples.max_total;
-	INSTR_TIME_ASSIGN(instr->firststart, ntuples.firststart_of_max_total);
-
 	/*
 	 * Put winner's stats into qDisp PlanState's Instrument node.
 	 */
@@ -1132,7 +1117,6 @@ cdbexplain_depositStatsToNode(PlanState *planstate, CdbExplain_RecvStatCtx *ctx)
 		instr->workmemused = nodeAcc->rsimax->workmemused;
 		instr->workmemwanted = nodeAcc->rsimax->workmemwanted;
 		instr->workfileCreated = nodeAcc->rsimax->workfileCreated;
-		instr->firststart = nodeAcc->rsimax->firststart;
 	 }
 
 	/* Buffer usage is summed across all workers, not taken from the winner. */
@@ -1498,14 +1482,11 @@ cdbexplain_showExecStats(struct PlanState *planstate, ExplainState *es)
 	struct CdbExplain_ShowStatCtx *ctx = es->showstatctx;
 	Instrumentation *instr = planstate->instrument;
 	CdbExplain_NodeSummary *ns = instr->cdbNodeSummary;
-	instr_time	timediff;
 	int			i;
 
-	char		totalbuf[50];
 	char		avgbuf[50];
 	char		maxbuf[50];
 	char		segbuf[50];
-	char		startbuf[50];
 
 	/* Might not have received stats from qExecs if they hit errors. */
 	if (!ns)
@@ -1743,63 +1724,68 @@ cdbexplain_showExecStats(struct PlanState *planstate, ExplainState *es)
 	 */
 	if (gp_enable_explain_allstat && ns->segindex0 >= 0 && ns->ninst > 0)
 	{
-		if (es->format == EXPLAIN_FORMAT_TEXT)
+		bool		text_format = (es->format == EXPLAIN_FORMAT_TEXT);
+
+		if (text_format)
 		{
 			/*
 			 * create a header for all stats: separate each individual stat by an
 			 * underscore, separate the grouped stats for each node by a slash
 			 */
 			appendStringInfoSpaces(es->str, es->indent * 2);
-			appendStringInfoString(es->str,
-								   "allstat: seg_firststart_total_ntuples");
+			appendStringInfoString(es->str, es->timing ?
+								   "allstat: seg_firststart_total_ntuples" :
+								   "allstat: seg_ntuples");
 		}
 		else
-			ExplainOpenGroup("Allstat", "Allstat", true, es);
+			ExplainOpenGroup("Allstat", "Allstat", false, es);
 
 		for (i = 0; i < ns->ninst; i++)
 		{
 			CdbExplain_StatInst *nsi = &ns->insts[i];
 
-			if (INSTR_TIME_IS_ZERO(nsi->firststart))
+			if (nsi->nloops == 0)
 				continue;
 
-			/* Time from start of query on qDisp to worker's first result row */
-			INSTR_TIME_SET_ZERO(timediff);
-			INSTR_TIME_ACCUM_DIFF(timediff, nsi->firststart, ctx->querystarttime);
-
-			if (es->format == EXPLAIN_FORMAT_TEXT)
-			{
-				cdbexplain_formatSeconds(startbuf, sizeof(startbuf),
-										 INSTR_TIME_GET_DOUBLE(timediff), true);
-				cdbexplain_formatSeconds(totalbuf, sizeof(totalbuf),
-										 nsi->total, true);
-				appendStringInfo(es->str,
-								 "/seg%d_%s_%s_%.0f",
-								 ns->segindex0 + i,
-								 startbuf,
-								 totalbuf,
-								 nsi->ntuples);
-			}
+			if (text_format)
+				appendStringInfo(es->str, "/seg%d", ns->segindex0 + i);
 			else
 			{
-				cdbexplain_formatSeconds(startbuf, sizeof(startbuf),
-										 INSTR_TIME_GET_DOUBLE(timediff), false);
-				cdbexplain_formatSeconds(totalbuf, sizeof(totalbuf),
-										 nsi->total, false);
-
-				ExplainOpenGroup("Segment", NULL, false, es);
+				ExplainOpenGroup("Segment", NULL, true, es);
 				ExplainPropertyInteger("Segment index", NULL, ns->segindex0 + i, es);
-				ExplainPropertyText("Time To First Result", startbuf, es);
-				ExplainPropertyText("Time To Total Result", totalbuf, es);
-				ExplainPropertyFloat("Tuples", NULL, nsi->ntuples, 1, es);
-				ExplainCloseGroup("Segment", NULL, false, es);
+			}
+
+			if (es->timing)
+			{
+				char		startbuf[50];
+				char		totalbuf[50];
+
+				cdbexplain_formatSeconds(startbuf, sizeof(startbuf),
+										 nsi->startup / nsi->nloops, text_format);
+				cdbexplain_formatSeconds(totalbuf, sizeof(totalbuf),
+										 nsi->total / nsi->nloops, text_format);
+				if (text_format)
+					appendStringInfo(es->str, "_%s_%s", startbuf, totalbuf);
+				else
+				{
+					ExplainPropertyText("Time To First Result", startbuf, es);
+					ExplainPropertyText("Time To Total Result", totalbuf, es);
+				}
+			}
+
+			if (text_format)
+				appendStringInfo(es->str, "_%.0f", nsi->ntuples / nsi->nloops);
+			else
+			{
+				ExplainPropertyFloat("Tuples", NULL, nsi->ntuples / nsi->nloops, 0, es);
+				ExplainCloseGroup("Segment", NULL, true, es);
 			}
 		}
 
-		if (es->format == EXPLAIN_FORMAT_TEXT)
+		if (text_format)
 			appendStringInfoString(es->str, "//end\n");
 		else
-			ExplainCloseGroup("Allstat", "Allstat", true, es);
+			ExplainCloseGroup("Allstat", "Allstat", false, es);
 	}
 }								/* cdbexplain_showExecStats */
 

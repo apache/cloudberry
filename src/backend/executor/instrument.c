@@ -110,9 +110,6 @@ static void
 InstrStopNodeSync(Instrumentation *instr, uint64 nTuples)
 {
 	instr_time	endtime;
-	instr_time	starttime;
-
-	starttime = instr->starttime;
 
 	/* count the returned tuples */
 	instr->tuplecount += nTuples;
@@ -143,8 +140,6 @@ InstrStopNodeSync(Instrumentation *instr, uint64 nTuples)
 	{
 		instr->running = true;
 		instr->firsttuple = INSTR_TIME_GET_DOUBLE(instr->counter);
-		/* CDB: save this start time as the first start */
-		instr->firststart = starttime;
 	}
 }
 
@@ -197,10 +192,7 @@ InstrEndLoop(Instrumentation *instr)
 	/* Accumulate per-cycle statistics into totals */
 	totaltime = INSTR_TIME_GET_DOUBLE(instr->counter);
 
-	/* CDB: Report startup time from only the first cycle. */
-	if (instr->nloops == 0)
-		instr->startup = instr->firsttuple;
-
+	instr->startup += instr->firsttuple;
 	instr->total += totaltime;
 	instr->ntuples += instr->tuplecount;
 	instr->nloops += 1;

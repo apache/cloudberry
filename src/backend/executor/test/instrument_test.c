@@ -48,6 +48,23 @@ test__GetTmid_Test(void **state)
 	assert_true(tmid == -1);
 }
 
+static void
+test__InstrEndLoop__accumulates_startup_time(void **state)
+{
+	Instrumentation instr = {0};
+
+	instr.running = true;
+	instr.firsttuple = 0.125;
+	InstrEndLoop(&instr);
+
+	instr.running = true;
+	instr.firsttuple = 0.25;
+	InstrEndLoop(&instr);
+
+	assert_int_equal(instr.nloops, 2);
+	assert_true(instr.startup == 0.375);
+}
+
 int
 main(int argc, char* argv[])
 {
@@ -55,7 +72,8 @@ main(int argc, char* argv[])
 
 	const UnitTest tests[] =
 	{
-		unit_test(test__GetTmid_Test)
+		unit_test(test__GetTmid_Test),
+		unit_test(test__InstrEndLoop__accumulates_startup_time)
 	};
 
 	MemoryContextInit();
