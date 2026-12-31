@@ -27,6 +27,7 @@
 #include "cdb/cdbvars.h"
 
 static void DiscardAll(bool isTopLevel);
+static void DiscardTemp(void);
 
 /*
  * DISCARD { ALL | SEQUENCES | TEMP | PLANS }
@@ -40,10 +41,8 @@ DiscardCommand(DiscardStmt *stmt, bool isTopLevel)
 			DiscardAll(isTopLevel);
 
 			/*
-			 * DISCARD ALL is not allowed in a transaction block. It is not
-			 * currently possible to safeguard from side-effecs of errors.
-			 *
-			 * Do not dispatch.
+			 * DISCARD ALL cannot be safely dispatched as a whole.
+			 * DiscardAll() dispatches DISCARD TEMP separately.
 			 */
 			break;
 
@@ -58,19 +57,25 @@ DiscardCommand(DiscardStmt *stmt, bool isTopLevel)
 			break;
 
 		case DISCARD_TEMP:
-			ResetTempTableNamespace();
-
-			/*
-			 * Dispatch using two-phase commit, so that the effect of DISCARD
-			 * TEMP can be rolled back if it's run in a transaction.
-			 */
-			if (Gp_role == GP_ROLE_DISPATCH)
-				CdbDispatchCommand("DISCARD TEMP", DF_NEED_TWO_PHASE, NULL);
+			DiscardTemp();
 			break;
 
 		default:
 			elog(ERROR, "unrecognized DISCARD target: %d", stmt->target);
 	}
+}
+
+static void
+DiscardTemp(void)
+{
+	ResetTempTableNamespace();
+
+	/*
+	 * Dispatch using two-phase commit, so that the effect of DISCARD
+	 * TEMP can be rolled back if it's run in a transaction.
+	 */
+	if (Gp_role == GP_ROLE_DISPATCH)
+		CdbDispatchCommand("DISCARD TEMP", DF_NEED_TWO_PHASE, NULL);
 }
 
 static void
@@ -108,6 +113,7 @@ DiscardAll(bool isTopLevel)
 	Async_UnlistenAll();
 	LockReleaseAll(USER_LOCKMETHOD, true);
 	ResetPlanCache();
-	ResetTempTableNamespace();
+	if (TempNamespaceOidIsValid())
+		DiscardTemp();
 	ResetSequenceCaches();
 }

@@ -184,10 +184,13 @@ COMMIT;
 INSERT INTO reset_test VALUES (2);
 SELECT * FROM reset_test;
 
--- Also DISCARD ALL does not have cluster wide effects. CREATE will fail as the
--- table will not be dropped in the segments.
+-- Although DISCARD ALL emits a NOTICE because it is not dispatched as a whole,
+-- temporary tables are discarded clusterwide so recreating a temp table with
+-- the same name succeeds.
 DISCARD ALL;
 CREATE TEMP TABLE reset_test ( data text ) ON COMMIT PRESERVE ROWS;
+INSERT INTO reset_test VALUES (3);
+SELECT * FROM reset_test;
 
 CREATE TABLE guc_gp_t1(i int);
 INSERT INTO guc_gp_t1 VALUES(1),(2);
