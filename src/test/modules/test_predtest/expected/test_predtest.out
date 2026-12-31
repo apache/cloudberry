@@ -1,4 +1,9 @@
 CREATE EXTENSION test_predtest;
+-- Cloudberry: this module takes the two clauses from the finished plan and
+-- gives them to predtest.c, which only knows the forms that the Postgres
+-- planner makes.  GPORCA rewrites some of them, for example "x IS NOT NULL"
+-- to "NOT (x IS NULL)", so use the Postgres planner.
+set optimizer = off;
 -- Make output more legible
 \pset expanded on
 -- Test data
