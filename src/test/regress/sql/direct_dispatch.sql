@@ -213,6 +213,32 @@ delete from direct_dispatch_foo where id * id = (select max(id2) from direct_dis
 -- Known_opt_diff: MPP-21346
 delete from direct_dispatch_foo where id * id = (select max(id2) from direct_dispatch_bar) AND id = 3;
 
+-- The distribution key is compared with an integer constant that is out of
+-- the range of the key's type. No row can match, but the statement still has
+-- to be dispatched to a segment.
+create table direct_test_overflow (key int4, value int) distributed by (key);
+insert into direct_test_overflow select i, i from generate_series(1, 10) i;
+select * from direct_test_overflow where key = 4294967298;
+update direct_test_overflow set value = -1 where key = 4294967298;
+delete from direct_test_overflow where key = 4294967298;
+insert into direct_test_overflow select * from direct_test_overflow where key = 4294967298;
+merge into direct_test_overflow t using direct_test_overflow s
+  on t.key = s.key and t.key = 4294967298 when matched then delete;
+begin;
+declare direct_test_overflow_cursor parallel retrieve cursor for
+  select * from direct_test_overflow where key = 4294967298;
+close direct_test_overflow_cursor;
+commit;
+create table direct_test_overflow_int2 (key int2, value int) distributed by (key);
+insert into direct_test_overflow_int2 select i, i from generate_series(1, 10) i;
+update direct_test_overflow_int2 set value = -1 where key = 40000;
+delete from direct_test_overflow_int2 where key = 40000;
+-- verify
+select count(*) from direct_test_overflow where value > 0;
+select count(*) from direct_test_overflow_int2 where value > 0;
+drop table direct_test_overflow;
+drop table direct_test_overflow_int2;
+
 -- tests with subplans (MPP-22019)
 CREATE TABLE MPP_22019_a ( i INT, j INT) DISTRIBUTED BY (i);
 INSERT INTO MPP_22019_a (

@@ -371,6 +371,76 @@ INFO:  (slice 3) Dispatch command to ALL contents: 0 1 2
 INFO:  (slice 0) Dispatch command to ALL contents: 0 1 2
 INFO:  (slice 1) Dispatch command to SINGLE content
 INFO:  Distributed transaction command 'Distributed Commit (one-phase)' to ALL contents: 0 1 2
+-- The distribution key is compared with an integer constant that is out of
+-- the range of the key's type. No row can match, but the statement still has
+-- to be dispatched to a segment.
+create table direct_test_overflow (key int4, value int) distributed by (key);
+INFO:  Distributed transaction command 'Distributed Prepare' to ALL contents: 0 1 2
+INFO:  Distributed transaction command 'Distributed Commit Prepared' to ALL contents: 0 1 2
+insert into direct_test_overflow select i, i from generate_series(1, 10) i;
+INFO:  (slice 0) Dispatch command to ALL contents: 0 1 2
+INFO:  Distributed transaction command 'Distributed Prepare' to ALL contents: 0 1 2
+INFO:  Distributed transaction command 'Distributed Commit Prepared' to ALL contents: 0 1 2
+select * from direct_test_overflow where key = 4294967298;
+INFO:  (slice 1) Dispatch command to SINGLE content
+ key | value 
+-----+-------
+(0 rows)
+
+update direct_test_overflow set value = -1 where key = 4294967298;
+INFO:  (slice 0) Dispatch command to ALL contents: 0 1 2
+INFO:  Distributed transaction command 'Distributed Commit (one-phase)' to ALL contents: 0 1 2
+delete from direct_test_overflow where key = 4294967298;
+INFO:  (slice 0) Dispatch command to SINGLE content
+INFO:  Distributed transaction command 'Distributed Commit (one-phase)' to SINGLE content
+insert into direct_test_overflow select * from direct_test_overflow where key = 4294967298;
+INFO:  (slice 0) Dispatch command to SINGLE content
+INFO:  Distributed transaction command 'Distributed Commit (one-phase)' to SINGLE content
+merge into direct_test_overflow t using direct_test_overflow s
+  on t.key = s.key and t.key = 4294967298 when matched then delete;
+INFO:  (slice 0) Dispatch command to SINGLE content
+INFO:  Distributed transaction command 'Distributed Commit (one-phase)' to SINGLE content
+begin;
+declare direct_test_overflow_cursor parallel retrieve cursor for
+  select * from direct_test_overflow where key = 4294967298;
+INFO:  (slice 0) Dispatch command to SINGLE content
+close direct_test_overflow_cursor;
+commit;
+INFO:  Distributed transaction command 'Distributed Commit (one-phase)' to ALL contents: 0 1 2
+create table direct_test_overflow_int2 (key int2, value int) distributed by (key);
+INFO:  Distributed transaction command 'Distributed Prepare' to ALL contents: 0 1 2
+INFO:  Distributed transaction command 'Distributed Commit Prepared' to ALL contents: 0 1 2
+insert into direct_test_overflow_int2 select i, i from generate_series(1, 10) i;
+INFO:  (slice 0) Dispatch command to ALL contents: 0 1 2
+INFO:  Distributed transaction command 'Distributed Prepare' to ALL contents: 0 1 2
+INFO:  Distributed transaction command 'Distributed Commit Prepared' to ALL contents: 0 1 2
+update direct_test_overflow_int2 set value = -1 where key = 40000;
+INFO:  (slice 0) Dispatch command to ALL contents: 0 1 2
+INFO:  Distributed transaction command 'Distributed Commit (one-phase)' to ALL contents: 0 1 2
+delete from direct_test_overflow_int2 where key = 40000;
+INFO:  (slice 0) Dispatch command to SINGLE content
+INFO:  Distributed transaction command 'Distributed Commit (one-phase)' to SINGLE content
+-- verify
+select count(*) from direct_test_overflow where value > 0;
+INFO:  (slice 1) Dispatch command to ALL contents: 0 1 2
+ count 
+-------
+    10
+(1 row)
+
+select count(*) from direct_test_overflow_int2 where value > 0;
+INFO:  (slice 1) Dispatch command to ALL contents: 0 1 2
+ count 
+-------
+    10
+(1 row)
+
+drop table direct_test_overflow;
+INFO:  Distributed transaction command 'Distributed Prepare' to ALL contents: 0 1 2
+INFO:  Distributed transaction command 'Distributed Commit Prepared' to ALL contents: 0 1 2
+drop table direct_test_overflow_int2;
+INFO:  Distributed transaction command 'Distributed Prepare' to ALL contents: 0 1 2
+INFO:  Distributed transaction command 'Distributed Commit Prepared' to ALL contents: 0 1 2
 -- tests with subplans (MPP-22019)
 CREATE TABLE MPP_22019_a ( i INT, j INT) DISTRIBUTED BY (i);
 INFO:  Distributed transaction command 'Distributed Prepare' to ALL contents: 0 1 2
