@@ -2958,14 +2958,19 @@ extract_autovac_opts(HeapTuple tup, TupleDesc pg_class_desc)
 		   ((Form_pg_class) GETSTRUCT(tup))->relkind == RELKIND_AOVISIMAP);
 
 	relam = ((Form_pg_class) GETSTRUCT(tup))->relam;
-	tam = GetTableAmRoutineByAmId(relam);
 
-	/* FIXME: external TAM may have reloption other than StdRdOptions. */
-	if (relam != HEAP_TABLE_AM_OID &&
-		relam != AO_ROW_TABLE_AM_OID &&
-		relam != AO_COLUMN_TABLE_AM_OID)
+	/*
+	 * FIXME: external TAM may have reloption other than StdRdOptions.
+	 *
+	 * AO tables only register RELOPT_KIND_APPENDOPTIMIZED reloptions, which
+	 * do not include autovacuum options, so their embedded AutoVacOpts is
+	 * zero-filled.  Only heap relations (including TOAST and AO auxiliary
+	 * relations) support autovacuum reloptions.
+	 */
+	if (relam != HEAP_TABLE_AM_OID)
 		return NULL;
 
+	tam = GetTableAmRoutineByAmId(relam);
 	relopts = extractRelOptions(tup, pg_class_desc, tam->amoptions);
 	if (relopts == NULL)
 		return NULL;

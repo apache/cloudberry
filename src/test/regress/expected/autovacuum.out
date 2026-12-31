@@ -127,8 +127,150 @@ BEGIN
      END IF;
 END$$;
 NOTICE:  Regression Database is young now
--- Reset GUCs.
+-- Verify AO storage reloptions are not copied as zeroed AutoVacOpts
+-- (which would cause repeated aggressive TOAST wraparound vacuums,
+-- override log_autovacuum_min_duration = -1, and disable auto-analyze
+-- on AO tables with storage reloptions).
+SELECT gp_inject_fault('auto_vac_worker_before_do_autovacuum', 'suspend', '', 'regression', '', 1, -1, 0, 1);
+ gp_inject_fault 
+-----------------
+ Success:
+(1 row)
+
+DO $$
+BEGIN
+     FOR i in 1..1500 loop
+	      IF NOT EXISTS (SELECT 1 FROM pg_stat_activity
+	                     WHERE backend_type = 'autovacuum worker'
+	                       AND datname = current_database() AND query <> '') THEN
+	         RETURN;
+	      END IF;
+	      PERFORM pg_sleep(0.2);
+	      PERFORM pg_stat_clear_snapshot();
+     END LOOP;
+     raise notice 'autovacuum worker is still running';
+END$$;
+ALTER SYSTEM SET autovacuum_naptime = 1;
+ALTER SYSTEM SET log_autovacuum_min_duration = -1;
+select * from pg_reload_conf();
+ pg_reload_conf 
+----------------
+ t
+(1 row)
+
+CREATE SCHEMA ao_av_relopts_test;
+CREATE TABLE ao_av_relopts_test.ao_row_storage_opts (id int, payload text)
+    WITH (appendonly=true, orientation=row, compresstype=zlib, compresslevel=1, checksum=true)
+    DISTRIBUTED RANDOMLY;
+CREATE TABLE ao_av_relopts_test.ao_row_explicit_toast (id int, payload text)
+    WITH (appendonly=true, orientation=row, compresstype=zlib, compresslevel=1, checksum=true,
+          toast.autovacuum_freeze_max_age=100000)
+    DISTRIBUTED RANDOMLY;
+CREATE TABLE ao_av_relopts_test.ao_col_storage_opts (id int, payload text)
+    WITH (appendonly=true, orientation=column, compresstype=zlib, compresslevel=1, checksum=true)
+    DISTRIBUTED RANDOMLY;
+SET gp_autostats_mode = 'none';
+INSERT INTO ao_av_relopts_test.ao_col_storage_opts
+    SELECT i, repeat('x', 10) FROM generate_series(1, 200) i;
+RESET gp_autostats_mode;
+SELECT gp_stat_force_next_flush();
+ gp_stat_force_next_flush 
+--------------------------
+ 
+(1 row)
+
+SELECT test_consume_xids(150000);
+ test_consume_xids 
+-------------------
+ 
+(1 row)
+
+-- Advance latestCompletedXid so OldestXmin reflects the consumed XIDs.
+SELECT txid_current() IS NOT NULL AS xid_advanced;
+ xid_advanced 
+--------------
+ t
+(1 row)
+
+SELECT gp_wait_until_triggered_fault('auto_vac_worker_before_do_autovacuum', 1, 1);
+ gp_wait_until_triggered_fault 
+-------------------------------
+ Success:
+(1 row)
+
+-- Restore autovacuum_naptime before releasing the worker so the launcher does
+-- not spawn another worker 1s later while this cycle is still running.
 ALTER SYSTEM RESET autovacuum_naptime;
+select * from pg_reload_conf();
+ pg_reload_conf 
+----------------
+ t
+(1 row)
+
+SELECT gp_inject_fault('auto_vac_worker_before_do_autovacuum', 'reset', 1);
+ gp_inject_fault 
+-----------------
+ Success:
+(1 row)
+
+DO $$
+BEGIN
+     FOR i in 1..1500 loop
+	      PERFORM pg_stat_clear_snapshot();
+	      IF NOT EXISTS (SELECT 1 FROM pg_stat_activity
+	                     WHERE backend_type = 'autovacuum worker'
+	                       AND datname = current_database()) THEN
+	         RETURN;
+	      END IF;
+	      PERFORM pg_sleep(0.1);
+     END LOOP;
+     raise notice 'autovacuum worker did not finish';
+END$$;
+SELECT pg_stat_clear_snapshot();
+ pg_stat_clear_snapshot 
+------------------------
+ 
+(1 row)
+
+SELECT c.relname,
+       t.reloptions IS NULL AS toast_no_opts,
+       age(t.relfrozenxid) >= 150000 AS toast_age_ge_150k,
+       age(t.relfrozenxid) < 100000 AS toast_age_lt_100k,
+       s.autovacuum_count > 0 AS toast_autovacuumed,
+       ps.autoanalyze_count > 0 AS parent_autoanalyzed
+FROM pg_class c
+LEFT JOIN pg_class t ON t.oid = c.reltoastrelid
+LEFT JOIN pg_stat_all_tables s ON s.relid = t.oid
+LEFT JOIN pg_stat_all_tables ps ON ps.relid = c.oid
+WHERE c.relnamespace = 'ao_av_relopts_test'::regnamespace
+ORDER BY c.relname;
+        relname        | toast_no_opts | toast_age_ge_150k | toast_age_lt_100k | toast_autovacuumed | parent_autoanalyzed 
+-----------------------+---------------+-------------------+-------------------+--------------------+---------------------
+ ao_col_storage_opts   | t             |                   |                   |                    | t
+ ao_row_explicit_toast | f             | f                 | t                 | t                  | f
+ ao_row_storage_opts   | t             | t                 | f                 | f                  | f
+(3 rows)
+
+SELECT count(*) AS unexpected_autovac_logs
+FROM gp_toolkit.__gp_log_master_ext
+WHERE logmessage LIKE 'automatic %'
+  AND (logmessage LIKE '%.ao_av_relopts_test.%'
+       OR EXISTS (SELECT 1
+                  FROM pg_class c
+                  JOIN pg_class t ON t.oid = c.reltoastrelid
+                  WHERE c.relnamespace = 'ao_av_relopts_test'::regnamespace
+                    AND logmessage LIKE '%.' || t.relname || '"%'));
+ unexpected_autovac_logs 
+-------------------------
+                       0
+(1 row)
+
+DROP TABLE ao_av_relopts_test.ao_row_storage_opts,
+           ao_av_relopts_test.ao_row_explicit_toast,
+           ao_av_relopts_test.ao_col_storage_opts;
+DROP SCHEMA ao_av_relopts_test;
+-- Reset GUCs.
+ALTER SYSTEM RESET log_autovacuum_min_duration;
 select * from pg_reload_conf();
  pg_reload_conf 
 ----------------
