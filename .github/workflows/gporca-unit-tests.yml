@@ -59,7 +59,7 @@ env:
 
 jobs:
   gporca-test:
-    name: gporca_test (${{ matrix.image }}, ${{ matrix.build_type }})
+    name: gporca_test (${{ matrix.image }}, ${{ matrix.build_type }}${{ matrix.sanitizer && format(', {0} sanitizer', matrix.sanitizer) }})
     runs-on: ubuntu-22.04
     timeout-minutes: 30
 
@@ -68,6 +68,14 @@ jobs:
       matrix:
         image: ['rocky8', 'rocky9', 'rocky10', 'ubuntu22.04', 'ubuntu24.04', 'ubuntu26.04']
         build_type: ['Debug', 'RelWithDebInfo']
+        # The empty value is a normal build. One image is enough for
+        # AddressSanitizer and UndefinedBehaviorSanitizer: they check the
+        # code, not the platform.
+        sanitizer: ['']
+        include:
+          - image: 'ubuntu24.04'
+            build_type: 'Debug'
+            sanitizer: 'address,undefined'
 
     container:
       image: apache/incubator-cloudberry:cbdb-build-${{ matrix.image }}-latest
@@ -99,13 +107,24 @@ jobs:
           if [[ -d "${XERCES_PREFIX}" ]]; then
             prefix=(-DCMAKE_PREFIX_PATH="${XERCES_PREFIX}")
           fi
+          sanitizer=()
+          if [[ -n "${{ matrix.sanitizer }}" ]]; then
+            flags="-fsanitize=${{ matrix.sanitizer }} -fno-omit-frame-pointer"
+            # UBSan only prints a message by default; make it fail the test.
+            flags+=" -fno-sanitize-recover=undefined"
+            # With the null checks on, GCC rejects a static_assert in
+            # CDynamicPtrArray.h.
+            flags+=" -fno-sanitize=null,nonnull-attribute,returns-nonnull-attribute"
+            sanitizer=(-DCMAKE_CXX_FLAGS="${flags}")
+          fi
           cmake --version | head -n1
           c++ --version | head -n1
           cmake "${generator[@]}" \
             -S src/backend/gporca \
             -B "${BUILD_DIR}" \
             -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
-            "${prefix[@]}"
+            "${prefix[@]}" \
+            "${sanitizer[@]}"
 
       - name: Build
         shell: bash
@@ -119,6 +138,11 @@ jobs:
         run: |
           set -euo pipefail
           export LD_LIBRARY_PATH="${XERCES_PREFIX}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+          # GPORCA checks its stack depth from the address of a local
+          # variable, which detect_stack_use_after_return breaks. Its own
+          # memory pools report leaks in Debug builds.
+          export ASAN_OPTIONS=detect_stack_use_after_return=0:detect_leaks=0
+          export UBSAN_OPTIONS=print_stacktrace=1
           status=0
           time ctest --test-dir "${BUILD_DIR}" \
             --parallel "$(nproc)" \
@@ -127,7 +151,7 @@ jobs:
             --timeout 900 || status=$?
 
           {
-            echo "## gporca_test, ${{ matrix.image }}, ${{ matrix.build_type }}"
+            echo "## gporca_test, ${{ matrix.image }}, ${{ matrix.build_type }} ${{ matrix.sanitizer }}"
             failed="${BUILD_DIR}/Testing/Temporary/LastTestsFailed.log"
             if [[ -s "${failed}" ]]; then
               echo "Failed tests:"
@@ -144,7 +168,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
-          name: gporca-test-logs-${{ matrix.image }}-${{ matrix.build_type }}
+          name: gporca-test-logs-${{ matrix.image }}-${{ matrix.build_type }}${{ matrix.sanitizer && format('-{0}', matrix.sanitizer) }}
           path: |
             ${{ env.BUILD_DIR }}/ctest-junit.xml
             ${{ env.BUILD_DIR }}/Testing/Temporary/LastTest*.log
