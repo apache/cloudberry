@@ -95,8 +95,11 @@ github:
     main:
       # Require status checks to pass before merging
       required_status_checks:
-        # Require branches to be up to date before merging
-        strict: true
+        # Do not require branches to be up to date before merging: each
+        # merge would make every other approved pull request rebase and
+        # run the full CI again.  The nightly builds of main catch pull
+        # requests that pass on their own but break together.
+        strict: false
 
         # Required status checks that must pass
         # Note: These contexts match the exact job names in GitHub
@@ -236,8 +239,8 @@ github:
     # whose commit history is already in a mergeable shape; PRs that
     # need squashing or history cleanup are still merged by hand.
     allow_auto_merge: true
-    # Show the "Update branch" button, since main requires branches to
-    # be up to date before merging (strict status checks)
+    # Show the "Update branch" button.  REL_2_STABLE requires branches to
+    # be up to date before merging (strict status checks), main does not
     allow_update_branch: true
     # Automatically delete head branches after merging
     del_branch_on_merge: true
