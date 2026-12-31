@@ -39,9 +39,11 @@ CDrvdPropScalar::CDrvdPropScalar(CMemoryPool *mp)
 	  m_pfp(nullptr),
 	  m_fHasNonScalarFunction(false),
 	  m_ulDistinctAggs(0),
+	  m_fHasScalarFunc(false),
 	  m_fHasMultipleDistinctAggs(false),
 	  m_ulOrderedAggs(0),
 	  m_fHasScalarArrayCmp(false),
+	  m_fContainsOnlyReplicationSafeAggFuncs(false),
 	  m_is_complete(false)
 {
 	m_is_prop_derived = GPOS_NEW(mp) CBitSet(mp, EdptSentinel);
