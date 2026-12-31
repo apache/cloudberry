@@ -1571,6 +1571,8 @@ InsertForeignTableSeg(Oid relid, Oid serverid, Datum options)
 
 	heap_freetuple(tuple);
 
+	CacheInvalidateRelcacheByRelid(relid);
+
 	table_close(ftsrel, RowExclusiveLock);
 }
 

@@ -168,6 +168,77 @@ LIMIT 1;
 
 DROP TABLE tbl1, tbl2;
 
+-- GPORCA must fall back to the Postgres-based planner for foreign tables
+-- with foreign segments (ADD FOREIGN SEGMENT), including after metadata
+-- caching and when used as a partition.
+RESET optimizer_enable_hashagg;
+RESET optimizer_enable_groupagg;
+-- start_ignore
+CREATE EXTENSION IF NOT EXISTS postgres_fdw;
+DO $d$
+BEGIN
+    EXECUTE $$CREATE SERVER fs_srv1 FOREIGN DATA WRAPPER postgres_fdw
+        OPTIONS (dbname '$$||current_database()||$$',
+                 port '$$||current_setting('port')||$$')$$;
+    EXECUTE $$CREATE SERVER fs_srv2 FOREIGN DATA WRAPPER postgres_fdw
+        OPTIONS (dbname '$$||current_database()||$$',
+                 port '$$||current_setting('port')||$$')$$;
+END;
+$d$;
+CREATE USER MAPPING FOR CURRENT_USER SERVER fs_srv1;
+CREATE USER MAPPING FOR CURRENT_USER SERVER fs_srv2;
+-- end_ignore
+
+CREATE TABLE fs_remote (a int, b text) DISTRIBUTED BY (a);
+INSERT INTO fs_remote VALUES (1, 'r1'), (2, 'r2');
+
+CREATE FOREIGN TABLE fs_tbl1 (a int, b text) SERVER fs_srv1
+    OPTIONS (schema_name 'qp_orca_fallback', table_name 'fs_remote', mpp_execute 'all segments');
+
+-- Control case without foreign segments stays on GPORCA and populates MDCache.
+EXPLAIN (COSTS OFF) SELECT * FROM fs_tbl1;
+
+ADD FOREIGN SEGMENT FROM SERVER fs_srv1 INTO fs_tbl1;
+ADD FOREIGN SEGMENT FROM SERVER fs_srv2 INTO fs_tbl1;
+
+EXPLAIN (COSTS OFF) SELECT * FROM fs_tbl1;
+SELECT b, count(*) FROM fs_tbl1 GROUP BY b ORDER BY b;
+SELECT count(*), sum(cnt)
+FROM (SELECT gp_foreign_server, b, count(*) AS cnt FROM fs_tbl1 GROUP BY 1, 2 OFFSET 0) t
+WHERE gp_foreign_server <> 0;
+
+CREATE FOREIGN TABLE fs_tbl2 (a int, b text) SERVER fs_srv1
+    OPTIONS (schema_name 'qp_orca_fallback', table_name 'fs_remote', mpp_execute 'all segments');
+ADD FOREIGN SEGMENT FROM SERVER fs_srv1 INTO fs_tbl2;
+ADD FOREIGN SEGMENT FROM SERVER fs_srv2 INTO fs_tbl2;
+
+EXPLAIN (COSTS OFF)
+SELECT count(*) FROM fs_tbl1 a JOIN fs_tbl2 b
+    ON a.a = b.a AND a.gp_foreign_server = b.gp_foreign_server;
+SELECT count(*) FROM fs_tbl1 a JOIN fs_tbl2 b
+    ON a.a = b.a AND a.gp_foreign_server = b.gp_foreign_server;
+
+CREATE TABLE fs_part (a int, b text) DISTRIBUTED BY (a) PARTITION BY RANGE (a);
+CREATE TABLE fs_part_h PARTITION OF fs_part FOR VALUES FROM (1) TO (10);
+INSERT INTO fs_part_h VALUES (1, 'h1');
+CREATE FOREIGN TABLE fs_part_f PARTITION OF fs_part FOR VALUES FROM (10) TO (20)
+    SERVER fs_srv1
+    OPTIONS (schema_name 'qp_orca_fallback', table_name 'fs_remote', mpp_execute 'all segments');
+ANALYZE fs_part;
+
+EXPLAIN (COSTS OFF) SELECT * FROM fs_part;
+
+ADD FOREIGN SEGMENT FROM SERVER fs_srv1 INTO fs_part_f;
+ADD FOREIGN SEGMENT FROM SERVER fs_srv2 INTO fs_part_f;
+
+EXPLAIN (COSTS OFF) SELECT * FROM fs_part;
+
+DROP TABLE fs_part, fs_remote;
+DROP FOREIGN TABLE fs_tbl1, fs_tbl2;
+DROP USER MAPPING FOR CURRENT_USER SERVER fs_srv1;
+DROP USER MAPPING FOR CURRENT_USER SERVER fs_srv2;
+DROP SERVER fs_srv1, fs_srv2;
+
 -- start_ignore
 -- FIXME: gpcheckcat fails due to mismatching distribution policy if this table isn't dropped
 -- Keep this table around once this is fixed

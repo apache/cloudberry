@@ -2638,6 +2638,13 @@ CTranslatorRelcacheToDXL::RetrieveRelStorageType(Relation rel)
 						GPOS_WSZ_LIT(
 							"Use optimizer_enable_foreign_table to enable Orca with foreign tables"));
 				}
+				if (gpdb::HasForeignServerSegs(rel->rd_id))
+				{
+					GPOS_RAISE(
+						gpdxl::ExmaMD, gpdxl::ExmiMDObjUnsupported,
+						GPOS_WSZ_LIT(
+							"Queries on foreign tables with foreign segments are not supported"));
+				}
 				rel_storage_type = IMDRelation::ErelstorageForeign;
 			}
 			else
