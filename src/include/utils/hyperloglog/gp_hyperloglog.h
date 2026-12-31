@@ -237,19 +237,19 @@ extern int gp_hyperloglog_len(GpHLLCounter hyperloglog);
 #define NUM_OF_PRECISIONS 15
 #define NUM_OF_BINWIDTHS 5
 #define MAX_NUM_OF_INTERPOLATION_POINTS 201
-#define ALPHAM_BOUND 17
+#define ALPHAM_BOUND 19
 #define THRESHOLD_BOUND 19
 
 /* Alpha * m * m constants, for various numbers of 'b'.
  * 
- * According to gp_hyperloglog_create the 'b' values are between 4 and 16,
- * so the array has 16 non-zero items matching indexes 4, 5, ..., 16.
+ * The 'b' values are between MIN_INDEX_BITS (4) and MAX_INDEX_BITS (18), so
+ * the array has 15 non-zero items matching indexes 4, 5, ..., 18.
  * This makes it very easy to access the constants.
  *
  * alpha[] = {0, 0, 0, 0, 0.673, 0.697, 0.709, 0.7153, 0.7183, 0.7198, 0.7205,
- *            0.7209, 0.7211, 0.7212, 0.7213, 0.7213, 0.7213};
+ *            0.7209, 0.7211, 0.7212, 0.7213, 0.7213, 0.7213, 0.7213, 0.7213};
  */
-static const float alpham[ALPHAM_BOUND] = {0, 0, 0, 0, 172.288 , 713.728, 2904.064,11718.991761634348, 47072.71267120224, 188686.82445861166, 755541.746198293, 3023758.3915552306, 12098218.894406674, 48399248.750978045, 193609743.86875492, 774464475.7234259, 3097908905.9095263};
+static const float alpham[ALPHAM_BOUND] = {0, 0, 0, 0, 172.288 , 713.728, 2904.064,11718.991761634348, 47072.71267120224, 188686.82445861166, 755541.746198293, 3023758.3915552306, 12098218.894406674, 48399248.750978045, 193609743.86875492, 774464475.7234259, 3097908905.9095263, 12391737632.188908, 49567154548.37645};
 
 /* linear counting thresholds */
 static const int threshold[THRESHOLD_BOUND] = {0,0,0,0,10,20,40,80,220,400,900,1800,3100,6500,11500,20000,50000,120000,350000};
