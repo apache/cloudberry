@@ -50,6 +50,17 @@ Running the ANALYZE command after reloading table data might query
 performance because of a change in the data distribution of the reloaded 
 data. 
 
+When reloading a leaf partition, gpreload acquires a SHARE UPDATE
+EXCLUSIVE lock on each ancestor partitioned table before locking the
+leaf partition in ACCESS EXCLUSIVE mode. In addition to SELECT and
+TRUNCATE privileges on the leaf partition and INSERT on the root
+partitioned table, the user running gpreload must own each ancestor
+partitioned table or hold UPDATE, DELETE, or TRUNCATE privilege on it.
+
+Tables that are parents of ordinary inheritance hierarchies (INHERITS)
+are not supported. Declarative partitioned tables and their leaf
+partitions are supported.
+
 
 *****************************************************
 OPTIONS
