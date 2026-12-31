@@ -8,3 +8,13 @@ CREATE PROTOCOL s3 (
         readfunc = read_from_s3,
         writefunc = write_to_s3
 );
+-- Cloudberry: gpdiff removes all that follows " (seg" from an error message,
+-- and with it the reason in the messages of this extension.
+CREATE FUNCTION s3regress_error(query text) RETURNS text AS $$
+BEGIN
+    EXECUTE query;
+    RETURN 'no error';
+EXCEPTION WHEN OTHERS THEN
+    RETURN coalesce(substring(SQLERRM from ' exception: (.*), Function: '), SQLERRM);
+END;
+$$ LANGUAGE plpgsql;

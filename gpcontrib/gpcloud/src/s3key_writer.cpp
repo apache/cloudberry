@@ -23,9 +23,7 @@ uint64_t S3KeyWriter::write(const char* buf, uint64_t count) {
 
     uint64_t offset = 0;
     while (offset < count) {
-        if (sharedError) {
-            std::rethrow_exception(sharedException);
-        }
+        this->checkUploadError();
 
         uint64_t bufferRemaining = this->params.getChunkSize() - this->buffer.size();
         uint64_t dataRemaining = count - offset;
@@ -41,6 +39,50 @@ uint64_t S3KeyWriter::write(const char* buf, uint64_t count) {
     }
 
     return count;
+}
+
+void S3KeyWriter::joinUploadThreads() {
+    for (size_t i = 0; i < threadList.size(); i++) {
+        pthread_join(threadList[i], NULL);
+    }
+    this->threadList.clear();
+}
+
+// Cloudberry: give up the multipart upload, so that the server doesn't keep
+// the parts that it already has.  This runs while an error is being reported,
+// and must not replace that error with its own.
+void S3KeyWriter::discardUpload() {
+    string id;
+    id.swap(this->uploadId);
+
+    this->buffer.clear();
+    this->etagList.clear();
+
+    if (id.empty()) {
+        return;
+    }
+
+    try {
+        this->s3Interface->abortUpload(this->params.getS3Url(), id);
+    } catch (S3Exception& e) {
+        S3WARN("Failed to abort multipart upload (uploadID: %s): %s", id.c_str(),
+               e.getMessage().c_str());
+    }
+}
+
+// Cloudberry: rethrow the error of an upload thread, if any.
+void S3KeyWriter::checkUploadError() {
+    {
+        UniqueLock exceptLock(&this->exceptionMutex);
+        if (!this->sharedError) {
+            return;
+        }
+    }
+
+    this->joinUploadThreads();
+    this->discardUpload();
+
+    std::rethrow_exception(this->sharedException);
 }
 
 // This should be reentrant, has no side effects when called multiple times.
@@ -66,11 +108,11 @@ void S3KeyWriter::checkQueryCancelSignal() {
 
         S3DEBUG("Start aborting multipart uploading (uploadID: %s, %lu parts uploaded)",
                 this->uploadId.c_str(), this->etagList.size());
-        this->s3Interface->abortUpload(this->params.getS3Url(), this->uploadId);
-        S3DEBUG("Finished aborting multipart uploading (uploadID: %s)", this->uploadId.c_str());
-
-        this->etagList.clear();
-        this->uploadId.clear();
+        // Cloudberry: a failure to abort must not leave uploadId behind.  The
+        // destructor would try to complete the upload, and its exception would
+        // terminate the process.
+        this->discardUpload();
+        S3DEBUG("Finished aborting multipart uploading");
 
         S3_DIE(S3QueryAbort, "Uploading is interrupted");
     }
@@ -150,12 +192,14 @@ void S3KeyWriter::completeKeyWriting() {
     this->flushBuffer();
 
     // wait for all threads to complete
-    for (size_t i = 0; i < threadList.size(); i++) {
-        pthread_join(threadList[i], NULL);
-    }
-    this->threadList.clear();
+    this->joinUploadThreads();
 
     this->checkQueryCancelSignal();
+
+    // Cloudberry: write() doesn't see the error of a part that is uploaded
+    // after its last call.  Completing the upload without that part would
+    // silently lose its rows.
+    this->checkUploadError();
 
     vector<string> etags;
     // it is equivalent to foreach(e in etagList) push_back(e.second);
@@ -168,7 +212,12 @@ void S3KeyWriter::completeKeyWriting() {
     }
 
     if (!this->etagList.empty() && !this->uploadId.empty()) {
-        this->s3Interface->completeMultiPart(this->params.getS3Url(), this->uploadId, etags);
+        try {
+            this->s3Interface->completeMultiPart(this->params.getS3Url(), this->uploadId, etags);
+        } catch (...) {
+            this->discardUpload();
+            throw;
+        }
     }
 
     S3DEBUG("Segment %d has finished uploading \"%s\"", s3ext_segid,

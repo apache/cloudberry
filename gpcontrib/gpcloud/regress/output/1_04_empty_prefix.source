@@ -1,5 +1,5 @@
 CREATE READABLE EXTERNAL TABLE s3regress_empty_prefix (date text, time text, open float, high float,
-	low float, volume int) LOCATION('s3://s3-us-west-2.amazonaws.com/@read_prefix@/emptyfile/ config=@config_file@') format 'csv' LOG ERRORS SEGMENT REJECT LIMIT 5;
+	low float, volume int) LOCATION('s3://@endpoint@/@bucket@/regress/emptyfile/ config=@config_file@') format 'csv' LOG ERRORS SEGMENT REJECT LIMIT 5;
 SELECT count(*) FROM s3regress_empty_prefix;
  count 
 -------

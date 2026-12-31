@@ -53,14 +53,20 @@ $(TEST_APP): $(TEST_OBJS) gtest_main.a
 %.o: %.cpp
 	$(CPP) $(CPPFLAGS) $(INCLUDES) -MMD -MP -c $< -o $@
 
+# Cloudberry: the tests of S3RESTfulService talk to dummyHTTPServer.py
 test: $(TEST_APP)
 	@-rm -f *.gcda test/*.gcda # workaround for XCode/Clang
-	@./$(TEST_APP) --gtest_filter=$(gtest_filter)
+	@python3 ../bin/dummyHTTPServer.py -p 8553 -t Common_Server >dummy_server.log 2>&1 & \
+	server=$$!; trap "kill $$server" EXIT; \
+	for i in `seq 1 50`; do \
+		curl -s -o /dev/null http://127.0.0.1:8553/ && break; sleep 0.2; \
+	done; \
+	./$(TEST_APP) --gtest_filter=$(gtest_filter)
 
 coverage: test
 	@gcov $(TEST_SRC) | grep -A 1 "src/.*.cpp"
 
 clean:
-	rm -f *.o *.d *.a *.gcov *.gcda *.gcno $(TEST_APP)
+	rm -f *.o *.d *.a *.gcov *.gcda *.gcno $(TEST_APP) dummy_server.log
 
 .PHONY: buildtest test coverage clean

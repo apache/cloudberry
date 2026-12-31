@@ -132,6 +132,9 @@ static void parseFormatOpts(FunctionCallInfo fcinfo) {
     const List *fmtopts = exttbl->options;
     char *newline_str = NULL;
 
+    // Cloudberry: don't keep the setting of the table that was read before
+    hasHeader = false;
+
     // only TEXT and CSV have detailed options
     if (fmttype_is_csv(fmtcode) || fmttype_is_text(fmtcode)) {
         ListCell *option;
@@ -172,6 +175,13 @@ static void parseFormatOpts(FunctionCallInfo fcinfo) {
 typedef struct gpcloudResHandle {
     GPReader *gpreader;
     GPWriter *gpwriter;
+
+    /*
+     * Cloudberry: format options of the table that this handle reads, see
+     * hasHeader and eolString.
+     */
+    bool hasHeader;
+    char eolString[EOL_CHARS_MAX_LEN + 1];
 
     ResourceOwner owner; /* owner of this handle */
 
@@ -291,6 +301,8 @@ Datum s3_import(PG_FUNCTION_ARGS) {
 
         // has HEADER? and newline EOL?
         parseFormatOpts(fcinfo);
+        resHandle->hasHeader = hasHeader;
+        strlcpy(resHandle->eolString, eolString, sizeof(resHandle->eolString));
 
         thread_setup();
 
@@ -304,6 +316,13 @@ Datum s3_import(PG_FUNCTION_ARGS) {
 
         EXTPROTOCOL_SET_USER_CTX(fcinfo, resHandle);
     }
+
+    /*
+     * Cloudberry: another scan in this process may have changed them since the
+     * last call.
+     */
+    hasHeader = resHandle->hasHeader;
+    strlcpy(eolString, resHandle->eolString, sizeof(eolString));
 
     char *data_buf = EXTPROTOCOL_GET_DATABUF(fcinfo);
     int32 data_len = EXTPROTOCOL_GET_DATALEN(fcinfo);
@@ -329,9 +348,23 @@ Datum s3_export(PG_FUNCTION_ARGS) {
 
     /* last call. destroy writer */
     if (EXTPROTOCOL_IS_LAST_CALL(fcinfo)) {
+        /*
+         * Cloudberry: closing the writer uploads the rows that are still
+         * buffered and creates the object, so the rows are lost if it fails.
+         * The WARNING of destroyGpcloudResHandle() is not enough here.
+         */
+        bool failed = resHandle != NULL && resHandle->gpwriter != NULL &&
+                      !writer_cleanup(&resHandle->gpwriter);
+
         destroyGpcloudResHandle(resHandle);
 
         EXTPROTOCOL_SET_USER_CTX(fcinfo, NULL);
+
+        if (failed) {
+            ereport(ERROR, errmsg("s3_export: could not finish writing data: %s",
+                                  s3extErrorMessage.c_str()));
+        }
+
         PG_RETURN_INT32(0);
     }
 

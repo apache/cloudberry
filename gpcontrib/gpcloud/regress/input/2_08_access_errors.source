@@ -1,0 +1,21 @@
+-- Cloudberry: the errors of the service reach the user
+CREATE READABLE EXTERNAL TABLE s3regress_wrong_secret (date text, time text, open float, high float,
+        low float, volume int) LOCATION('s3://@endpoint@/@bucket@/regress/small17/ config=@config_file@ section=wrong_secret') FORMAT 'csv';
+
+SELECT s3regress_error('SELECT count(*) FROM s3regress_wrong_secret');
+
+DROP EXTERNAL TABLE s3regress_wrong_secret;
+
+CREATE READABLE EXTERNAL TABLE s3regress_no_bucket (date text, time text, open float, high float,
+        low float, volume int) LOCATION('s3://@endpoint@/@bucket@-nonexistent/regress/ config=@config_file@') FORMAT 'csv';
+
+SELECT s3regress_error('SELECT count(*) FROM s3regress_no_bucket');
+
+DROP EXTERNAL TABLE s3regress_no_bucket;
+
+CREATE READABLE EXTERNAL TABLE s3regress_no_section (date text, time text, open float, high float,
+        low float, volume int) LOCATION('s3://@endpoint@/@bucket@/regress/small17/ config=@config_file@ section=nonexistent') FORMAT 'csv';
+
+SELECT s3regress_error('SELECT count(*) FROM s3regress_no_section');
+
+DROP EXTERNAL TABLE s3regress_no_section;

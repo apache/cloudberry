@@ -188,3 +188,82 @@ TEST_F(S3KeyWriterTest, TestWriteAbortInClosing) {
     EXPECT_THROW(this->close(), S3QueryAbort);
     QueryCancelPending = false;
 }
+
+// Cloudberry: the server doesn't answer when the query is canceled.
+TEST_F(S3KeyWriterTest, TestWriteAbortFailure) {
+    testParams.setChunkSize(0x100);
+
+    char data[0x10] = {0};
+    EXPECT_CALL(this->mockS3Interface, getUploadId(_)).WillOnce(Return("uploadid1"));
+    EXPECT_CALL(this->mockS3Interface, completeMultiPart(_, _, _)).Times(0);
+    EXPECT_CALL(this->mockS3Interface, abortUpload(_, "uploadid1"))
+        .WillOnce(Throw(S3FailedAfterRetry("url", 5, "timeout")));
+
+    this->open(testParams);
+    ASSERT_EQ(sizeof(data), this->write(data, sizeof(data)));
+
+    QueryCancelPending = true;
+    EXPECT_THROW(this->close(), S3QueryAbort);
+
+    // the destructor of the writer calls it again
+    EXPECT_NO_THROW(this->close());
+    QueryCancelPending = false;
+}
+
+// Cloudberry: the upload of the only part fails after the last write().
+TEST_F(S3KeyWriterTest, TestUploadErrorInClosing) {
+    testParams.setChunkSize(0x100);
+
+    char data[0x10] = {0};
+    EXPECT_CALL(this->mockS3Interface, getUploadId(_)).WillOnce(Return("uploadid1"));
+    EXPECT_CALL(this->mockS3Interface, uploadPartOfData(_, _, 1, "uploadid1"))
+        .WillOnce(Throw(S3LogicError("AccessDenied", "Access Denied")));
+    EXPECT_CALL(this->mockS3Interface, completeMultiPart(_, _, _)).Times(0);
+    EXPECT_CALL(this->mockS3Interface, abortUpload(_, "uploadid1")).WillOnce(Return(true));
+
+    this->open(testParams);
+    ASSERT_EQ(sizeof(data), this->write(data, sizeof(data)));
+
+    EXPECT_THROW(this->close(), S3LogicError);
+
+    // nothing is left to be done
+    this->close();
+}
+
+// Cloudberry: one part of several is lost, the others must not become an object.
+TEST_F(S3KeyWriterTest, TestUploadErrorOfOnePart) {
+    testParams.setChunkSize(0x100);
+
+    char data[0x101] = {0};
+    EXPECT_CALL(this->mockS3Interface, getUploadId(_)).WillOnce(Return("uploadid1"));
+    EXPECT_CALL(this->mockS3Interface, uploadPartOfData(_, _, 1, "uploadid1"))
+        .WillOnce(Return("\"etag1\""));
+    EXPECT_CALL(this->mockS3Interface, uploadPartOfData(_, _, 2, "uploadid1"))
+        .WillOnce(Throw(S3FailedAfterRetry("url", 5, "timeout")));
+    EXPECT_CALL(this->mockS3Interface, completeMultiPart(_, _, _)).Times(0);
+    EXPECT_CALL(this->mockS3Interface, abortUpload(_, "uploadid1")).WillOnce(Return(true));
+
+    this->open(testParams);
+    ASSERT_EQ(sizeof(data), this->write(data, sizeof(data)));
+
+    EXPECT_THROW(this->close(), S3FailedAfterRetry);
+}
+
+TEST_F(S3KeyWriterTest, TestCompleteError) {
+    testParams.setChunkSize(0x100);
+
+    char data[0x10] = {0};
+    EXPECT_CALL(this->mockS3Interface, getUploadId(_)).WillOnce(Return("uploadid1"));
+    EXPECT_CALL(this->mockS3Interface, uploadPartOfData(_, _, 1, "uploadid1"))
+        .WillOnce(Return("\"etag1\""));
+    EXPECT_CALL(this->mockS3Interface, completeMultiPart(_, _, _))
+        .WillOnce(Throw(S3LogicError("AccessDenied", "Access Denied")));
+    // an error here doesn't hide the first one
+    EXPECT_CALL(this->mockS3Interface, abortUpload(_, "uploadid1"))
+        .WillOnce(Throw(S3FailedAfterRetry("url", 5, "timeout")));
+
+    this->open(testParams);
+    ASSERT_EQ(sizeof(data), this->write(data, sizeof(data)));
+
+    EXPECT_THROW(this->close(), S3LogicError);
+}

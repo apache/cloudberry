@@ -1,14 +1,14 @@
 CREATE READABLE EXTERNAL TABLE s3write_mixedfmt_read (date text, time text, status bool, sample1 float, sample2 float,
-  volume int) LOCATION('s3://s3-us-west-2.amazonaws.com/@write_prefix@/mixedfmt/ config=@config_file@') FORMAT 'csv';
+  volume int) LOCATION('s3://@endpoint@/@bucket@/@write_dir@/mixedfmt/ config=@config_file@') FORMAT 'csv';
 
 CREATE WRITABLE EXTERNAL TABLE s3write_mixedfmt_write_csv (date text, time text, status bool, sample1 float, sample2 float,
-  volume int) LOCATION('s3://s3-us-west-2.amazonaws.com/@write_prefix@/mixedfmt/ config=@config_file@') FORMAT 'csv';
+  volume int) LOCATION('s3://@endpoint@/@bucket@/@write_dir@/mixedfmt/ config=@config_file@') FORMAT 'csv';
 
 CREATE WRITABLE EXTERNAL TABLE s3write_mixedfmt_write_txt (date text, time text, status bool, sample1 float, sample2 float,
-  volume int) LOCATION('s3://s3-us-west-2.amazonaws.com/@write_prefix@/mixedfmt/ config=@config_file@') FORMAT 'text' (DELIMITER ',');
+  volume int) LOCATION('s3://@endpoint@/@bucket@/@write_dir@/mixedfmt/ config=@config_file@') FORMAT 'text' (DELIMITER ',');
 
 CREATE WRITABLE EXTERNAL TABLE s3write_mixedfmt_write_txt2 (date text, time text, status bool, sample1 float, sample2 float,
-  volume int) LOCATION('s3://s3-us-west-2.amazonaws.com/@write_prefix@/mixedfmt/ config=@config_file@') FORMAT 'text';
+  volume int) LOCATION('s3://@endpoint@/@bucket@/@write_dir@/mixedfmt/ config=@config_file@') FORMAT 'text';
 
 -- empty
 SELECT * FROM s3write_mixedfmt_read;

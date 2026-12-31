@@ -201,14 +201,17 @@ static size_t
 get_s3_param(char *buffer, size_t size, size_t nitems, void *userp)
 {
     ini_t *ini = (ini_t *)userp;
-    int nbytes = size * nitems;
-    ini->data = (char*) malloc(nbytes+1);
-    if (ini->data == NULL) {
+    size_t nbytes = size * nitems;
+    size_t oldbytes = ini->end - ini->data;
+    /* Cloudberry: curl calls this once for every piece of the response */
+    char *data = (char*) realloc(ini->data, oldbytes + nbytes + 1);
+    if (data == NULL) {
         return 0;
     }
-    ini->data[nbytes] = '\0';
-    ini->end = ini->data  + nbytes;
-    memcpy(ini->data, buffer, nbytes);
+    memcpy(data + oldbytes, buffer, nbytes);
+    data[oldbytes + nbytes] = '\0';
+    ini->data = data;
+    ini->end = data + oldbytes + nbytes;
 
     return nbytes;
 }

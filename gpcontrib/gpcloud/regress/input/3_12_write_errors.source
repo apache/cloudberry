@@ -1,0 +1,29 @@
+-- Cloudberry: a row that could not be stored must not look like a stored one
+
+-- the service refuses the data
+CREATE WRITABLE EXTERNAL TABLE s3write_deny_part_write (a int)
+        LOCATION('s3://@endpoint@/@bucket@-deny-part/@write_dir@/ config=@config_file@') FORMAT 'csv';
+
+CREATE READABLE EXTERNAL TABLE s3write_deny_part_read (a int)
+        LOCATION('s3://@endpoint@/@bucket@-deny-part/@write_dir@/ config=@config_file@') FORMAT 'csv';
+
+INSERT INTO s3write_deny_part_write VALUES (1);
+
+SELECT count(*) FROM s3write_deny_part_read;
+
+DROP EXTERNAL TABLE s3write_deny_part_write;
+DROP EXTERNAL TABLE s3write_deny_part_read;
+
+-- the service refuses to make an object of the data
+CREATE WRITABLE EXTERNAL TABLE s3write_deny_complete_write (a int)
+        LOCATION('s3://@endpoint@/@bucket@-deny-complete/@write_dir@/ config=@config_file@') FORMAT 'csv';
+
+CREATE READABLE EXTERNAL TABLE s3write_deny_complete_read (a int)
+        LOCATION('s3://@endpoint@/@bucket@-deny-complete/@write_dir@/ config=@config_file@') FORMAT 'csv';
+
+INSERT INTO s3write_deny_complete_write VALUES (1);
+
+SELECT count(*) FROM s3write_deny_complete_read;
+
+DROP EXTERNAL TABLE s3write_deny_complete_write;
+DROP EXTERNAL TABLE s3write_deny_complete_read;

@@ -43,6 +43,9 @@ class S3KeyWriter : public Writer {
 
     void flushBuffer();
     void completeKeyWriting();
+    void joinUploadThreads();
+    void discardUpload();
+    void checkUploadError();
     void checkQueryCancelSignal();
 
     bool sharedError;

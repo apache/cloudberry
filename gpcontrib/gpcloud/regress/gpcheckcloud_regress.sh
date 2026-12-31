@@ -1,11 +1,18 @@
 #!/bin/bash
 
 EXIT_CODE=0
-CONFIG_FILE=/home/gpadmin/s3.conf
+# Cloudberry: "make prepare" makes the configuration file and the objects, and
+# writes their MD5 sums to the file md5sums.
+CONFIG_FILE=${1:-$PWD/s3.conf}
+S3_URL=s3://$GPCLOUD_TEST_ENDPOINT/$GPCLOUD_TEST_BUCKET/regress
+HTTPS_URL=s3://$GPCLOUD_TEST_HTTPS_ENDPOINT/$GPCLOUD_TEST_BUCKET/regress
+AWS_URL=s3://s3-us-east-1.amazonaws.com/$GPCLOUD_TEST_BUCKET/regress
 [ -n "`command -v gpcheckcloud`" ] && GPCHECKCLOUD=gpcheckcloud || GPCHECKCLOUD=../bin/gpcheckcloud/gpcheckcloud
 RANDOM_PREFIX=gpcheckcloud-$(date +%Y%m%d)-$(cat /dev/urandom | env LC_CTYPE=C tr -dc 'a-zA-Z0-9' | fold -w 8 | head -n 1)
 
-./generate_config_file.sh $CONFIG_FILE
+md5of() {
+	awk -v prefix="$1" '$1 == prefix { print $2 }' md5sums
+}
 
 echo "Preparing data to upload..."
 dd if=/dev/urandom of=/tmp/gpcheckcloud.small bs=6 count=1 &> /dev/null
@@ -28,26 +35,30 @@ printTimer() {
 
 startTimer
 echo "Uploading data..."
-$GPCHECKCLOUD -u /tmp/gpcheckcloud.small "s3://s3-us-west-2.amazonaws.com/s3test.pivotal.io/regress/s3write/$RANDOM_PREFIX/small/ config=$CONFIG_FILE" \
+$GPCHECKCLOUD -u /tmp/gpcheckcloud.small "$S3_URL/s3write/$RANDOM_PREFIX/small/ config=$CONFIG_FILE" \
 	&& echo upload small file ... ok `printTimer` || { EXIT_CODE=1; echo upload small file ... failed `printTimer`; }
-$GPCHECKCLOUD -u /tmp/gpcheckcloud.large "s3://s3-us-west-2.amazonaws.com/s3test.pivotal.io/regress/s3write/$RANDOM_PREFIX/large/ config=$CONFIG_FILE" \
+$GPCHECKCLOUD -u /tmp/gpcheckcloud.large "$S3_URL/s3write/$RANDOM_PREFIX/large/ config=$CONFIG_FILE" \
 	&& echo upload large file ... ok `printTimer` || { EXIT_CODE=1; echo upload large file ... failed `printTimer`; }
 
 echo "Downloading and checking hashsum..."
 CHECK_CASES=(
 # gpcheckcloud
-"s3://s3-us-west-2.amazonaws.com/s3test.pivotal.io/regress/s3write/$RANDOM_PREFIX/small/ $MD5SUM_SMALL"
-"s3://s3-us-west-2.amazonaws.com/s3test.pivotal.io/regress/s3write/$RANDOM_PREFIX/large/ $MD5SUM_LARGE"
+"$S3_URL/s3write/$RANDOM_PREFIX/small/ $MD5SUM_SMALL"
+"$S3_URL/s3write/$RANDOM_PREFIX/large/ $MD5SUM_LARGE"
 # normal files
-"http://s3-us-west-2.amazonaws.com/s3test.pivotal.io/regress/small17/data0014 68c4a63b721e7af0ae945ce109ca87ad"
-"https://s3-us-west-2.amazonaws.com/s3test.pivotal.io/regress/small17/data0014 68c4a63b721e7af0ae945ce109ca87ad"
-"s3://s3-us-west-2.amazonaws.com/s3test.pivotal.io/regress/gzipped/data0001.gz b958fb80b98605a6095e6ebc4b9b4786"
-"s3://s3-us-west-2.amazonaws.com/s3test.pivotal.io/regress/threebytes/ fe7d81814e02eb1296757e75bb3c6be9"
-"s3://s3-us-west-2.amazonaws.com/s3test.pivotal.io/regress/small17/ 138fc555074671912125ba692c678246"
-"s3://s3-us-east-1.amazonaws.com/us-east-1.s3test.pivotal.io/regress/small17/ 138fc555074671912125ba692c678246"
-"s3://s3-us-west-2.amazonaws.com/s3test.pivotal.io/regress/gzipped/ 7b2260e9a3a3f26e84aa28dc2124f68f"
-"s3://s3-us-west-2.amazonaws.com/s3test.pivotal.io/regress/gzipped_normal1/ eacb7b210d3f7703ee06d16f520b103e"
-"s3://s3-us-west-2.amazonaws.com/s3test.pivotal.io/regress/gpcheckcloud_newline/ d9331ecb3dc71b9bfca469654d26ec5f"
+"$S3_URL/small17/data0014 `md5of small17/data0014`"
+"$S3_URL/gzipped/data0001.gz `md5of gzipped/data0001.gz`"
+"$S3_URL/threebytes/ `md5of threebytes/`"
+"$S3_URL/small17/ `md5of small17/`"
+"$S3_URL/normal/xac `md5of normal/xac`"
+"$S3_URL/gzipped/ `md5of gzipped/`"
+"$S3_URL/gzipped_normal1/ `md5of gzipped_normal1/`"
+"$S3_URL/deflate_normal1/ `md5of deflate_normal1/`"
+"$S3_URL/gpcheckcloud_newline/ `md5of gpcheckcloud_newline/`"
+"$S3_URL/2001files/ `md5of 2001files/`"
+# other sections of the configuration file
+"$HTTPS_URL/small17/ `md5of small17/` https"
+"$AWS_URL/small17/ `md5of small17/` proxy"
 )
 
 startTimer
@@ -55,20 +66,31 @@ for ((i=0; i<${#CHECK_CASES[@]}; i++))
 do
 	PREFIX=`echo ${CHECK_CASES[$i]} |cut -d' ' -f 1`
 	DIGEST=`echo ${CHECK_CASES[$i]} |cut -d' ' -f 2`
-	[ `$GPCHECKCLOUD -d "$PREFIX config=$CONFIG_FILE" 2>/dev/null |openssl md5 |cut -d ' ' -f 2` = "$DIGEST" ] \
+	SECTION=`echo ${CHECK_CASES[$i]} |cut -d' ' -f 3`
+	ACTUAL=`set -o pipefail; $GPCHECKCLOUD -d "$PREFIX config=$CONFIG_FILE section=${SECTION:-default}" 2>/dev/null |openssl md5 |cut -d ' ' -f 2` \
+		&& [ "$ACTUAL" = "$DIGEST" ] \
 		&& echo test $PREFIX ... ok `printTimer` || { EXIT_CODE=1; echo test $PREFIX ... failed `printTimer`; }
 done
 
 echo "Testing expected failures..."
 FAILED_CASES=(
-"https://s3-us-external-1.amazonaws.com/us-east-1.s3test.pivotal.io/"
+"-d s3://$GPCLOUD_TEST_ENDPOINT/$GPCLOUD_TEST_BUCKET-nonexistent/"
+"-d $S3_URL/small17/ wrong_secret"
+"-d $HTTPS_URL/small17/ https_verify"
+"-u $S3_URL/s3write/$RANDOM_PREFIX/refused/ wrong_secret"
+"-u s3://$GPCLOUD_TEST_ENDPOINT/$GPCLOUD_TEST_BUCKET-deny-part/"
+"-u s3://$GPCLOUD_TEST_ENDPOINT/$GPCLOUD_TEST_BUCKET-deny-complete/"
 )
 
 startTimer
 for ((i=0; i<${#FAILED_CASES[@]}; i++))
 do
-	$GPCHECKCLOUD -d "${FAILED_CASES[$i]} config=$CONFIG_FILE" 2>/dev/null
-	[ "$?" -lt "128" ] && echo test ${FAILED_CASES[$i]} ... ok `printTimer` || { EXIT_CODE=1; echo test ${FAILED_CASES[$i]} ... failed `printTimer`; }
+	read ACTION PREFIX SECTION <<< "${FAILED_CASES[$i]}"
+	[ "$ACTION" = "-u" ] && ARGS=(-u /tmp/gpcheckcloud.small) || ARGS=(-d)
+	$GPCHECKCLOUD "${ARGS[@]}" "$PREFIX config=$CONFIG_FILE section=${SECTION:-default}" &>/dev/null
+	RC=$?
+	# Cloudberry: it must report the failure, and not by a crash.
+	[ "$RC" -gt "0" ] && [ "$RC" -lt "128" ] && echo test $ACTION $PREFIX $SECTION ... ok `printTimer` || { EXIT_CODE=1; echo test $ACTION $PREFIX $SECTION ... failed `printTimer`; }
 done
 
 exit $EXIT_CODE

@@ -1,11 +1,14 @@
 #include "s3restful_service.cpp"
 #include "gtest/gtest.h"
 
+/* Cloudberry: "make test" runs ./bin/dummyHTTPServer.py on this port */
+#define DUMMY_SERVER "http://127.0.0.1:8553"
+
 TEST(S3RESTfulService, GetWithWrongHeader) {
     HTTPHeaders headers;
     S3RESTfulService service;
 
-    string url = "https://www.bing.com/";
+    string url = DUMMY_SERVER "/";
     headers.Add(HOST, url);
     headers.Add(CONTENTTYPE, "plain/text");
 
@@ -19,7 +22,7 @@ TEST(S3RESTfulService, GetWithEmptyHeader) {
     string url;
     S3RESTfulService service;
 
-    url = "https://www.bing.com/";
+    url = DUMMY_SERVER "/";
 
     Response resp = service.get(url, headers);
 
@@ -41,7 +44,7 @@ TEST(S3RESTfulService, GetWithWrongURL) {
     string url;
     S3RESTfulService service;
 
-    url = "https://www.bing.com/pivotal.html";
+    url = DUMMY_SERVER "/missing.html";
 
     Response resp = service.get(url, headers);
 
@@ -76,7 +79,7 @@ TEST(S3RESTfulService, PutToServerWithBlindPutService) {
     for (int i = 0; i < 10; i++) data.push_back('a' + i);
     data.push_back(0);
 
-    url = "https://www.bing.com";
+    url = DUMMY_SERVER;
 
     Response resp = service.put(url, headers, data);
 
@@ -93,7 +96,7 @@ TEST(S3RESTfulService, PutToServerWith404Page) {
     for (int i = 0; i < 10; i++) data.push_back('a' + i);
     data.push_back(0);
 
-    url = "https://www.bing.com/pivotal.html";
+    url = DUMMY_SERVER "/missing.html";
 
     Response resp = service.put(url, headers, data);
 
@@ -126,8 +129,7 @@ bool compareVector(const vector<T, A>& a, const vector<T, B>& b) {
     return true;
 }
 
-/* Run './bin/dummyHTTPServer.py' before enabling this test */
-TEST(S3RESTfulService, DISABLED_PutToDummyServer) {
+TEST(S3RESTfulService, PutToDummyServer) {
     HTTPHeaders headers;
 
     string url;
@@ -141,7 +143,7 @@ TEST(S3RESTfulService, DISABLED_PutToDummyServer) {
     headers.Add(CONTENTTYPE, "text/plain");
     headers.Add(CONTENTLENGTH, std::to_string((unsigned long long)data.size()));
 
-    url = "http://localhost:8553";
+    url = DUMMY_SERVER;
 
     Response resp = service.put(url, headers, data);
     EXPECT_EQ(RESPONSE_OK, resp.getStatus());
@@ -163,7 +165,7 @@ TEST(S3RESTfulService, HeadWithCorrectURLAndDebugParam) {
     string url;
     S3RESTfulService service;
 
-    url = "https://www.bing.com/";
+    url = DUMMY_SERVER "/";
 
     ResponseCode code = service.head(url, headers);
 
@@ -176,7 +178,7 @@ TEST(S3RESTfulService, HeadWithWrongURL) {
     string url;
     S3RESTfulService service;
 
-    url = "https://www.bing.com/pivotal.html";
+    url = DUMMY_SERVER "/missing.html";
 
     ResponseCode code = service.head(url, headers);
 
@@ -189,7 +191,7 @@ TEST(S3RESTfulService, HeadWithCorrectURL) {
     string url;
     S3RESTfulService service;
 
-    url = "https://www.bing.com/";
+    url = DUMMY_SERVER "/";
 
     ResponseCode code = service.head(url, headers);
 
@@ -212,7 +214,7 @@ TEST(S3RESTfulService, PostToServerWithBlindPutServiceAndDebugParam) {
     S3RESTfulService service;
 
     headers.Add(CONTENTLENGTH, "3");
-    url = "https://www.bing.com/?abcdefghij";
+    url = DUMMY_SERVER "/?abcdefghij";
 
     Response resp = service.post(url, headers, vector<uint8_t>({1, 2, 3}));
 
@@ -225,7 +227,7 @@ TEST(S3RESTfulService, PostToServerWithBlindPutService) {
     string url;
     S3RESTfulService service;
 
-    url = "https://www.bing.com/?abcdefghij";
+    url = DUMMY_SERVER "/?abcdefghij";
 
     headers.Add(CONTENTLENGTH, "3");
     Response resp = service.post(url, headers, vector<uint8_t>({1, 2, 3}));
@@ -239,7 +241,7 @@ TEST(S3RESTfulService, PostToServerWith404Page) {
     string url;
     S3RESTfulService service;
 
-    url = "https://www.bing.com/pivotal.html/?abcdefghij";
+    url = DUMMY_SERVER "/missing.html/?abcdefghij";
 
     headers.Add(CONTENTLENGTH, "3");
     Response resp = service.post(url, headers, vector<uint8_t>({1, 2, 3}));
@@ -254,7 +256,7 @@ TEST(S3RESTfulService, PostToServerWithData) {
     string url;
     S3RESTfulService service;
 
-    url = "https://www.bing.com";
+    url = DUMMY_SERVER;
 
     /* data = "abcdefghij", length = 11 (including '\0') */
     vector<uint8_t> data;
@@ -269,22 +271,20 @@ TEST(S3RESTfulService, PostToServerWithData) {
     EXPECT_EQ(RESPONSE_OK, resp.getStatus());
 }
 
-/* Run './bin/dummyHTTPServer.py' before enabling this test */
-TEST(S3RESTfulService, DISABLED_PostToDummyServer) {
+TEST(S3RESTfulService, PostToDummyServer) {
     HTTPHeaders headers;
 
     string url;
     S3RESTfulService service;
 
-    url = "http://localhost:8553/?abcdefghij";
+    url = DUMMY_SERVER "/?abcdefghij";
 
     Response resp = service.post(url, headers, vector<uint8_t>());
     EXPECT_EQ(RESPONSE_OK, resp.getStatus());
     EXPECT_EQ("abcdefghij", string(resp.getRawData().begin(), resp.getRawData().end()));
 }
 
-/* Run './bin/dummyHTTPServer.py' before enabling this test */
-TEST(S3RESTfulService, DISABLED_PostToDummyServerWithData) {
+TEST(S3RESTfulService, PostToDummyServerWithData) {
     HTTPHeaders headers;
 
     string url;
@@ -298,15 +298,14 @@ TEST(S3RESTfulService, DISABLED_PostToDummyServerWithData) {
     headers.Add(CONTENTTYPE, "text/plain");
     headers.Add(CONTENTLENGTH, std::to_string(data.size()));
 
-    url = "http://localhost:8553";
+    url = DUMMY_SERVER;
 
     Response resp = service.post(url, headers, data);
     EXPECT_EQ(RESPONSE_OK, resp.getStatus());
     EXPECT_TRUE(compareVector(data, resp.getRawData()));
 }
 
-/* Run './bin/dummyHTTPServer.py' before enabling this test */
-TEST(S3RESTfulService, DISABLED_DeleteToDummyServerWithData) {
+TEST(S3RESTfulService, DeleteToDummyServerWithData) {
     HTTPHeaders headers;
 
     string url;
@@ -315,7 +314,7 @@ TEST(S3RESTfulService, DISABLED_DeleteToDummyServerWithData) {
     headers.Add(CONTENTTYPE, "text/plain");
     headers.Add(CONTENTLENGTH, "0");
 
-    url = "http://localhost:8553";
+    url = DUMMY_SERVER;
 
     Response resp = service.deleteRequest(url, headers);
     EXPECT_EQ(RESPONSE_OK, resp.getStatus());
@@ -323,18 +322,18 @@ TEST(S3RESTfulService, DISABLED_DeleteToDummyServerWithData) {
 
 TEST(S3RESTfulService, GetWithWrongProxy) {
     HTTPHeaders headers;
-    S3RESTfulService service("https://127.0.0.1:8080");
+    S3RESTfulService service("https://127.0.0.1:1");
 
-    string url = "https://www.bing.com/";
+    string url = "http://s3.invalid/";
 
     EXPECT_THROW(service.get(url, headers), S3ConnectionError);
 }
 
 TEST(S3RESTfulService, GetWithWrongProxyUrl) {
     HTTPHeaders headers;
-    S3RESTfulService service("https://xx.proxy");
+    S3RESTfulService service("http://proxy.invalid");
 
-    string url = "https://www.bing.com/";
+    string url = "http://s3.invalid/";
 
     EXPECT_THROW(service.get(url, headers), S3ResolveError);
 }

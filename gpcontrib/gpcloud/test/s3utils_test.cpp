@@ -40,6 +40,14 @@ TEST(Utils, sha1hmac) {
     EXPECT_STREQ("de7c9b85b8b78aa6bc8a7a36f70a90701c9db4d9", hash_hex);
 }
 
+// Cloudberry: the data() of an empty vector is NULL
+TEST(Utils, sha256OfEmptyBuffer) {
+    char hash_str[SHA256_DIGEST_STRING_LENGTH] = {0};
+
+    EXPECT_TRUE(sha256_hex(NULL, 0, hash_str));
+    EXPECT_STREQ("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", hash_str);
+}
+
 TEST(Utils, sha256hmac) {
     char hash_str[SHA256_DIGEST_STRING_LENGTH] = {0};
     EXPECT_TRUE(sha256hmac_hex(TEST_STRING, hash_str, "key", 3));

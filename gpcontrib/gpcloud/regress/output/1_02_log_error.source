@@ -1,9 +1,9 @@
 CREATE READABLE EXTERNAL TABLE s3regress_1_02 (date text, time text, open float, high float,
-        low float, volume int) LOCATION('s3://s3-us-west-2.amazonaws.com/@read_prefix@/normal/ config=@config_file@') FORMAT 'text' ( DELIMITER ',' NULL '') LOG ERRORS SEGMENT REJECT LIMIT 5;
+        low float, volume int) LOCATION('s3://@endpoint@/@bucket@/regress/normal/ config=@config_file@') FORMAT 'text' ( DELIMITER ',' NULL '') LOG ERRORS SEGMENT REJECT LIMIT 5;
 SELECT count(*) FROM s3regress_1_02;
-  count   
-----------
- 31033039
+ count  
+--------
+ 475001
 (1 row)
 
 SELECT gp_read_error_log('s3regress_1_02');

@@ -302,6 +302,10 @@ jobs:
                "shared_preload_libraries":"datalake_fdw,datalake_fdw_dltest",
                "postgres_conf_addons":"datalake_fdw.meta_engine_for_testing=stub"
               },
+              {"test":"ic-gpcloud",
+               "make_configs":["gpcontrib/gpcloud/regress:installcheck",
+                               "gpcontrib/gpcloud/test:test"]
+              },
               {"test":"ic-gpcontrib",
                "make_configs":["gpcontrib/orafce:installcheck",
                                "gpcontrib/zstd:installcheck",
@@ -1715,6 +1719,55 @@ jobs:
             # it runs here rather than in every local build.
             echo "DATALAKE_TEST_S3_PAGINATION=1"
           } >> "${GITHUB_ENV}"
+
+      # gpcontrib/gpcloud reads and writes S3, too.  Its tests create their
+      # buckets and objects themselves, and use the ports and the keys below
+      # by default.  They also need https and server-side encryption.
+      - name: Start an S3 service for gpcloud
+        if: success() && matrix.test == 'ic-gpcloud'
+        run: |
+          set -eo pipefail
+
+          case "$(uname -m)" in
+            x86_64)  weed_arch=linux_amd64 ;;
+            aarch64) weed_arch=linux_arm64 ;;
+            *)       echo "::error::no SeaweedFS build for $(uname -m)"; exit 1 ;;
+          esac
+
+          # The same version as for datalake_fdw above.
+          curl -fsSL -o /tmp/seaweedfs.tar.gz \
+            "https://github.com/seaweedfs/seaweedfs/releases/download/4.47/${weed_arch}.tar.gz"
+          tar -C /usr/local/bin -xzf /tmp/seaweedfs.tar.gz weed
+          rm -f /tmp/seaweedfs.tar.gz
+
+          mkdir -p /tmp/seaweedfs
+          printf '%s\n' '{"identities":[{"name":"gpcloud","credentials":[{"accessKey":"gpcloud","secretKey":"gpcloud-secret"}],"actions":["Admin","Read","Write","List","Tagging"]}]}' \
+            > /tmp/seaweedfs/s3.json
+          openssl req -x509 -newkey rsa:2048 -nodes -days 30 \
+            -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 \
+            -keyout /tmp/seaweedfs/key.pem -out /tmp/seaweedfs/cert.pem
+
+          # Every bucket takes volumes of its own, more than the default
+          # maximum of 8 in total.
+          WEED_S3_SSE_KEY=gpcloud nohup weed server -dir=/tmp/seaweedfs \
+            -ip=127.0.0.1 -master.port=9333 -volume.port=8080 -volume.max=100 \
+            -filer -filer.port=8888 -s3 -s3.port=8333 -s3.port.https=8334 \
+            -s3.port.iceberg=0 -s3.cert.file=/tmp/seaweedfs/cert.pem \
+            -s3.key.file=/tmp/seaweedfs/key.pem \
+            -s3.config=/tmp/seaweedfs/s3.json > /tmp/seaweedfs/weed.log 2>&1 &
+          disown
+
+          # Any HTTP status means that it is listening.
+          for _ in $(seq 60); do
+            if curl -s -o /dev/null http://127.0.0.1:8333/ &&
+               curl -sk -o /dev/null https://127.0.0.1:8334/; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::the SeaweedFS S3 gateway never started listening"
+          tail -50 /tmp/seaweedfs/weed.log
+          exit 1
 
       # The real datalake agent, for the agent engine's conformance and
       # plumbing cases.  Built from contrib/datalake_agent and started on a

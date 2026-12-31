@@ -92,11 +92,20 @@ void CompressWriter::close() {
         return;
     }
 
+    // Cloudberry: closing is attempted only once.  zstream can't be used again
+    // after an error below, and the writer that failed can't be either.
+    this->isClosed = true;
+
     int status;
-    do {
-        status = deflate(&this->zstream, Z_FINISH);
-        this->flush();
-    } while (status == Z_OK);
+    try {
+        do {
+            status = deflate(&this->zstream, Z_FINISH);
+            this->flush();
+        } while (status == Z_OK);
+    } catch (...) {
+        deflateEnd(&this->zstream);
+        throw;
+    }
 
     deflateEnd(&this->zstream);
 
@@ -109,7 +118,6 @@ void CompressWriter::close() {
     S3DEBUG("Compression finished: Z_STREAM_END.");
 
     this->writer->close();
-    this->isClosed = true;
 }
 
 void CompressWriter::setWriter(Writer* writer) {

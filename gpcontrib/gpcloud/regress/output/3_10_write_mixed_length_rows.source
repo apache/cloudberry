@@ -2,7 +2,7 @@ CREATE TEMP TABLE s3write_mixedlenrows_temp (id serial, content text);
 NOTICE:  Table doesn't have 'DISTRIBUTED BY' clause -- Using column named 'id' as the Apache Cloudberry data distribution key for this table.
 HINT:  The 'DISTRIBUTED BY' clause determines the distribution of data. Make sure column(s) chosen are the optimal data distribution key to minimize skew.
 CREATE WRITABLE EXTERNAL TABLE s3write_mixedlenrows_write (id serial, content text)
-		LOCATION('s3://s3-us-west-2.amazonaws.com/@write_prefix@/mixedlenrows/ config=@config_file@ section=no_autocompress') FORMAT 'csv';
+		LOCATION('s3://@endpoint@/@bucket@/@write_dir@/mixedlenrows/ config=@config_file@ section=no_autocompress') FORMAT 'csv';
 -- PREPARE --
 -------------
 -- Pangram: 'Pack my box with five dozen liquor jugs.' 40 chars, 32 letters
@@ -34,8 +34,28 @@ INSERT INTO s3write_mixedlenrows_write
 -- VERIFY IT --
 ---------------
 CREATE READABLE EXTERNAL TABLE s3write_mixedlenrows_read (id serial, content text)
-		LOCATION('s3://s3-us-west-2.amazonaws.com/@write_prefix@/mixedlenrows/ config=@config_file@') FORMAT 'csv';
+		LOCATION('s3://@endpoint@/@bucket@/@write_dir@/mixedlenrows/ config=@config_file@') FORMAT 'csv';
 SELECT count(*) FROM s3write_mixedlenrows_read;
+ count 
+-------
+     7
+(1 row)
+
+-- Cloudberry: the contents are the same
+SELECT id, length(content) FROM s3write_mixedlenrows_read ORDER BY id;
+ id |  length  
+----+----------
+  1 |    40960
+  2 |  1024000
+  3 | 41943040
+  4 |    40960
+  5 |  1024000
+  6 |    40960
+  7 | 10240000
+(7 rows)
+
+SELECT count(*) FROM s3write_mixedlenrows_read r JOIN s3write_mixedlenrows_temp t USING (id)
+        WHERE r.content = t.content;
  count 
 -------
      7

@@ -1,0 +1,16 @@
+-- Cloudberry: read through https.  The service has a self-signed certificate.
+CREATE READABLE EXTERNAL TABLE s3regress_https (date text, time text, open float, high float,
+        low float, volume int) LOCATION('s3://@https_endpoint@/@bucket@/regress/small17/ config=@config_file@ section=https') FORMAT 'csv';
+
+SELECT count(*) FROM s3regress_https;
+
+DROP EXTERNAL TABLE s3regress_https;
+
+-- it isn't trusted
+CREATE READABLE EXTERNAL TABLE s3regress_https_verify (date text, time text, open float, high float,
+        low float, volume int) LOCATION('s3://@https_endpoint@/@bucket@/regress/small17/ config=@config_file@ section=https_verify') FORMAT 'csv';
+
+-- the text depends on the version of curl
+SELECT s3regress_error('SELECT count(*) FROM s3regress_https_verify') LIKE '%certificate%' AS refused;
+
+DROP EXTERNAL TABLE s3regress_https_verify;
