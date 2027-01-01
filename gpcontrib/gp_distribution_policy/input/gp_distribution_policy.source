@@ -47,8 +47,41 @@ SELECT gp_table_distribution_check('some_other_table');
 
 DROP TABLE some_other_table;
 
+-- Randomly distributed and replicated tables have no distribution key, so
+-- any row placement is correct: the check must return true on every segment.
+-- See https://github.com/apache/cloudberry/issues/2343
+CREATE TABLE random_table (a int, b int) DISTRIBUTED RANDOMLY;
+INSERT INTO random_table SELECT i, i FROM generate_series(1, 100) i;
+SELECT gp_table_distribution_check('random_table');
+
+-- A row inserted directly on each segment is still correctly placed.
+select gp_execute_on_server(content, 'insert into random_table values (999, 999)') from
+ gp_segment_configuration where role = 'p' and content >= 0;
+SELECT gp_table_distribution_check('random_table');
+
+CREATE TABLE replicated_table (a int, b int) DISTRIBUTED REPLICATED;
+INSERT INTO replicated_table SELECT i, i FROM generate_series(1, 100) i;
+SELECT gp_table_distribution_check('replicated_table');
+
+DROP TABLE random_table;
+DROP TABLE replicated_table;
+
+-- The checking function reads table data, so it must not be IMMUTABLE.
+SELECT provolatile FROM pg_proc
+ WHERE oid = 'gp_distribution_policy_table_check(regclass)'::regprocedure;
+
 -- Cleanup
 DROP TABLE APPENDONLY_TABLE;
 DROP TABLE some_table;
 -- Check that the Extension is removed successfully
+DROP EXTENSION gp_distribution_policy;
+
+-- Check the upgrade path from 1.0, where the function was IMMUTABLE.
+CREATE EXTENSION gp_distribution_policy VERSION '1.0';
+SELECT provolatile FROM pg_proc
+ WHERE oid = 'gp_distribution_policy_table_check(regclass)'::regprocedure;
+ALTER EXTENSION gp_distribution_policy UPDATE TO '1.1';
+SELECT extversion FROM pg_extension WHERE extname = 'gp_distribution_policy';
+SELECT provolatile FROM pg_proc
+ WHERE oid = 'gp_distribution_policy_table_check(regclass)'::regprocedure;
 DROP EXTENSION gp_distribution_policy;
