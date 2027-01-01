@@ -2020,7 +2020,11 @@ CreateExtensionInternal(char *extensionName,
 							  origSchemaName, cascade, is_create);
 	}
 
-	Assert(!isTempNamespace(schemaOid));	/* expect earlier failure */
+	/*
+	 * Expect earlier failure.  A QE gets here before the QD runs the script,
+	 * which is where the failure is raised.
+	 */
+	Assert(Gp_role == GP_ROLE_EXECUTE || !isTempNamespace(schemaOid));
 
 	return address;
 }
