@@ -40,6 +40,7 @@
 /gp_transactions.out
 /guc_env_var.out
 /hooktest.out
+/mpp_attribute_version.out
 /oid_wraparound.out
 /part_external_table.out
 /part_external_table_optimizer.out

@@ -15,10 +15,12 @@
 #include "catalog/pg_type.h"
 #include "libpq/pqformat.h"
 #include "common/int.h"
+#include "port/pg_bitutils.h"
 #include "utils/array.h"
 #include "utils/builtins.h"
 #include "utils/datum.h"
 #include "utils/lsyscache.h"
+#include "utils/memutils.h"
 #include "utils/typcache.h"
 #include "../../catalog/pg_type_d.h"
 
@@ -257,6 +259,7 @@ array_cat(PG_FUNCTION_ARGS)
 				ndims2,
 				nitems2,
 				ndatabytes2;
+	bool		ovfl;
 	int			i;
 	char	   *dat1,
 			   *dat2;
@@ -435,7 +438,11 @@ array_cat(PG_FUNCTION_ARGS)
 	ArrayCheckBounds(ndims, dims, lbs);
 
 	/* build the result array */
-	ndatabytes = ndatabytes1 + ndatabytes2;
+	ovfl = pg_add_s32_overflow(ndatabytes1, ndatabytes2, &ndatabytes);
+	if (ovfl || !AllocSizeIsValid(ndatabytes))
+		ereport(ERROR,
+				errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
+				errmsg("result array is too big"));
 	if (ARR_HASNULL(v1) || ARR_HASNULL(v2))
 	{
 		dataoffset = ARR_OVERHEAD_WITHNULLS(ndims, nitems);
@@ -1229,7 +1236,8 @@ array_agg_array_combine(PG_FUNCTION_ARGS)
 	else if (state2->nitems > 0)
 	{
 		MemoryContext oldContext;
-		int			reqsize = state1->nbytes + state2->nbytes;
+		int			reqsize;
+		int			newnitems;
 		int			i;
 
 		/*
@@ -1252,6 +1260,14 @@ array_agg_array_combine(PG_FUNCTION_ARGS)
 						 errmsg("cannot accumulate arrays of different dimensionality")));
 		}
 
+		/* Calculate new sizes, guarding against overflow. */
+		if (pg_add_s32_overflow(state1->nbytes, state2->nbytes, &reqsize) ||
+			pg_add_s32_overflow(state1->nitems, state2->nitems, &newnitems) ||
+			!AllocSizeIsValid(reqsize))
+			ereport(ERROR,
+					(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
+					 errmsg("array size exceeds the maximum allowed (%zu)",
+							MaxArraySize)));
 
 		oldContext = MemoryContextSwitchTo(state1->mcontext);
 
@@ -1262,25 +1278,19 @@ array_agg_array_combine(PG_FUNCTION_ARGS)
 		if (state1->abytes < reqsize)
 		{
 			/* use a power of 2 size rather than allocating just reqsize */
-			while (state1->abytes < reqsize)
-				state1->abytes *= 2;
-
+			state1->abytes = pg_nextpower2_32(reqsize);
 			state1->data = (char *) repalloc(state1->data, state1->abytes);
 		}
 
 		if (state2->nullbitmap)
 		{
-			int			newnitems = state1->nitems + state2->nitems;
-
 			if (state1->nullbitmap == NULL)
 			{
 				/*
 				 * First input with nulls; we must retrospectively handle any
 				 * previous inputs by marking all their items non-null.
 				 */
-				state1->aitems = 256;
-				while (state1->aitems <= newnitems)
-					state1->aitems *= 2;
+				state1->aitems = pg_nextpower2_32(Max(256, newnitems));
 				state1->nullbitmap = (bits8 *) palloc((state1->aitems + 7) / 8);
 				array_bitmap_copy(state1->nullbitmap, 0,
 								  NULL, 0,
@@ -1288,11 +1298,7 @@ array_agg_array_combine(PG_FUNCTION_ARGS)
 			}
 			else if (newnitems > state1->aitems)
 			{
-				int			newaitems = state1->aitems + state2->aitems;
-
-				while (state1->aitems < newaitems)
-					state1->aitems *= 2;
-
+				state1->aitems = pg_nextpower2_32(newnitems);
 				state1->nullbitmap = (bits8 *)
 					repalloc(state1->nullbitmap, (state1->aitems + 7) / 8);
 			}

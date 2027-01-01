@@ -38,6 +38,7 @@
 /gp_transactions.sql
 /guc_env_var.sql
 /hooktest.sql
+/mpp_attribute_version.sql
 /oid_wraparound.sql
 /part_external_table.sql
 /partition_ddl.sql
