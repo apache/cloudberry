@@ -2038,6 +2038,10 @@ DefineIndex(Oid relationId,
 		/* create index concurrently cannot run inside a transaction block */
 		if (!concurrent)
 			flags |= DF_NEED_TWO_PHASE;
+
+		/* Send the effective build mode for temporary tables. */
+		stmt->concurrent = concurrent;
+
 		/* make sure the QE uses the same index name that we chose */
 		stmt->oldNumber = InvalidOid;
 		Assert(stmt->relation != NULL);
@@ -3323,6 +3327,32 @@ ExecReindex(ParseState *pstate, ReindexStmt *stmt, bool isTopLevel)
 }
 
 /*
+ * Dispatch an ordinary REINDEX by OID.  A temporary relation can reach
+ * this path even when the original command requested CONCURRENTLY.
+ */
+static void
+DispatchReindexNonConcurrent(ReindexObjectType kind, Oid relid, List *params)
+{
+	ReindexStmt *qestmt = makeNode(ReindexStmt);
+	ListCell   *lc;
+
+	qestmt->kind = kind;
+	qestmt->relid = relid;
+	foreach(lc, params)
+	{
+		DefElem    *opt = lfirst_node(DefElem, lc);
+
+		if (strcmp(opt->defname, "concurrently") != 0)
+			qestmt->params = lappend(qestmt->params, copyObject(opt));
+	}
+
+	CdbDispatchUtilityStatement((Node *) qestmt,
+								DF_CANCEL_ON_ERROR | DF_WITH_SNAPSHOT,
+								GetAssignedOidsForDispatch(),
+								NULL);
+}
+
+/*
  * ReindexIndex
  *		Recreate a specific index.
  */
@@ -3389,29 +3419,12 @@ ReindexIndex(ReindexStmt *stmt, ReindexParams *params, bool isTopLevel)
 	{
 		ReindexParams newparams = *params;
 
+		newparams.options &= ~REINDEXOPT_CONCURRENTLY;
 		newparams.options |= REINDEXOPT_REPORT_PROGRESS;
 		reindex_index(indOid, false, persistence, &newparams);
-	}
 
-	/*
-	 * Reindex on partitioned index will do the reindex for each index in
-	 * it's own transaction, so dispatch the statement under ReindexPartitions.
-	 */
-	if (Gp_role == GP_ROLE_DISPATCH && relkind != RELKIND_PARTITIONED_INDEX && !concurrent)
-	{
-		ReindexStmt	   *qestmt;
-
-		qestmt = makeNode(ReindexStmt);
-		qestmt->kind = REINDEX_OBJECT_INDEX;
-		qestmt->relation = NULL;
-		qestmt->params = list_copy_deep(stmt->params);
-		qestmt->relid = indOid;
-
-		CdbDispatchUtilityStatement((Node *) qestmt,
-									DF_CANCEL_ON_ERROR |
-									DF_WITH_SNAPSHOT,
-									GetAssignedOidsForDispatch(),
-									NULL);
+		if (Gp_role == GP_ROLE_DISPATCH)
+			DispatchReindexNonConcurrent(REINDEX_OBJECT_INDEX, indOid, stmt->params);
 	}
 }
 
@@ -3542,6 +3555,7 @@ ReindexTable(ReindexStmt *stmt, ReindexParams *params, bool isTopLevel)
 	{
 		ReindexParams newparams = *params;
 
+		newparams.options &= ~REINDEXOPT_CONCURRENTLY;
 		newparams.options |= REINDEXOPT_REPORT_PROGRESS;
 		result = reindex_relation(heapOid,
 								  REINDEX_REL_PROCESS_TOAST |
@@ -3551,27 +3565,9 @@ ReindexTable(ReindexStmt *stmt, ReindexParams *params, bool isTopLevel)
 			ereport(NOTICE,
 					(errmsg("table \"%s\" has no indexes to reindex",
 							relation->relname)));
-	}
 
-	/*
-	 * Reindex on partitioned table will do the reindex for each index in
-	 * it's own transaction, so dispatch the statement under ReindexPartitions.
-	 */
-	if (Gp_role == GP_ROLE_DISPATCH && get_rel_relkind(heapOid) != RELKIND_PARTITIONED_TABLE && !concurrent)
-	{
-		ReindexStmt	   *qestmt;
-
-		qestmt = makeNode(ReindexStmt);
-		qestmt->kind = REINDEX_OBJECT_TABLE;
-		qestmt->relation = NULL;
-		qestmt->params = list_copy_deep(stmt->params);
-		qestmt->relid = heapOid;
-
-		CdbDispatchUtilityStatement((Node *) qestmt,
-									DF_CANCEL_ON_ERROR |
-									DF_WITH_SNAPSHOT,
-									GetAssignedOidsForDispatch(),
-									NULL);
+		if (Gp_role == GP_ROLE_DISPATCH)
+			DispatchReindexNonConcurrent(REINDEX_OBJECT_TABLE, heapOid, stmt->params);
 	}
 
 	return heapOid;
@@ -3927,7 +3923,6 @@ static void
 ReindexMultipleInternal(ReindexStmt *stmt, List *relids, ReindexParams *params)
 {
 	ListCell   *l;
-	bool		concurrent = (params->options & REINDEXOPT_CONCURRENTLY) != 0;
 
 	PopActiveSnapshot();
 	CommitTransactionCommand();
@@ -3938,6 +3933,8 @@ ReindexMultipleInternal(ReindexStmt *stmt, List *relids, ReindexParams *params)
 		char		relkind;
 		char		relpersistence;
 		Oid 		heapId = InvalidOid;
+		ReindexParams newparams = *params;
+		bool		concurrent;
 		bool		result = false;
 		LOCKMODE	lockmode;
 
@@ -3975,6 +3972,9 @@ ReindexMultipleInternal(ReindexStmt *stmt, List *relids, ReindexParams *params)
 		relkind = get_rel_relkind(relid);
 		relpersistence = get_rel_persistence(relid);
 
+		if (relpersistence == RELPERSISTENCE_TEMP)
+			newparams.options &= ~REINDEXOPT_CONCURRENTLY;
+		concurrent = (newparams.options & REINDEXOPT_CONCURRENTLY) != 0;
 		lockmode = concurrent ? ShareUpdateExclusiveLock :
 			   (relkind == RELKIND_INDEX ? AccessExclusiveLock : ShareLock);
 		/*
@@ -4009,19 +4009,14 @@ ReindexMultipleInternal(ReindexStmt *stmt, List *relids, ReindexParams *params)
 		 */
 		Assert(!RELKIND_HAS_PARTITIONS(relkind));
 
-		if (concurrent &&
-			relpersistence != RELPERSISTENCE_TEMP)
+		if (concurrent)
 		{
-			ReindexParams newparams = *params;
-
 			newparams.options |= REINDEXOPT_MISSING_OK;
 			result = ReindexRelationConcurrently(stmt, relid, &newparams);
 			/* ReindexRelationConcurrently() does the verbose output */
 		}
 		else if (relkind == RELKIND_INDEX)
 		{
-			ReindexParams newparams = *params;
-
 			newparams.options |=
 				REINDEXOPT_REPORT_PROGRESS | REINDEXOPT_MISSING_OK;
 			reindex_index(relid, false, relpersistence, &newparams);
@@ -4031,8 +4026,6 @@ ReindexMultipleInternal(ReindexStmt *stmt, List *relids, ReindexParams *params)
 		}
 		else
 		{
-			ReindexParams newparams = *params;
-
 			newparams.options |=
 				REINDEXOPT_REPORT_PROGRESS | REINDEXOPT_MISSING_OK;
 			result = reindex_relation(relid,
@@ -4052,22 +4045,11 @@ ReindexMultipleInternal(ReindexStmt *stmt, List *relids, ReindexParams *params)
 		/* Dispatch a separate REINDEX command for each table. */
 		if (result && Gp_role == GP_ROLE_DISPATCH && !concurrent)
 		{
-			ReindexStmt	   *qestmt;
-
-			qestmt = makeNode(ReindexStmt);
-
-			qestmt->kind = relkind == RELKIND_INDEX ?
-						 REINDEX_OBJECT_INDEX : REINDEX_OBJECT_TABLE;
-			qestmt->relation = NULL;
-			qestmt->relid = relid;
-			qestmt->params = list_copy_deep(stmt->params);
+			ReindexObjectType kind = relkind == RELKIND_INDEX ?
+				REINDEX_OBJECT_INDEX : REINDEX_OBJECT_TABLE;
 
 			PushActiveSnapshot(GetTransactionSnapshot());
-			CdbDispatchUtilityStatement((Node *) qestmt,
-										DF_CANCEL_ON_ERROR |
-										DF_WITH_SNAPSHOT,
-										GetAssignedOidsForDispatch(),
-										NULL);
+			DispatchReindexNonConcurrent(kind, relid, stmt->params);
 			PopActiveSnapshot();
 		}
 
