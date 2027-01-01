@@ -13,6 +13,8 @@
 
 #include "gpopt/translate/CTranslatorDXLToExpr.h"
 
+#include "gpos/common/CAutoRef.h"
+#include "gpos/common/CBitSet.h"
 #include "gpos/common/CAutoTimer.h"
 
 #include "gpopt/base/CAutoOptCtxt.h"
@@ -197,6 +199,7 @@ CTranslatorDXLToExpr::~CTranslatorDXLToExpr()
 {
 	m_phmulcr->Release();
 	m_phmululCTE->Release();
+	CRefCount::SafeRelease(m_cte_alias_sources);
 	CRefCount::SafeRelease(m_pdrgpulOutputColRefs);
 	CRefCount::SafeRelease(m_pdrgpmdname);
 }
@@ -311,6 +314,31 @@ void CTranslatorDXLToExpr::PruneCTEs()
 	CCTEInfo *pcteinfo = COptCtxt::PoctxtFromTLS()->Pcteinfo();
 	ULONG group_of_ctes = pcteinfo->CTESize();
 	if (group_of_ctes > 0) {
+		// Keep single-consumer outputs for inlining before pruning any producer
+		// that those outputs may depend on.
+		CAutoRef<CBitSet> single_consumer_ctes(GPOS_NEW(m_mp) CBitSet(m_mp));
+		for (ULONG cte_id = 0; cte_id < group_of_ctes; ++cte_id)
+		{
+			CLogicalCTEProducer *producer = CLogicalCTEProducer::PopConvert(
+				pcteinfo->PexprCTEProducer(cte_id)->Pop());
+			if (!producer->CanBePruned() || 1 != pcteinfo->UlConsumers(cte_id))
+			{
+				continue;
+			}
+
+			single_consumer_ctes->ExchangeSet(cte_id);
+			CExpressionArray *consumers = pcteinfo->PexprCTEConsumer(cte_id);
+			for (ULONG i = 0; i < consumers->Size(); ++i)
+			{
+				CColRefArray *cols =
+					CLogicalCTEConsumer::PopConvert((*consumers)[i]->Pop())->Pdrgpcr();
+				for (ULONG j = 0; j < cols->Size(); ++j)
+				{
+					MarkCTEColumnAsUsed((*cols)[j], pcteinfo->GetCTEConsumerMapping());
+				}
+			}
+		}
+
 		for (ULONG ulCTEId = 0; ulCTEId < group_of_ctes; ulCTEId++){
 			BOOL *umask;
 
@@ -318,30 +346,14 @@ void CTranslatorDXLToExpr::PruneCTEs()
 			CLogicalCTEProducer *poper = CLogicalCTEProducer::PopConvert(ppexpr->Pop());
 			ULONG pprgpcrsz = poper->Pdrgpcr()->Size();
 			
-			// the producer can't be prune
-			if (!poper->CanBePruned()) {
+			if (!poper->CanBePruned() || single_consumer_ctes->Get(ulCTEId))
+			{
 				continue;
 			}
 
 			CExpressionArray *cexprs = pcteinfo->PexprCTEConsumer(ulCTEId);
 			ULONG cpexrssz = cexprs->Size();
 
-			// The current consumer is likely to be inlined
-			// So just not prune it.
-			if (pcteinfo->UlConsumers(poper->UlCTEId()) == 1) {
-				for (ULONG ulPos = 0; ulPos < cpexrssz; ulPos++) {
-					CExpression *cepxr = (*cexprs)[ulPos];
-					CLogicalCTEConsumer *coper = CLogicalCTEConsumer::PopConvert(cepxr->Pop());
-					CColRefArray *colrefs = coper->Pdrgpcr();
-					for (ULONG ulcrPos = 0; ulcrPos < colrefs->Size(); ulcrPos++) {
-						CColRef *colref = (*colrefs)[ulcrPos];
-						colref->MarkAsUsed();
-						MarkCTEConsumerColAsUsed(pcteinfo->GetCTEConsumerMapping(), colref->Id());
-					}
-				}
-				continue;
-			}
-			
 			// Calculate the columns of the current consumer requested
 			umask = GPOS_NEW_ARRAY(m_mp, BOOL, pprgpcrsz);
 			clib::Memset(umask, false, pprgpcrsz * sizeof(BOOL));
@@ -1127,20 +1139,18 @@ CTranslatorDXLToExpr::FCastingUnknownType(IMDId *pmdidSource, IMDId *mdid_dest)
 			 mdid_dest->Equals(&CMDIdGPDB::m_mdid_unknown)));
 }
 
-//---------------------------------------------------------------------------
-//	@function:
-//		CTranslatorDXLToExpr::MarkCTEConsumerColAsUsed
-//
-//	@doc:
-//		after the colref in CTE consumer marked used, the producer should marked 
-//		the relatived colref as used.
-//---------------------------------------------------------------------------
-void 
-CTranslatorDXLToExpr::MarkCTEConsumerColAsUsed(UlongToColRefMap *mcidcrCTE, ULONG colid) {
-	CColRef *producer_colref = nullptr;
-	producer_colref = mcidcrCTE->Find(&colid);
-	if (producer_colref) {
-		producer_colref->MarkAsUsed();
+void
+CTranslatorDXLToExpr::MarkCTEColumnAsUsed(
+	CColRef *colref, const UlongToColRefMap *consumer_mapping)
+{
+	// Both mappings lead to earlier columns, including across nested CTEs.
+	while (nullptr != colref)
+	{
+		colref->MarkAsUsed();
+		const ULONG id = colref->Id();
+		CColRef *source =
+			nullptr == m_cte_alias_sources ? nullptr : m_cte_alias_sources->Find(&id);
+		colref = nullptr == source ? consumer_mapping->Find(&id) : source;
 	}
 }
 
@@ -1164,14 +1174,18 @@ CTranslatorDXLToExpr::LookupColRef(ULONG colid, BOOL mark_used)
 		GPOS_RAISE(gpdxl::ExmaDXL, gpdxl::ExmiDXL2ExprAttributeNotFound, colid);
 	}
 
-	auto pcteinfo = COptCtxt::PoctxtFromTLS()->Pcteinfo();
-
-	if (pcteinfo->ExistCTE()) {
-		MarkCTEConsumerColAsUsed(pcteinfo->GetCTEConsumerMapping(), colref->Id());
-	}
-
 	if (mark_used)
-		colref->MarkAsUsed();
+	{
+		CCTEInfo *pcteinfo = COptCtxt::PoctxtFromTLS()->Pcteinfo();
+		if (pcteinfo->ExistCTE())
+		{
+			MarkCTEColumnAsUsed(colref, pcteinfo->GetCTEConsumerMapping());
+		}
+		else
+		{
+			colref->MarkAsUsed();
+		}
+	}
 	return colref;
 }
 
@@ -1474,6 +1488,13 @@ CTranslatorDXLToExpr::PexprLogicalCTEProducer(const CDXLNode *dxlnode)
 			// the column was previously used, so introduce a project node to relabel
 			// the next use of the column reference
 			CColRef *new_colref = m_pcf->PcrCreate(colref);
+			if (nullptr == m_cte_alias_sources)
+			{
+				m_cte_alias_sources = GPOS_NEW(m_mp) UlongToColRefMap(m_mp);
+			}
+			BOOL inserted GPOS_ASSERTS_ONLY = m_cte_alias_sources->Insert(
+				GPOS_NEW(m_mp) ULONG(new_colref->Id()), colref);
+			GPOS_ASSERT(inserted);
 			CExpression *pexprPrEl = CUtils::PexprScalarProjectElement(
 				m_mp, new_colref,
 				GPOS_NEW(m_mp) CExpression(
