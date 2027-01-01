@@ -14,7 +14,10 @@
 #include "gpos/base.h"
 #include "gpos/error/CAutoTrace.h"
 
+#include "gpopt/base/CDrvdPropPlan.h"
+#include "gpopt/base/CEnfdRewindability.h"
 #include "gpopt/base/COptCtxt.h"
+#include "gpopt/base/CRewindabilitySpec.h"
 #include "gpopt/base/CUtils.h"
 #include "gpopt/cost/ICostModel.h"
 #include "gpopt/operators/CExpressionHandle.h"
@@ -82,9 +85,38 @@ CPhysicalDynamicIndexScan::EpetOrder(CExpressionHandle &,  // exprhdl
 	GPOS_ASSERT(nullptr != peo);
 	GPOS_ASSERT(!peo->PosRequired()->IsEmpty());
 
-	if (peo->FCompatible(m_pos))
+	if (FOrdered() && peo->FCompatible(m_pos))
 	{
 		// required order is already established by the index
+		return CEnfdProp::EpetUnnecessary;
+	}
+
+	return CEnfdProp::EpetRequired;
+}
+
+//---------------------------------------------------------------------------
+//	@function:
+//		CPhysicalDynamicIndexScan::EpetRewindability
+//
+//	@doc:
+//		Return rewindability property enforcing type for this operator.
+//		Like any scan, a dynamic index scan derives ErtRewindable, but unlike
+//		a plain index scan it cannot provide ErtMarkRestore: the executor
+//		does not support marking a position in it.  A merge join needs that
+//		from its inner child, and when the scan reads a single partition the
+//		index already delivers the order the merge join asks for.  Return
+//		EpetRequired when the required rewindability is not provided, so
+//		that ORCA puts a Spool on top instead of costing a plan that does
+//		not satisfy the requirement.
+//
+//---------------------------------------------------------------------------
+CEnfdProp::EPropEnforcingType
+CPhysicalDynamicIndexScan::EpetRewindability(
+	CExpressionHandle &exprhdl, const CEnfdRewindability *per) const
+{
+	CRewindabilitySpec *prs = CDrvdPropPlan::Pdpplan(exprhdl.Pdp())->Prs();
+	if (per->FCompatible(prs))
+	{
 		return CEnfdProp::EpetUnnecessary;
 	}
 
