@@ -91,3 +91,62 @@ alter database limitdb2 with allow_connections = true;
 -- remove rule from pg_hba.conf for connlimit_test_user
 \! sed -i '$ d' $COORDINATOR_DATA_DIRECTORY/pg_hba.conf
 select pg_reload_conf();
+
+--
+-- Test CREATE DATABASE from a template with append-optimized tables.
+-- The WAL_LOG strategy, which is the default, copies heap tables block by
+-- block through the buffer manager. AO tables keep their data in segment
+-- files that are not forks, those are copied file by file.
+--
+create database createdb_ao_tpl;
+\c createdb_ao_tpl
+create table t_heap (id int) distributed by (id);
+create table t_ao (id int, v text) using ao_row distributed by (id);
+create index t_ao_idx on t_ao (id);
+create table t_aoco (id int, v text) using ao_column distributed by (id);
+create table t_ao_empty (id int) using ao_row distributed by (id);
+create unlogged table t_ao_unlogged (id int) using ao_row distributed by (id);
+insert into t_heap select generate_series(1, 100);
+insert into t_ao select g, 'row ' || g from generate_series(1, 1000) g;
+delete from t_ao where id % 10 = 0;
+insert into t_aoco select g, 'row ' || g from generate_series(1, 1000) g;
+-- a column added later has its own segment files
+alter table t_aoco add column c int default 7;
+insert into t_aoco select g, 'row ' || g, g from generate_series(1001, 1100) g;
+insert into t_ao_unlogged select generate_series(1, 100);
+\c regression
+-- default strategy
+create database createdb_ao_new template createdb_ao_tpl;
+\c createdb_ao_new
+select count(*) from t_heap;
+select count(*) from t_ao;
+select count(*), sum(c) from t_aoco;
+select count(*) from t_ao_empty;
+select count(*) from t_ao_unlogged;
+set enable_seqscan = off;
+select count(*) from t_ao where id between 1 and 100;
+reset enable_seqscan;
+-- the copied tables can be written to, without touching the template
+insert into t_ao select g, 'new' from generate_series(2001, 2100) g;
+insert into t_aoco select g, 'new', g from generate_series(2001, 2100) g;
+select count(*) from t_ao;
+select count(*) from t_aoco;
+\c createdb_ao_tpl
+select count(*) from t_ao;
+select count(*) from t_aoco;
+\c regression
+-- explicit strategies
+create database createdb_ao_wal template createdb_ao_tpl strategy wal_log;
+\c createdb_ao_wal
+select count(*) from t_ao;
+select count(*), sum(c) from t_aoco;
+\c regression
+create database createdb_ao_copy template createdb_ao_tpl strategy file_copy;
+\c createdb_ao_copy
+select count(*) from t_ao;
+select count(*), sum(c) from t_aoco;
+\c regression
+drop database createdb_ao_new;
+drop database createdb_ao_wal;
+drop database createdb_ao_copy;
+drop database createdb_ao_tpl;

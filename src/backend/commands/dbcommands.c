@@ -27,6 +27,7 @@
 #include <catalog/storage.h>
 
 #include "access/transam.h"
+#include "access/aomd.h"
 #include "access/genam.h"
 #include "access/heapam.h"
 #include "access/htup_details.h"
@@ -42,6 +43,7 @@
 #include "catalog/indexing.h"
 #include "catalog/objectaccess.h"
 #include "catalog/pg_authid.h"
+#include "catalog/pg_am.h"
 #include "catalog/pg_class.h"
 #include "catalog/pg_namespace.h"
 #include "catalog/pg_collation.h"
@@ -130,6 +132,7 @@ typedef struct CreateDBRelInfo
 	RelFileLocator rlocator;	/* physical relation identifier */
 	Oid			reloid;			/* relation oid */
 	bool		permanent;		/* relation is permanent or unlogged */
+	bool		appendonly;		/* append-optimized table (row or column) */
 } CreateDBRelInfo;
 
 
@@ -242,7 +245,12 @@ CreateDatabaseUsingWalLog(Oid src_dboid, Oid dst_dboid,
 		LockRelationId(&dstrelid, AccessShareLock);
 
 		/* Copy relation storage from source to the destination. */
-		CreateAndCopyRelationData(srcrlocator, dstrlocator, relinfo->permanent);
+		if (relinfo->appendonly)
+			CreateAndCopyAppendOnlyData(srcrlocator, dstrlocator,
+										relinfo->permanent);
+		else
+			CreateAndCopyRelationData(srcrlocator, dstrlocator,
+									  relinfo->permanent);
 
 		/* Release the relation locks. */
 		UnlockRelationId(&srcrelid, AccessShareLock);
@@ -475,6 +483,13 @@ ScanSourceDatabasePgClassTuple(HeapTupleData *tuple, Oid tbid, Oid dbid,
 	Assert(classForm->relpersistence != RELPERSISTENCE_TEMP);
 	relinfo->permanent =
 		(classForm->relpersistence == RELPERSISTENCE_PERMANENT) ? true : false;
+
+	/*
+	 * Heap tables and all indexes are copied through the buffer manager,
+	 * append-optimized tables need their own copy routine.
+	 */
+	relinfo->appendonly = (RELKIND_HAS_TABLE_AM(classForm->relkind) &&
+						   IsAccessMethodAO(classForm->relam));
 
 	return relinfo;
 }
