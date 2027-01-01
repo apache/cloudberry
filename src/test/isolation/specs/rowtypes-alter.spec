@@ -133,4 +133,6 @@ permutation s2_lock s1_query s2_alter_tab s2_unlock
 # altering the column to the type it already has, which keeps the layout
 permutation s1_prepare s1_exec_tab s2_alter_tab_same s1_exec_tab
 # a datum formed in a parallel worker, read by the leader after waiting for s2
+# Cloudberry utility mode runs this case serially; it still checks the value
+# across invalidation, but does not cover transfer from a parallel worker.
 permutation s3_explain s2_lock s3_leader s2_alter_type s2_unlock

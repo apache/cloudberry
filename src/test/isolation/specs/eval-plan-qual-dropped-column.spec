@@ -45,6 +45,8 @@ step read2
   FROM epq_lock t JOIN epq_function() s ON s.id = t.id
   FOR UPDATE OF t;
 }
+# Cloudberry uses table-level locking for SELECT joins in utility mode, so
+# this plan has no LockRows node.  The result and wait checks still apply.
 step explain2
 {
   EXPLAIN (COSTS OFF)

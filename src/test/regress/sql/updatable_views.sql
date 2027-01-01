@@ -1596,7 +1596,7 @@ drop table uv_upsert_casc_tab;
 -- parent's order
 create table uv_upsert_pt (id int primary key, secret int, vis boolean)
   partition by range (id);
-create table uv_upsert_pt1 (vis boolean, secret int, id int not null);
+create table uv_upsert_pt1 (vis boolean, secret int, id int not null) distributed by (id);
 alter table uv_upsert_pt attach partition uv_upsert_pt1 for values from (0) to (100);
 insert into uv_upsert_pt values (1, 111, false), (2, 222, true);
 create view uv_upsert_ptv as select * from uv_upsert_pt where vis;

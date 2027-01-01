@@ -39,6 +39,8 @@ step modify2
   FROM epq_rj_view v WHERE v.id = l.id
   RETURNING l.id, l.n;
 }
+# Cloudberry uses table-level locking for this SELECT join in utility mode.
+# The modify2 permutation below still exercises the UPDATE recheck path.
 step explain2
 {
   EXPLAIN (COSTS OFF)

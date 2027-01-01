@@ -22,16 +22,17 @@ step explain2:
   FROM epq_lock t JOIN epq_function() s ON s.id = t.id
   FOR UPDATE OF t;
 
-QUERY PLAN                                              
---------------------------------------------------------
-LockRows                                                
-  ->  Nested Loop                                       
-        ->  Subquery Scan on s                          
-              ->  Subquery Scan on "*SELECT*"           
-                    ->  Result                          
-        ->  Index Scan using epq_lock_pkey on epq_lock t
-              Index Cond: (id = s.id)                   
-(7 rows)
+QUERY PLAN                                   
+---------------------------------------------
+Hash Join                                    
+  Hash Cond: (t.id = s.id)                   
+  ->  Seq Scan on epq_lock t                 
+  ->  Hash                                   
+        ->  Subquery Scan on s               
+              ->  Subquery Scan on "*SELECT*"
+                    ->  Result               
+Optimizer: Postgres query optimizer          
+(8 rows)
 
 step begin1: BEGIN;
 step update1: UPDATE epq_lock SET n = n + 1 WHERE id = 1;

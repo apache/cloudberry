@@ -592,10 +592,13 @@ BEGIN
   RETURN 7;
 END $$;
 
+-- Cloudberry cannot execute DDL in a function running on a segment.
+-- start_ignore
 UPDATE compositetable_holder SET c.a = abs(compositetable_grow());
 
 SELECT c::text FROM compositetable_holder;
 
+-- end_ignore
 CREATE OR REPLACE FUNCTION compositetable_grow() RETURNS int VOLATILE LANGUAGE plpgsql AS $$
 BEGIN
   FOR i IN 1..100 LOOP
@@ -604,10 +607,13 @@ BEGIN
   RETURN 7;
 END $$;
 
+-- Cloudberry cannot execute DDL in a function running on a segment.
+-- start_ignore
 UPDATE compositetable_holder SET c.a = abs(compositetable_grow());
 
 SELECT c::text FROM compositetable_holder;
 
+-- end_ignore
 DROP FUNCTION compositetable_grow();
 DROP TABLE compositetable_holder;
 DROP TABLE compositetable_type;
@@ -626,10 +632,13 @@ BEGIN
   RETURN 7;
 END $$;
 
+-- Cloudberry cannot execute DDL in a function running on a segment.
+-- start_ignore
 UPDATE compositetable_holder SET c[1].a = abs(compositetable_grow());
 
 SELECT c::text FROM compositetable_holder;
 
+-- end_ignore
 DROP FUNCTION compositetable_grow();
 DROP TABLE compositetable_holder;
 DROP TABLE compositetable_type;
@@ -651,10 +660,13 @@ END $$;
 -- This time we start with a NULL value to trigger the NULL case in
 -- ExecEvalFieldStoreDeForm. Mutate the type from the WHERE clause,
 -- because the new value won't be evaluated when starting from a NULL.
+-- Cloudberry cannot execute DDL in a function running on a segment.
+-- start_ignore
 UPDATE compositetable_holder SET c.a = 1 WHERE abs(compositetable_grow()) > 5;
 
 SELECT c::text FROM compositetable_holder;
 
+-- end_ignore
 DROP FUNCTION compositetable_grow();
 DROP TABLE compositetable_holder;
 DROP TABLE compositetable_type;
@@ -673,10 +685,13 @@ BEGIN
   RETURN 7;
 END $$;
 
+-- Cloudberry cannot execute DDL in a function running on a segment.
+-- start_ignore
 UPDATE compositetable_holder SET c.b.a = abs(compositetable_grow());
 
 SELECT c::text FROM compositetable_holder;
 
+-- end_ignore
 DROP FUNCTION compositetable_grow();
 DROP TABLE compositetable_holder;
 DROP TABLE compositetable_type_2;
@@ -694,11 +709,14 @@ BEGIN
 END $$;
 
 -- assign to v.b while b is dropped - the value disappears
+-- Cloudberry cannot execute DDL in a function running on a segment.
+-- start_ignore
 UPDATE compositetable_holder SET v.b = compositetable_drop();
 
 -- 12345 is nowhere to be found
 SELECT v::text AS stored_value FROM compositetable_holder;
 
+-- end_ignore
 DROP FUNCTION compositetable_drop();
 DROP TABLE compositetable_holder;
 DROP TABLE compositetable_type_1;

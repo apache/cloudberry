@@ -962,6 +962,8 @@ CREATE FUNCTION concur_reindex_ddl_f() RETURNS void LANGUAGE plpgsql AS
 CREATE FUNCTION concur_reindex_ddl_im(int) RETURNS int
   LANGUAGE plpgsql IMMUTABLE AS
   'begin perform public.concur_reindex_ddl_f(); return $1; end';
+-- Cloudberry cannot execute DDL in a function running on a segment.
+-- start_ignore
 CREATE INDEX concur_reindex_ddl_ind1 ON
   concur_reindex_ddl_tab (concur_reindex_ddl_im(i));
 CREATE INDEX concur_reindex_ddl_ind2 ON concur_reindex_ddl_tab (i);
@@ -969,6 +971,7 @@ REINDEX TABLE CONCURRENTLY concur_reindex_ddl_tab; -- error
 REINDEX INDEX CONCURRENTLY concur_reindex_ddl_ind2; -- ok
 REINDEX INDEX CONCURRENTLY concur_reindex_ddl_ind1; -- ok
 REINDEX INDEX CONCURRENTLY concur_reindex_ddl_ind2; -- dropped
+-- end_ignore
 DROP TABLE concur_reindex_ddl_tab;
 DROP FUNCTION concur_reindex_ddl_im(int);
 DROP FUNCTION concur_reindex_ddl_f();

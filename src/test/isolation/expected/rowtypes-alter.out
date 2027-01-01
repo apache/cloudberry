@@ -127,17 +127,16 @@ step s3_explain:
     EXPLAIN (COSTS OFF, VERBOSE) SELECT rta_wait_read(r)
     FROM (SELECT ROW(id, b)::rta_type AS r FROM rta_ptab WHERE id = 1 OFFSET 0) s;
 
-QUERY PLAN                                                  
-------------------------------------------------------------
-Subquery Scan on s                                          
-  Output: rta_wait_read(s.r)                                
-  ->  Gather                                                
-        Output: (ROW(rta_ptab.id, rta_ptab.b)::rta_type)    
-        Workers Planned: 2                                  
-        ->  Parallel Seq Scan on public.rta_ptab            
-              Output: ROW(rta_ptab.id, rta_ptab.b)::rta_type
-              Filter: (rta_ptab.id = 1)                     
-(8 rows)
+QUERY PLAN                                                                                        
+--------------------------------------------------------------------------------------------------
+Subquery Scan on s                                                                                
+  Output: rta_wait_read(s.r)                                                                      
+  ->  Seq Scan on public.rta_ptab                                                                 
+        Output: ROW(rta_ptab.id, rta_ptab.b)::rta_type                                            
+        Filter: (rta_ptab.id = 1)                                                                 
+Settings: min_parallel_table_scan_size = '0', parallel_setup_cost = '0', parallel_tuple_cost = '0'
+Optimizer: Postgres query optimizer                                                               
+(7 rows)
 
 step s2_lock: SELECT pg_advisory_lock(1);
 pg_advisory_lock

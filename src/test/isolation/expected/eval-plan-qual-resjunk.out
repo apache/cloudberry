@@ -22,17 +22,17 @@ step explain2:
   FROM epq_rj_lock l JOIN epq_rj_view v ON v.id = l.id
   FOR UPDATE OF l;
 
-QUERY PLAN                                     
------------------------------------------------
-LockRows                                       
-  ->  Hash Join                                
-        Hash Cond: (v.id = l.id)               
-        ->  Subquery Scan on v                 
-              ->  Sort                         
-                    Sort Key: epq_rj_data.t    
-                    ->  Seq Scan on epq_rj_data
-        ->  Hash                               
-              ->  Seq Scan on epq_rj_lock l    
+QUERY PLAN                               
+-----------------------------------------
+Hash Join                                
+  Hash Cond: (v.id = l.id)               
+  ->  Subquery Scan on v                 
+        ->  Sort                         
+              Sort Key: epq_rj_data.t    
+              ->  Seq Scan on epq_rj_data
+  ->  Hash                               
+        ->  Seq Scan on epq_rj_lock l    
+Optimizer: Postgres query optimizer      
 (9 rows)
 
 step begin1: BEGIN;

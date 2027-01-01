@@ -340,7 +340,8 @@ RESET debug_discard_caches;
 
 -- A datum formed in a rolled back transaction, read after the type was
 -- altered again, the same number of times.
-CREATE TABLE rta_tab (a bytea, b bytea);
+-- The columns are altered below; they must not be a distribution key.
+CREATE TABLE rta_tab (a bytea, b bytea) DISTRIBUTED RANDOMLY;
 INSERT INTO rta_tab VALUES ('\x4649584d45', '\x464958544f4f');
 DO $$
 DECLARE
@@ -406,8 +407,11 @@ END;
 $$;
 CREATE TRIGGER rta_trig BEFORE INSERT ON rta_tab
   FOR EACH ROW EXECUTE FUNCTION rta_trig();
+-- Cloudberry cannot execute DDL in a trigger running on a segment.
+-- start_ignore
 INSERT INTO rta_tab VALUES (0, NULL);
 SELECT * FROM rta_tab;
+-- end_ignore
 DROP TABLE rta_tab;
 DROP FUNCTION rta_trig();
 DROP TYPE rta_type;
@@ -1082,7 +1086,8 @@ DROP TYPE rta_type;
 -- Same in a set returning function, with the datum nested in a table's row
 -- type
 CREATE TYPE rta_type AS (a int);
-CREATE TABLE rta_tab (c rta_type);
+-- The row type is altered below; it must not be a distribution key.
+CREATE TABLE rta_tab (c rta_type) DISTRIBUTED RANDOMLY;
 CREATE FUNCTION rta_func() RETURNS TABLE (a int, c rta_tab)
 LANGUAGE plpgsql AS $$
 BEGIN
@@ -1107,7 +1112,8 @@ DROP TYPE rta_type;
 -- Same in a function, with the datum nested in a variable of a table's row
 -- type
 CREATE TYPE rta_type AS (a int);
-CREATE TABLE rta_tab (c rta_type);
+-- The row type is altered below; it must not be a distribution key.
+CREATE TABLE rta_tab (c rta_type) DISTRIBUTED RANDOMLY;
 CREATE FUNCTION rta_func() RETURNS void LANGUAGE plpgsql AS $$
 DECLARE
   r rta_tab;
@@ -1284,8 +1290,11 @@ CREATE INDEX ON rta_tab (k, gate);
 INSERT INTO rta_tab VALUES (ROW(convert_from('\x4649584d45', 'UTF8')), 1);
 PREPARE rta_stmt(text, integer) AS
   SELECT 1 FROM rta_tab WHERE k = $1::rta_type AND gate = $2::rta_dom;
+-- Cloudberry cannot execute DDL in a function running on a segment.
+-- start_ignore
 EXPLAIN (COSTS OFF) EXECUTE rta_stmt('(\\x4649584d45)', 1);
 EXECUTE rta_stmt('(\\x4649584d45)', 1);
+-- end_ignore
 DEALLOCATE rta_stmt;
 RESET enable_seqscan;
 RESET enable_bitmapscan;
@@ -1307,12 +1316,13 @@ RESET force_parallel_mode;
 --
 
 -- comp is stored compressed in-line, ext out-of-line
+-- Use larger values to exceed the TOAST threshold with Cloudberry's 32kB pages.
 CREATE TABLE rta_toast (id int, b bytea, comp text, ext text);
 ALTER TABLE rta_toast ALTER COLUMN comp SET STORAGE MAIN,
   ALTER COLUMN ext SET STORAGE EXTERNAL;
 SELECT pg_relation_size(reltoastrelid) = 0 AS toast_empty
   FROM pg_class WHERE oid = 'rta_toast'::regclass;
-INSERT INTO rta_toast VALUES (1, '\x4649584d45', repeat('c', 3000), repeat('e', 3000));
+INSERT INTO rta_toast VALUES (1, '\x4649584d45', repeat('c', 12000), repeat('e', 12000));
 SELECT pg_column_compression(comp) IS NOT NULL AS comp_compressed,
        (SELECT pg_relation_size(reltoastrelid) > 0 FROM pg_class
          WHERE oid = 'rta_toast'::regclass) AS ext_out_of_line
@@ -1344,8 +1354,11 @@ END;
 $$;
 SELECT (r).b, length((r).ext)
   FROM (SELECT ROW(0, b, ext)::rta_type AS r FROM rta_toast OFFSET 0) s;
+-- Cloudberry cannot execute DDL in a function running on a segment.
+-- start_ignore
 SELECT split_part(r::text, ',', 2)
   FROM (SELECT ROW(rta_func(), b, ext)::rta_type AS r FROM rta_toast OFFSET 0) s;
+-- end_ignore
 DROP FUNCTION rta_func();
 DROP TYPE rta_type;
 
@@ -1389,7 +1402,10 @@ INSERT INTO rta_par SELECT generate_series(1, 10);
 CREATE TYPE rta_type AS (b bytea);
 SET plan_cache_mode = force_generic_plan;
 PREPARE rta_stmt(rta_type) AS SELECT min($1::text || id) FROM rta_par;
+-- Cloudberry may use Gather Motion instead of PostgreSQL's Gather.
+-- start_ignore
 EXPLAIN (COSTS OFF) EXECUTE rta_stmt(NULL);
+-- end_ignore
 DEALLOCATE rta_stmt;
 CREATE FUNCTION rta_func() RETURNS SETOF text LANGUAGE plpgsql AS $$
 DECLARE

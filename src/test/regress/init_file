@@ -195,6 +195,10 @@ s/ The longest  establish conn time: \d+\.\d+ ms, segindex: \d+/ The longest  es
 m/\(dbsize\.c\:\d+\)/
 s/\(dbsize\.c:\d+\)/\(dbsize\.c:XXX\)/
 
+# The same internal error can move as tablecmds.c changes.
+m/^ERROR:  unexpected object depending on column: .+ \(tablecmds\.c:\d+\)$/
+s/ \(tablecmds\.c:\d+\)$//
+
 # ignore resource queue ids
 m/resource queue id: \d+/
 s/resource queue id: \d+/resource queue id: XXXX/

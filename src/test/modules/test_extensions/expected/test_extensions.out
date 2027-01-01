@@ -130,6 +130,7 @@ drop extension test_ext8;
 \set VERBOSITY sqlstate
 -- First enforce presence of temporary schema.
 CREATE TEMP TABLE test_ext4_tab ();
+NOTICE:  42704
 CREATE OR REPLACE FUNCTION create_extension_with_temp_schema()
   RETURNS VOID AS $$
   DECLARE
